@@ -118,37 +118,53 @@ def test_merge_sums_topf2_by_category():
         assert abs(combined[label]['loss'] - 2 * vals['loss']) < 1e-9
 
 
-def test_merge_keeps_partnership_blocker_and_observed_amounts():
+def test_merge_keeps_partnership_notice_and_included_amounts():
     merge_report_data = load_merge_report_data()
     report = build_sample_report()
     report['partnership_tax_items'] = {
         'US91232N2071': {
             'ticker': 'USO', 'name': 'United States Oil Fund LP',
             'classification': 'personengesellschaft',
-            'status': 'blocked_missing_annual_allocation',
+            'status': 'included_in_topf2_with_notice',
             'required_documents': ['K-1/K-3 fuer 2025'],
             'sources': ['https://www.sec.gov/example'],
             'observed_trade_pnl_eur': 100.0,
+            'observed_trade_gain_eur': 120.0,
+            'observed_trade_loss_eur': -20.0,
             'observed_distributions_eur': 20.0,
             'observed_withholding_tax_eur': -3.0,
             'observed_other_cash_eur': 5.0,
             'observed_tageskurs_delta_eur': 4.0,
+            'observed_tageskurs_gain_adj_eur': 6.0,
+            'observed_tageskurs_loss_adj_eur': -2.0,
             'observed_transactions': 3,
-            'excluded_from_automatic_tax_calculation': True,
+            'excluded_from_automatic_tax_calculation': False,
         },
     }
+    report['audit']['partnership_gain'] = 120.0
+    report['audit']['partnership_loss'] = -20.0
+    report['audit']['partnership_correction_cy'] = 30.0
+    report['audit']['partnership_ttax_eur'] = 2.5
     merged = merge_report_data([copy.deepcopy(report), copy.deepcopy(report)])
     item = merged['partnership_tax_items']['US91232N2071']
-    assert item['status'] == 'blocked_missing_annual_allocation'
-    assert item['excluded_from_automatic_tax_calculation'] is True
+    assert item['status'] == 'included_in_topf2_with_notice'
+    assert item['excluded_from_automatic_tax_calculation'] is False
     assert item['observed_trade_pnl_eur'] == 200.0
+    assert item['observed_trade_gain_eur'] == 240.0
+    assert item['observed_trade_loss_eur'] == -40.0
     assert item['observed_distributions_eur'] == 40.0
     assert item['observed_withholding_tax_eur'] == -6.0
     assert item['observed_other_cash_eur'] == 10.0
     assert item['observed_tageskurs_delta_eur'] == 8.0
+    assert item['observed_tageskurs_gain_adj_eur'] == 12.0
+    assert item['observed_tageskurs_loss_adj_eur'] == -4.0
     assert item['observed_transactions'] == 6
     assert item['required_documents'] == ['K-1/K-3 fuer 2025']
     assert item['sources'] == ['https://www.sec.gov/example']
+    assert merged['audit']['partnership_gain'] == 240.0
+    assert merged['audit']['partnership_loss'] == -40.0
+    assert merged['audit']['partnership_correction_cy'] == 60.0
+    assert merged['audit']['partnership_ttax_eur'] == 5.0
 
 
 def test_merge_sums_transaction_tax_audit():
@@ -219,7 +235,7 @@ if __name__ == '__main__':
     print('OK: Merge verliert keine report_data-Felder')
     test_merge_sums_topf2_by_category()
     print('OK: topf2_by_category wird summiert')
-    test_merge_keeps_partnership_blocker_and_observed_amounts()
+    test_merge_keeps_partnership_notice_and_included_amounts()
     print('OK: Partnership-Blocker wird gemergt')
     test_merge_sums_transaction_tax_audit()
     print('OK: TTAX-Audit wird gemergt')

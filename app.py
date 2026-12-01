@@ -1199,14 +1199,15 @@ def merge_report_data(reports):
                 existing['wht'] = existing.get('wht', 0) + data.get('wht', 0)
     merged['no_invstg_income_by_isin'] = merged_no_invstg_income
 
-    # Auslaendische Personengesellschaften: nur beobachtete Brokerwerte
-    # zusammenfuehren. Sie bleiben aus allen Steuerzeilen ausgeschlossen, bis
-    # die fehlende Jahresallokation (K-1/K-3) vorliegt.
+    # Auslaendische Personengesellschaften (LP/PTP): pragmatisch in Topf 2
+    # enthalten; je ISIN separat fuer Pruefhinweis und Export zusammenfuehren.
     merged_partnership_items = {}
     partnership_numeric_fields = (
-        'observed_trade_pnl_eur', 'observed_distributions_eur',
+        'observed_trade_pnl_eur', 'observed_trade_gain_eur',
+        'observed_trade_loss_eur', 'observed_distributions_eur',
         'observed_withholding_tax_eur', 'observed_other_cash_eur',
-        'observed_tageskurs_delta_eur', 'observed_transactions',
+        'observed_tageskurs_delta_eur', 'observed_tageskurs_gain_adj_eur',
+        'observed_tageskurs_loss_adj_eur', 'observed_transactions',
     )
     for r in reports:
         for isin, data in (r.get('partnership_tax_items') or {}).items():
@@ -1279,6 +1280,9 @@ def merge_report_data(reports):
         'cross_year_put_total': sum(r.get('audit', {}).get('cross_year_put_total', 0) for r in reports),
         'no_invstg_gain': sum(r.get('audit', {}).get('no_invstg_gain', 0) for r in reports),
         'no_invstg_loss': sum(r.get('audit', {}).get('no_invstg_loss', 0) for r in reports),
+        'partnership_gain': sum(r.get('audit', {}).get('partnership_gain', 0) for r in reports),
+        'partnership_loss': sum(r.get('audit', {}).get('partnership_loss', 0) for r in reports),
+        'partnership_ttax_eur': sum(r.get('audit', {}).get('partnership_ttax_eur', 0) for r in reports),
         'partnership_tax_items_count': len(merged_partnership_items),
         'zufluss_premium_eur': sum(r.get('audit', {}).get('zufluss_premium_eur', 0) for r in reports),
         'zufluss_count': sum(r.get('audit', {}).get('zufluss_count', 0) for r in reports),
@@ -1296,6 +1300,9 @@ def merge_report_data(reports):
         'withholding_year_unresolved': [],
         'stk_correction_cy': sum(r.get('audit', {}).get('stk_correction_cy', 0) for r in reports),
         'etf_correction_cy': sum(r.get('audit', {}).get('etf_correction_cy', 0) for r in reports),
+        'partnership_correction_cy': sum(
+            r.get('audit', {}).get('partnership_correction_cy', 0) for r in reports
+        ),
         'put_nosell_premium_eur': sum(r.get('audit', {}).get('put_nosell_premium_eur', 0) for r in reports),
         'underlying_symbol_aliases': {},
         'unrouted_asset_categories': [],
@@ -2189,11 +2196,17 @@ def build_plausibility(d, toggles):
     cross_put = audit.get('cross_year_put_total', 0)
     no_invstg_gain = audit.get('no_invstg_gain', 0)
     no_invstg_loss = audit.get('no_invstg_loss', 0)
+    partnership_gain = audit.get('partnership_gain', 0)
+    partnership_loss = audit.get('partnership_loss', 0)
+    partnership_ttax = audit.get('partnership_ttax_eur', 0)
     stillhalter_addback = (audit.get('stk_correction_cy', 0)
-                           + audit.get('etf_correction_cy', 0))
+                           + audit.get('etf_correction_cy', 0)
+                           + audit.get('partnership_correction_cy', 0))
     our_stk_gain = (d.get('stocks_gain_eur', 0) + stillhalter_addback
-                    + cross_put + no_invstg_gain)
-    our_stk_loss = d.get('stocks_loss_eur', 0) + no_invstg_loss
+                    + cross_put + no_invstg_gain + partnership_gain
+                    + partnership_ttax)
+    our_stk_loss = (d.get('stocks_loss_eur', 0)
+                    + no_invstg_loss + partnership_loss)
     if has_etf and invstg_on:
         our_stk_gain += kap_inv_data.get('etf_gain_raw_eur', 0)
         our_stk_loss += kap_inv_data.get('etf_loss_raw_eur', 0)
@@ -2214,9 +2227,10 @@ def build_plausibility(d, toggles):
     our_topf2_gain = (d.get('options_gain_eur', 0)
                       - audit.get('stillhalter_premium_eur', 0)
                       - d.get('fx_total_gain', 0) - no_invstg_gain
-                      - zufluss_adj + future_addback)
+                      - partnership_gain - zufluss_adj + future_addback)
     our_topf2_loss = (d.get('options_loss_eur', 0)
-                      - d.get('fx_total_loss', 0) - no_invstg_loss)
+                      - d.get('fx_total_loss', 0) - no_invstg_loss
+                      - partnership_loss)
     ibkr_topf2_gain = sum(
         csv_cats.get(c, {}).get('gain', 0) for c in ibkr_topf2_cats)
     ibkr_topf2_loss = sum(
@@ -2241,6 +2255,12 @@ def build_plausibility(d, toggles):
             continue
         our_wht += calculate_tax_report.get_withholding_tax_for_reporting(
             item.get('amount_eur', 0))
+    # US-Personengesellschaften: beobachtete QSt wird wegen §32d Abs. 5 EStG /
+    # US-PTP-Einbehalt bewusst nicht auf Zeile 41 angerechnet, steht aber in
+    # IBKRs QSt-Jahressumme — fuer den Plausibilitaetsabgleich zurueckrechnen.
+    for item in (d.get('partnership_tax_items') or {}).values():
+        our_wht += calculate_tax_report.get_withholding_tax_for_reporting(
+            item.get('observed_withholding_tax_eur', 0))
 
     rows = [
         ("Aktien (Topf 1) Netto", ibkr_stk.get('net', 0),
@@ -2492,6 +2512,7 @@ etf_by_isin = vm['etf_by_isin']
 has_etf_data = vm['has_etf_data']
 kap_inv_form = vm['kap_inv_form']
 no_invstg_summary = vm['no_invstg_summary']
+partnership_summary = vm['partnership_summary']
 anlage_so = vm['anlage_so']
 has_so_data = vm['has_so_data']
 
@@ -3726,6 +3747,58 @@ def _render_so_override_picker():
     )
 
 
+def _render_partnership_details():
+    """Einzelaufschluesselung fuer katalogisierte US-Personengesellschaften."""
+    if not partnership_summary:
+        return
+    with st.expander(
+            f"US-Personengesellschaften (LP/PTP) · {len(partnership_summary)} "
+            "Position(en) in Topf 2 enthalten",
+            expanded=True):
+        st.caption(
+            "Katalogisierte US-Limited-Partnerships (derzeit USO und UNG) "
+            "fallen nach § 1 Abs. 3 Nr. 2 InvStG nicht unter das InvStG. Das "
+            "Tool rechnet die realisierten IBKR-Werte pragmatisch in Anlage "
+            "KAP (Topf 2) ein, damit der Steuerbericht vollständig bleibt. "
+            "Beobachtete US-Quellensteuer wird wegen § 32d Abs. 5 EStG / "
+            "US-PTP-Einbehalt (§ 1446 IRC) nicht automatisch auf Zeile 41 "
+            "angerechnet und muss separat geprüft werden. Streng nach "
+            "deutschem Recht kann eine jährliche Zurechnung über Schedule "
+            "K-1/K-3 (beim Fondsanbieter, z. B. taxpackagesupport.com – nicht "
+            "im IBKR-Bericht; bei offenen Beständen ggf. auch ohne Verkauf) "
+            "mit Überleitungsrechnung erforderlich sein. Die Tabelle nennt "
+            "den exakt in Zeile 19 und Zeile 22 enthaltenen Betrag je ISIN "
+            "(für ein Begleitschreiben ans Finanzamt oder zum Herausrechnen "
+            "beim Steuerberater)."
+        )
+        rows = (
+            "| Wertpapier | ISIN | Handelsergebnis (bereinigt) | Tageskurs "
+            "| Ausschüttungen | Sonstiges | Summe Topf 2 (Z. 19) "
+            "| Verlust (Z. 22) | QSt beobachtet (n. Z. 41) |\n"
+            "|------------|------|----------------------------:|----------:"
+            "|---------------:|----------:|---------------------:"
+            "|----------------:|--------------------------:|\n"
+        )
+        for isin, info in sorted(
+                partnership_summary.items(),
+                key=lambda x: x[1].get('ticker', x[0])):
+            ticker = esc(info['ticker'])
+            isin_esc = esc(isin)
+            tk_cell = (
+                fmt_de(info['tageskurs_delta']) if info['tageskurs_active']
+                else f"{fmt_de(info['tageskurs_delta'])} (inaktiv)"
+            )
+            rows += (
+                f"| {ticker} | {isin_esc} | {fmt_de(info['trade_pnl'])} "
+                f"| {tk_cell} | {fmt_de(info['distributions'])} "
+                f"| {fmt_de(info['other_cash'])} "
+                f"| {fmt_de(info['included_total'])} "
+                f"| {fmt_de(info['zeile_22_loss'])} "
+                f"| {fmt_de(info['wht_reported'])} |\n"
+            )
+        st.markdown(rows)
+
+
 def render_prueffaelle():
     st.markdown('<p class="page-title">Prüffälle</p>', unsafe_allow_html=True)
     n = vm['notice_counts']['prueffaelle']
@@ -3752,6 +3825,7 @@ def render_prueffaelle():
         ]
         render_notices(ordered, show_target=True)
 
+    _render_partnership_details()
     _render_so_override_picker()
 
 
@@ -4560,7 +4634,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 | `STK` | `COMMON` / `REIT` / `ADR` | Aktienveräußerung (§20 Abs. 2 Nr. 1) | **Topf 1** |
 | `STK` | `ETF` (InvStG-Fonds) | Investmentfonds (InvStG §2) | **KAP-INV** (optional) |
 | `STK` | `ETF` (no\\_invstg, z.B. VXX/FNGU-ETNs) | Schuldverschreibung, kein Investmentfonds i.S.d. InvStG | **Topf 2** |
-| `STK` | `ETF` (Personengesellschaft, z.B. USO/UNG) | §1 Abs. 3 Nr. 2 InvStG; Besteuerung nach anteiliger Jahresallokation | **blockiert**, bis K-1/K-3 bzw. äquivalenter Nachweis vorliegt |
+| `STK` | `ETF` (katalogisierte Personengesellschaft, derzeit USO/UNG) | §1 Abs. 3 Nr. 2 InvStG (kein InvStG); pragmatisch nach realisierten IBKR-Werten (§20 EStG); QSt nicht automatisch in Z. 41 | **Topf 2** (mit K-1/K-3-Prüfhinweis) |
 | `OPT` | | Termingeschäft, Option (§20 Abs. 2 Nr. 3) | Topf 2 |
 | `FUT` | | Termingeschäft, Future (§20 Abs. 2 Nr. 3) | Topf 2 |
 | `FOP` / `FSFOP` | | Termingeschäft, Future-Option (§20 Abs. 2 Nr. 3) | Topf 2 |
@@ -4572,7 +4646,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 
 Kategorien außerhalb dieser Tabelle werden nicht stillschweigend verworfen: Taucht eine unbekannte `assetCategory` mit einem Ergebnis auf, meldet das Tool sie als Prüffall.
 
-**InvStG-Klassifizierung (optional):** ETFs mit `subCategory="ETF"` werden gegen die belegte Produkttabelle geprüft. Maßgeblich ist §1 Abs. 2 InvStG i.V.m. dem Investmentvermögensbegriff des §1 Abs. 1 KAGB; das geltende Recht verlangt keine Risikomischung. Passive Single-Asset-/Grantor-Trusts wie GLD oder IBIT und registrierte Closed-End-Funds werden deshalb nach der hier vertretenen Auffassung als Investmentfonds behandelt; die Einordnung ist nicht höchstrichterlich geklärt (Gegenauffassung: transparente Behandlung als anteiliges Wirtschaftsgut nach §23 EStG). Ohne verbindlich belegte Kapitalbeteiligungsquote gilt 0% Teilfreistellung; eine fortlaufende Quote über 50% führt zum Aktienfonds mit 30%, über 25% zum Mischfonds mit 15% (§2 Abs. 6, 7 InvStG). Produkte ohne bestätigte Fondsart bleiben aus den KAP-INV-Formularzeilen ausgeschlossen, bis die Fondsart im Bereich Anlage KAP-INV ausdrücklich bestätigt wird; bis dahin erscheinen sie dort als Prüffall. Ausdrückliche Limited Partnerships wie USO/UNG sind dagegen nach §1 Abs. 3 Nr. 2 InvStG ausgeschlossen. Ihre Broker-PnL und Ausschüttungen werden nicht ersatzweise in Topf 2 geschoben, sondern bis zur Jahresallokation blockiert. Optionen auf ETFs bleiben in Topf 2.
+**InvStG-Klassifizierung (optional):** ETFs mit `subCategory="ETF"` werden gegen die belegte Produkttabelle geprüft. Maßgeblich ist §1 Abs. 2 InvStG i.V.m. dem Investmentvermögensbegriff des §1 Abs. 1 KAGB; das geltende Recht verlangt keine Risikomischung. Passive Single-Asset-/Grantor-Trusts wie GLD oder IBIT und registrierte Closed-End-Funds werden deshalb nach der hier vertretenen Auffassung als Investmentfonds behandelt; die Einordnung ist nicht höchstrichterlich geklärt (Gegenauffassung: transparente Behandlung als anteiliges Wirtschaftsgut nach §23 EStG). Ohne verbindlich belegte Kapitalbeteiligungsquote gilt 0% Teilfreistellung; eine fortlaufende Quote über 50% führt zum Aktienfonds mit 30%, über 25% zum Mischfonds mit 15% (§2 Abs. 6, 7 InvStG). Produkte ohne bestätigte Fondsart bleiben aus den KAP-INV-Formularzeilen ausgeschlossen, bis die Fondsart im Bereich Anlage KAP-INV ausdrücklich bestätigt wird; bis dahin erscheinen sie dort als Prüffall. Katalogisierte Limited Partnerships (derzeit USO und UNG) sind dagegen nach §1 Abs. 3 Nr. 2 InvStG vom InvStG ausgeschlossen. Damit die Berechnung nicht blockiert, werden ihre realisierten IBKR-Werte (PnL, Tageskurs, Ausschüttungen) pragmatisch in Anlage KAP (Topf 2) einbezogen und separat mit einem K-1/K-3-Prüfhinweis sowie dem exakten Verlustanteil (Z. 22) ausgewiesen (analog BMF-Schreiben zur Abgeltungsteuer Rz. 2–3 für das Steuerabzugsverfahren). Beobachtete US-Quellensteuer auf diese Produkte wird wegen §32d Abs. 5 EStG / möglicher US-PTP-Einbehalte (§1446 IRC) bewusst nicht automatisch auf Zeile 41 angerechnet. Nicht katalogisierte börsennotierte Limited Partnerships (IBKR `subCategory="LTD PART"`) werden derzeit nicht automatisch als Personengesellschaft erkannt. Optionen auf ETFs bleiben in Topf 2.
 
 **Jahresfilter:** Es wird `reportDate` verwendet, nicht `dateTime`. Grund: Trades am Jahresende (z.B. `dateTime=2024-12-29`, Settlement `reportDate=2025-01-02`) gehören steuerlich zum Settlement-Jahr (Zuflussprinzip §11 EStG).
 
@@ -4631,7 +4705,7 @@ Aus `statement_of_funds.csv` werden Cash-Positionen nach `activityCode` zugeordn
 | `CFD` | CFD-Zinsen und -Gebühren | Habenzinsen in Topf 2, Finanzierungskosten wie `DINT` nur nachrichtlich |
 | `FRTAX` / `WHT` | Quellensteuer (Withholding Tax) | Zeile 41 (anrechenbar). Ausnahmen: deutsche Kapitalertragsteuer auf DE-Wertpapieren geht nach Zeile 37/38; liegt sie auf einem DE-Fonds, wird sie als Prüffall gemeldet, da §32d Abs. 5 EStG nur ausländische Steuern erfasst und die Formularzuordnung nicht automatisierbar ist. Korrekturen für Ausschüttungen früherer Jahre gehören zur Anrechnung jenes Jahres und erscheinen als Prüffall |
 | `OFEE` / `STAX` | Gebühren, Umsatzsteuer | Nicht abziehbar (§20 Abs. 9), nur nachrichtlich |
-| `TTAX` | Transaktionssteuer | Nach §20 Abs. 4 EStG ergebniswirksam. IBKR bucht Finanztransaktionssteuern (French Daily Trade Charge Tax 0,3 %, seit 1. April 2025 0,4 %; Spanish Daily Trade Charge Tax 0,2 %) als Tagesaggregat pro Wertpapier. Die Stückzahl der Buchung (Feld `tradeQuantity`, ersatzweise Ende des Buchungstexts) ist die Summe der Kauf-Fills des Tages, bei Käufen und Verkäufen am selben Tag der Nettoerwerb (Käufe abzüglich Verkäufe); der Betrag wird nach Transaktionswert auf die Kauf-Fills verteilt. Verkaufssteuer mindert den Schluss-Trade sofort, Kaufsteuer wird über das geschlossene Lot anteilig bis zum Verkauf getragen; mehrere Schluss-Fills zur selben Sekunde teilen sich ein Lot mengenproportional. Bereits in `Trade.taxes` enthaltene Beträge werden nicht doppelt abgezogen. Prüffall bleiben Buchungen ohne konsistente Zuordnung (Stückzahl passt nicht, gemischte Richtungen, Verkauf ohne CLOSED_LOT-Beleg, Export ohne CLOSED_LOT-Zeilen), Steuern auf Stillhalter-Eröffnungen (Zufluss im Eröffnungsjahr, §11 EStG) sowie Instrumente mit eigenem Rechenweg (Anlage SO, Personengesellschaften). Jede Buchung steht mit Status und Grund im Bereich Rechenwege |
+| `TTAX` | Transaktionssteuer | Nach §20 Abs. 4 EStG ergebniswirksam. IBKR bucht Finanztransaktionssteuern (French Daily Trade Charge Tax 0,3 %, seit 1. April 2025 0,4 %; Spanish Daily Trade Charge Tax 0,2 %) als Tagesaggregat pro Wertpapier. Die Stückzahl der Buchung (Feld `tradeQuantity`, ersatzweise Ende des Buchungstexts) ist die Summe der Kauf-Fills des Tages, bei Käufen und Verkäufen am selben Tag der Nettoerwerb (Käufe abzüglich Verkäufe); der Betrag wird nach Transaktionswert auf die Kauf-Fills verteilt. Verkaufssteuer mindert den Schluss-Trade sofort, Kaufsteuer wird über das geschlossene Lot anteilig bis zum Verkauf getragen; mehrere Schluss-Fills zur selben Sekunde teilen sich ein Lot mengenproportional. Bereits in `Trade.taxes` enthaltene Beträge werden nicht doppelt abgezogen. Prüffall bleiben Buchungen ohne konsistente Zuordnung (Stückzahl passt nicht, gemischte Richtungen, Verkauf ohne CLOSED_LOT-Beleg, Export ohne CLOSED_LOT-Zeilen), Steuern auf Stillhalter-Eröffnungen (Zufluss im Eröffnungsjahr, §11 EStG) sowie Instrumente mit eigenem Rechenweg (Anlage SO). Jede Buchung steht mit Status und Grund im Bereich Rechenwege |
 | `BUY` / `SELL` / `ADJ` / `ASSIGN` / `EXE` | Trade- und Settlement-Buchungen | Übersprungen; das realisierte Ergebnis kommt aus den Trade-Daten |
 | `DEP` / `WITH` | Ein- und Auszahlungen | Übersprungen; kein eigener Kapitalertrag |
 | `FOREX` | Devisenumsatz | Übersprungen; das Ergebnis kommt aus der separaten FX-Rechnung |
@@ -4744,8 +4818,7 @@ topf_readable = {
     'KAP-INV': 'Anlage KAP-INV (InvStG)',
     'Anlage SO': 'Anlage SO (§23 EStG)',
     'Personengesellschaft': (
-        'Personengesellschaft - beobachtete Brokerwerte; '
-        'Jahresallokation fehlt'
+        'Personengesellschaft - in Topf 2 (Prüfhinweis)'
     ),
     'Nicht zugeordnet': 'Nicht zugeordnet (bitte manuell prüfen)',
 }
@@ -4812,7 +4885,7 @@ def _build_excel(trade_details, trades_by_topf, export_context):
     kap_inv_form_export = export_context.get('kap_inv_form', {})
     has_so = export_context['has_so_data']
     special_products = export_context['no_invstg_summary']
-    partnership_tax_items = export_context.get('partnership_tax_items', {})
+    partnership_summary_export = export_context.get('partnership_summary') or {}
     so_taxable = export_context['so_taxable']
     so_free = export_context['so_free']
     trade_sums = {
@@ -4916,21 +4989,23 @@ def _build_excel(trade_details, trades_by_topf, export_context):
             "no_invstg; realisiertes G/V + Tageskurs + Ausschüttungen; "
             f"QSt {fmt_de(info.get('wht_reported', 0))} EUR; negativ = Erstattung",
         ))
-    for isin, item in sorted(
-            partnership_tax_items.items(),
-            key=lambda x: x[1].get('ticker', '')):
-        observed_total = (
-            item.get('observed_trade_pnl_eur', 0)
-            + item.get('observed_tageskurs_delta_eur', 0)
-            + item.get('observed_distributions_eur', 0)
-            + item.get('observed_other_cash_eur', 0)
+    for isin, info in sorted(
+            partnership_summary_export.items(),
+            key=lambda x: x[1].get('ticker', x[0])):
+        tk_delta = info.get('tageskurs_delta', 0)
+        tk_note = (
+            f"inkl. Tageskurs {fmt_de(tk_delta)} EUR"
+            if info.get('tageskurs_active')
+            else f"Tageskurs {fmt_de(tk_delta)} EUR inaktiv"
         )
         summary_rows.append((
-            "Personengesellschaft · blockiert",
-            f"{item.get('ticker', isin)} ({isin}) · beobachtete Brokerwerte",
-            observed_total,
-            "Kein Steuerwert: K-1/K-3 bzw. äquivalente Jahresallokation fehlt; "
-            f"QSt beobachtet {fmt_de(item.get('observed_withholding_tax_eur', 0))} EUR",
+            "Personengesellschaft · in Topf 2 (Prüfhinweis)",
+            f"{info.get('ticker', isin)} ({isin}) · in Topf 2 enthalten",
+            info.get('included_total', 0),
+            f"Pragmatisch in Topf 2 (§20 EStG; {tk_note}); "
+            f"davon Verlust (Z. 22) {fmt_de(info.get('zeile_22_loss', 0))} EUR; "
+            "§1 Abs. 3 Nr. 2 InvStG – ggf. K-1/K-3 prüfen; "
+            f"QSt beobachtet (nicht in Z. 41) {fmt_de(info.get('wht_reported', 0))} EUR",
         ))
     if has_so:
         summary_rows.extend([
@@ -5137,7 +5212,6 @@ def _build_text_report():
     zeile_37 = d.get("zeile_37_kapitalertragsteuer_eur", 0)
     zeile_38 = d.get("zeile_38_solidaritaetszuschlag_eur", 0)
     classification_review_items = d.get("classification_review_items", []) or []
-    partnership_tax_items = d.get("partnership_tax_items", {}) or {}
     fx_export = ('\nFREMDWÄHRUNGS-GEWINNE/VERLUSTE: NICHT VOLLSTÄNDIG ERMITTELT\n'
                  if final['fx_incomplete'] else '')
     if fx_results:
@@ -5271,20 +5345,45 @@ def _build_text_report():
     if unresolved_wht_items:
         unresolved_wht_net = sum(float(i.get('amount_eur') or 0)
                                  for i in unresolved_wht_items)
+        uncredited_lp = [
+            i for i in unresolved_wht_items
+            if i.get('uncredited_partnership')
+        ]
+        credited_other = [
+            i for i in unresolved_wht_items
+            if not i.get('uncredited_partnership')
+        ]
+        if credited_other and uncredited_lp:
+            credit_note = (
+                f"{len(credited_other)} Buchung(en) in Zeile 41 dieses Jahres "
+                f"verrechnet; {len(uncredited_lp)} Buchung(en) auf "
+                "US-Personengesellschaften wegen §32d Abs. 5 EStG nicht "
+                "automatisch angerechnet"
+            )
+        elif uncredited_lp:
+            credit_note = (
+                "US-Personengesellschaften: wegen §32d Abs. 5 EStG nicht "
+                "automatisch auf Zeile 41 angerechnet"
+            )
+        else:
+            credit_note = "In Zeile 41 dieses Jahres verrechnet"
         prior_wht_export += (
             "\nQUELLENSTEUER-KORREKTUREN OHNE ZUGEHÖRIGE AUSSCHÜTTUNG "
             "(PRÜFFALL)\n"
             f"  {len(unresolved_wht_items)} Buchung(en), netto "
-            f"{fmt_de(unresolved_wht_net)} EUR (positiv = Erstattung). In "
-            "Zeile 41 dieses Jahres verrechnet; eine lückenlose Abdeckung "
+            f"{fmt_de(unresolved_wht_net)} EUR (positiv = Erstattung). "
+            f"{credit_note}; eine lückenlose Abdeckung "
             "ab dem 1. Januar ist nicht belegt (Beginn später, Lücke oder "
             "unbekannt), deshalb auch nicht, in welchem Jahr die zugehörige "
             "Ausschüttung gebucht wurde.\n")
         for item in unresolved_wht_items:
+            tag = ('US-LP (nicht in Z. 41) '
+                   if item.get('uncredited_partnership')
+                   else ('Fonds ' if item.get('fund') else ''))
             prior_wht_export += (
                 f"  {str(item.get('reportDate', ''))[:10]} "
                 f"{str(item.get('symbol') or item.get('isin') or ''):<12} "
-                f"{'Fonds ' if item.get('fund') else ''}"
+                f"{tag}"
                 f"{fmt_de(float(item.get('amount_eur') or 0)):>10} EUR\n")
 
     inv_export = ""
@@ -5426,20 +5525,30 @@ def _build_text_report():
             )
 
     partnership_export = ""
-    if partnership_tax_items:
-        partnership_export = "\nPERSONENGESELLSCHAFTEN - BERECHNUNG BLOCKIERT\n"
+    if partnership_summary:
+        partnership_export = "\nPERSONENGESELLSCHAFTEN (PRÜFHINWEIS · IN TOPF 2 ENTHALTEN)\n"
         partnership_export += (
-            "  Nicht in KAP/KAP-INV enthalten. K-1/K-3 bzw. aequivalente "
-            "Jahresallokation und deutsche Ueberleitung erforderlich.\n"
+            "  Pragmatisch in Anlage KAP (Topf 2) enthalten. Katalogisierte US-Limited-Partnerships\n"
+            "  (derzeit USO/UNG) fallen nach §1 Abs. 3 Nr. 2 InvStG nicht unter das InvStG; streng\n"
+            "  nach deutschem Recht kann eine Jahresallokation (Schedule K-1/K-3, z.B. ueber\n"
+            "  taxpackagesupport.com) mit Ueberleitungsrechnung erforderlich sein. Beobachtete\n"
+            "  US-Quellensteuer wird wegen §32d Abs. 5 EStG nicht automatisch auf Zeile 41 angerechnet.\n"
         )
-        for isin, item in sorted(partnership_tax_items.items()):
+        for isin, info in sorted(partnership_summary.items()):
+            tk_str = (
+                f"{fmt_de(info['tageskurs_delta'])} EUR"
+                if info['tageskurs_active']
+                else f"{fmt_de(info['tageskurs_delta'])} EUR (inaktiv)"
+            )
             partnership_export += (
-                f"  {item.get('ticker', isin):8s} {isin}  "
-                f"Broker-PnL {fmt_de(item.get('observed_trade_pnl_eur', 0))} EUR, "
-                f"Tageskurs {fmt_de(item.get('observed_tageskurs_delta_eur', 0))} EUR, "
-                f"Ausschuettungen {fmt_de(item.get('observed_distributions_eur', 0))} EUR, "
-                f"sonstige Cashwerte {fmt_de(item.get('observed_other_cash_eur', 0))} EUR, "
-                f"QSt {fmt_de(item.get('observed_withholding_tax_eur', 0))} EUR\n"
+                f"  {info['ticker']:8s} {isin}  "
+                f"Summe in Topf 2 (Z. 19) {fmt_de(info['included_total'])} EUR, "
+                f"davon Verlust (Z. 22) {fmt_de(info['zeile_22_loss'])} EUR "
+                f"(Handelsergebnis bereinigt {fmt_de(info['trade_pnl'])} EUR, "
+                f"Tageskurs {tk_str}, "
+                f"Ausschuettungen {fmt_de(info['distributions'])} EUR, "
+                f"sonstige Cashwerte {fmt_de(info['other_cash'])} EUR), "
+                f"QSt beobachtet (nicht in Z. 41) {fmt_de(info['wht_reported'])} EUR\n"
             )
 
     report_text = f"""ANLAGE KAP {steuerjahr} - Steuerbericht
@@ -5562,7 +5671,7 @@ def _build_exports():
         'invstg_aktiv': invstg_aktiv,
         'kap_inv_form': kap_inv_form if (has_etf_data and invstg_aktiv) else {},
         'no_invstg_summary': no_invstg_summary,
-        'partnership_tax_items': d.get('partnership_tax_items', {}) or {},
+        'partnership_summary': partnership_summary,
         'has_so_data': has_so_data,
         'so_taxable': so_taxable,
         'so_free': so_free,

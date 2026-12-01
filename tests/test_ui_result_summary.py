@@ -11,9 +11,13 @@ import ast
 import html
 import io
 import os
+import sys
 from collections import defaultdict
 
 from openpyxl import load_workbook
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import ui_model  # noqa: E402
 
 
 APP_PATH = os.path.join(
@@ -247,15 +251,15 @@ def test_state_architecture_invariants():
     assert 'notice_html(notice)' not in overview
 
 
-def test_excel_contains_blocked_partnership_details_and_summary():
+def test_excel_contains_partnership_details_and_summary():
     build_excel = load_excel_builder()
     final = {
         'stocks_gain': 0.0, 'stocks_loss': 0.0, 'topf_1': 0.0,
-        'dividends': 0.0, 'interest': 0.0, 'options_gain': 0.0,
-        'options_loss': 0.0, 'topf_2': 0.0, 'zeile_7': 0.0,
-        'zeile_19': 0.0, 'zeile_20': 0.0, 'zeile_22': 0.0,
+        'dividends': 20.0, 'interest': 5.0, 'options_gain': 104.0,
+        'options_loss': 0.0, 'topf_2': 129.0, 'zeile_7': 0.0,
+        'zeile_19': 129.0, 'zeile_20': 0.0, 'zeile_22': 0.0,
         'zeile_23': 0.0, 'zeile_37': 0.0, 'zeile_38': 0.0,
-        'quellensteuer': 0.0, 'etf_wht': 0.0,
+        'quellensteuer': 3.0, 'etf_wht': 0.0,
     }
     row = {
         'reportDate': '2025-06-01', 'dateTime': '2025-06-01 10:00:00',
@@ -264,46 +268,64 @@ def test_excel_contains_blocked_partnership_details_and_summary():
         'subCategory': 'ETF', 'buySell': 'SELL', 'quantity': '-10',
         'tradePrice': 70.0, 'cost': -600.0, 'proceeds': 700.0,
         'fifoPnlRealized': 100.0, 'fxRateToBase': 1.0,
-        'pnl_eur': 100.0, 'topf': 'Personengesellschaft',
+        'pnl_eur': 100.0, 'topf': 'Topf2',
         'source': 'trades',
     }
     partnership_item = {
         'ticker': 'USO', 'observed_trade_pnl_eur': 100.0,
+        'observed_trade_gain_eur': 120.0,
+        'observed_trade_loss_eur': -20.0,
         'observed_tageskurs_delta_eur': 4.0,
+        'observed_tageskurs_gain_adj_eur': 6.0,
+        'observed_tageskurs_loss_adj_eur': -2.0,
         'observed_distributions_eur': 20.0,
         'observed_other_cash_eur': 5.0,
         'observed_withholding_tax_eur': -3.0,
     }
-    content = build_excel(
-        [row], {'Personengesellschaft': [row]}, {
-            'final': final, 'base_currency': 'EUR',
-            'created_at': '09.08.2026 10:00', 'has_etf_data': False,
-            'invstg_aktiv': True, 'kap_inv_form': {},
-            'no_invstg_summary': {},
-            'partnership_tax_items': {'US91232N2071': partnership_item},
-            'has_so_data': False, 'so_taxable': 0.0, 'so_free': 0.0,
-        })
-    workbook = load_workbook(io.BytesIO(content), data_only=True)
-    detail_values = {
-        cell.value for row_cells in workbook['Trade-Details 2025'].iter_rows()
-        for cell in row_cells if cell.value is not None
-    }
-    summary_values = {
-        cell.value for row_cells in workbook['Zusammenfassung'].iter_rows()
-        for cell in row_cells if cell.value is not None
-    }
-    assert 'US91232N2071' in detail_values
-    assert 'USO (United States Oil Fund LP)' in detail_values
-    assert any(
-        isinstance(value, str) and value.startswith('Personengesellschaft -')
-        for value in detail_values)
-    assert 'Personengesellschaft · blockiert' in summary_values
-    assert 'USO (US91232N2071) · beobachtete Brokerwerte' in summary_values
+    for tageskurs_aktiv, expected_total, expected_loss in (
+            (True, 129.0, '22,00'), (False, 125.0, '20,00')):
+        p_summary = ui_model.build_partnership_summary(
+            {'partnership_tax_items': {'US91232N2071': partnership_item}},
+            include_tageskurs=tageskurs_aktiv,
+        )
+        content = build_excel(
+            [row], {'Topf2': [row]}, {
+                'final': final, 'base_currency': 'EUR',
+                'created_at': '09.08.2026 10:00', 'has_etf_data': False,
+                'invstg_aktiv': True, 'kap_inv_form': {},
+                'no_invstg_summary': {},
+                'partnership_summary': p_summary,
+                'has_so_data': False, 'so_taxable': 0.0, 'so_free': 0.0,
+            })
+        workbook = load_workbook(io.BytesIO(content), data_only=True)
+        detail_values = {
+            cell.value for row_cells in workbook['Trade-Details 2025'].iter_rows()
+            for cell in row_cells if cell.value is not None
+        }
+        summary_rows = [
+            [cell.value for cell in row_cells]
+            for row_cells in workbook['Zusammenfassung'].iter_rows()
+        ]
+        summary_values = {
+            val for row_vals in summary_rows for val in row_vals
+            if val is not None
+        }
+        assert 'US91232N2071' in detail_values
+        assert 'USO (United States Oil Fund LP)' in detail_values
+        assert 'Personengesellschaft · in Topf 2 (Prüfhinweis)' in summary_values
+        matching = [
+            r for r in summary_rows
+            if r[1] == 'USO (US91232N2071) · in Topf 2 enthalten'
+        ]
+        assert len(matching) == 1
+        assert abs(matching[0][2] - expected_total) < 1e-9
+        assert f'davon Verlust (Z. 22) {expected_loss} EUR' in matching[0][3]
+        assert 'QSt beobachtet (nicht in Z. 41) 3,00 EUR' in matching[0][3]
 
 
 if __name__ == "__main__":
     test_summary_keeps_every_form_value_and_status()
     test_summary_escapes_dynamic_labels_and_review_text()
     test_state_architecture_invariants()
-    test_excel_contains_blocked_partnership_details_and_summary()
+    test_excel_contains_partnership_details_and_summary()
     print("OK: Formularzentrierte Übersicht enthält alle Steuerzeilen")

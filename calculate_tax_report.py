@@ -77,6 +77,8 @@ TOPF2_CAT_LABELS = {
     'WAR': 'Optionsscheine', 'CFD': 'CFDs',
 }
 
+PARTNERSHIP_TOPF2_LABEL = 'US-Personengesellschaften (LP/PTP)'
+
 # Kategorien, die hier bewusst NICHT geroutet werden und deshalb keine
 # Warnung ausloesen: CASH sind Devisenumsaetze, deren Ergebnis die FX-Engine
 # separat als Fremdwaehrungsgewinn erfasst (§20 Abs. 2 S. 1 Nr. 7 EStG).
@@ -2606,6 +2608,7 @@ def _put_assignment_closed_lot_matches(closed_lots, det, underlying, shares, con
             'open_date': open_date,
             'open_datetime': lot.get('openDateTime') or '',
             'close_date': close_date,
+            'closing_transaction_id': (lot.get('closingTransactionID') or '').strip(),
             # Ein Put-Assignment kann einen durch einen Long-Put eröffneten
             # Aktien-Short decken und zugleich einen Long-Bestand eröffnen
             # (1x2-Ratio-Spread). Die Lot-Richtung entscheidet dann, ob die
@@ -2839,9 +2842,12 @@ def _consume_assignment_day_stock_sells(trades, underlying, day_dates, max_share
 
 def _claim_stock_rows_for_date(trades, underlying, close_date, shares, consumed,
                                buysell, prefer_cost=None, claim_side='C', alias_map=None,
-                               option_currency=None, raw_underlying=None):
-    """Beansprucht STK-Rows (PnL≠0) der Richtung `buysell` am close_date und
-    liefert deren Row-Identitäten (id(trade)) zurück.
+                               option_currency=None, raw_underlying=None,
+                               prefer_transaction_id=None,
+                               allow_zero_pnl_filter=None):
+    """Beansprucht STK-Rows (PnL≠0 oder belegte Break-even-Schluesse) der
+    Richtung `buysell` am close_date und liefert deren Row-Identitäten
+    (id(trade)) zurück.
 
     Zwei Zwecke: (1) Lots und trades-Rows beschreiben dieselbe Realität — ohne
     Claiming würde der trades-Fallback eines anderen Details bereits per Lot
@@ -2850,6 +2856,8 @@ def _claim_stock_rows_for_date(trades, underlying, close_date, shares, consumed,
     Dateireihenfolge (fremde Trades am selben Tag dürfen die Korrektur nicht
     konsumieren — Codex-Review 4. Runde).
 
+    `prefer_transaction_id`: bevorzugt die über CLOSED_LOT.closingTransactionID
+    belegte Ausführung vor jeder Kosten-/FIFO-Heuristik.
     `prefer_cost` (Put-Pfad): bevorzugt die Row, deren Kostenbasis der
     Lot-Basis entspricht — die Andienungs-Lots tragen die charakteristische
     (Strike − Prämie)-Basis; fremde Same-Day-Verkäufe nicht. Tie-Break: FIFO.
@@ -2858,6 +2866,7 @@ def _claim_stock_rows_for_date(trades, underlying, close_date, shares, consumed,
     if remaining <= 0 or not close_date:
         return set()
 
+    prefer_tx = (prefer_transaction_id or '').strip()
     candidates = []
     for idx, t in enumerate(trades):
         if t.get('assetCategory') != 'STK':
@@ -2870,8 +2879,12 @@ def _claim_stock_rows_for_date(trades, underlying, close_date, shares, consumed,
             continue  # Alias-Match mit Waehrungskonflikt (Review F1)
         if (t.get('buySell') or '').upper() != buysell:
             continue
+        t_tx = (t.get('transactionID') or '').strip()
+        is_exact_tx = bool(prefer_tx and t_tx == prefer_tx)
         if abs(safe_float(t.get('fifoPnlRealized'))) < 0.01:
-            continue
+            if not (is_exact_tx
+                    or (allow_zero_pnl_filter and allow_zero_pnl_filter(t))):
+                continue
         t_date = (t.get('reportDate') or t.get('dateTime') or '')[:10]
         if t_date != close_date:
             continue
@@ -2879,10 +2892,12 @@ def _claim_stock_rows_for_date(trades, underlying, close_date, shares, consumed,
             cost_mismatch = abs(abs(safe_float(t.get('cost'), 0)) - abs(prefer_cost))
         else:
             cost_mismatch = 0.0
-        candidates.append((cost_mismatch, idx, t))
+        tx_rank = 0 if is_exact_tx else 1
+        candidates.append((tx_rank, cost_mismatch, idx, t))
 
     claimed_oids = set()
-    for _mismatch, _idx, t in sorted(candidates, key=lambda x: (x[0], x[1])):
+    for _tx_rank, _mismatch, _idx, t in sorted(
+            candidates, key=lambda x: (x[0], x[1], x[2])):
         if remaining <= 0:
             break
         qty = abs(safe_float(t.get('quantity'), 0))
@@ -5036,7 +5051,7 @@ TRANSACTION_TAX_REASON_LABELS = {
         'Stückzahl im Buchungstext passt nicht zur Summe der Fills '
         'desselben Tages'),
     'steuerroute_nicht_automatisierbar': (
-        'Instrument mit eigenem Rechenweg (Anlage SO, Personengesellschaft)'),
+        'Instrument mit eigenem Rechenweg (Anlage SO)'),
     'trade_taxes_weicht_ab': (
         'Trade.taxes enthält einen abweichenden Steuerbetrag'),
     'schluss_ausserhalb_steuerjahr': (
@@ -5863,11 +5878,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         if not isin or not (
                 subcategory == 'ETF' or is_known_etf(isin)):
             return True
-        # Anlage SO und transparente Personengesellschaften haben eigene,
-        # nicht aus den KAP-Pools ableitbare Rechenwege. Sie bleiben Prueffall.
-        return _effective_classification(isin) not in (
-            'anlage_so', 'personengesellschaft',
-        )
+        # Anlage SO (§23 EStG) hat einen eigenen, nicht aus den KAP-Pools
+        # ableitbaren Rechenweg und bleibt Prueffall.
+        return _effective_classification(isin) != 'anlage_so'
 
     transaction_tax_adjustments, transaction_tax_resolved_oids, \
         transaction_tax_audit = _collect_transaction_tax_adjustments(
@@ -5904,10 +5917,13 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     no_invstg_loss = 0.0
     no_invstg_income_by_isin = {}
 
-    # Auslaendische Personengesellschaften (§ 1 Abs. 3 Nr. 2 InvStG) duerfen
-    # weder als Fonds noch pauschal ueber den alten Topf-2-Fallback berechnet
-    # werden. Die Brokerwerte bleiben als Plausibilitaet sichtbar; der
-    # steuerliche Betrag kommt aus der jaehrlichen K-1/K-3-Allokation.
+    # Auslaendische Personengesellschaften (§ 1 Abs. 3 Nr. 2 InvStG) fallen
+    # nicht unter das InvStG. Die realisierten IBKR-Werte werden pragmatisch in
+    # Topf 2 (§ 20 EStG) eingerechnet und separat mit K-1/K-3-Pruefhinweis
+    # ausgewiesen, damit die Steuerberechnung nicht blockiert.
+    partnership_gain = 0.0
+    partnership_loss = 0.0
+    partnership_ttax_eur = 0.0
     partnership_tax_items = {}
 
     def ensure_partnership_tax_item(isin):
@@ -5918,22 +5934,33 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'ticker': info.get('ticker', isin[:12]),
                 'name': info.get('name', ''),
                 'classification': 'personengesellschaft',
-                'status': 'blocked_missing_annual_allocation',
+                'status': 'included_in_topf2_with_notice',
                 'reason': (
-                    'Auslaendische Personengesellschaft: Die IBKR-Trade- und '
-                    'Cashdaten enthalten nicht die steuerliche Jahresallokation.'
+                    'Auslaendische Personengesellschaft (§ 1 Abs. 3 Nr. 2 '
+                    'InvStG): Die realisierten IBKR-Werte sind pragmatisch in '
+                    'Anlage KAP (Topf 2) enthalten; einbehaltene Quellensteuer '
+                    'wird wegen § 32d Abs. 5 EStG / US-PTP-Einbehalt nicht '
+                    'automatisch auf Zeile 41 angerechnet. Streng nach '
+                    'deutschem Recht kann eine Jahresallokation (K-1/K-3) mit '
+                    'Ueberleitungsrechnung erforderlich sein.'
                 ),
                 'required_documents': [
-                    f'K-1/K-3 oder aequivalente Jahresallokation fuer {tax_year}',
-                    'deutsche Ueberleitungsrechnung der anteiligen Einkuenfte',
+                    f'Fuer K-1-Abgleich / Steuerberater: Schedule K-1/K-3 '
+                    f'fuer {tax_year} (z.B. ueber taxpackagesupport.com)',
+                    'Ggf. deutsche Ueberleitungsrechnung oder kurzes '
+                    'Begleitschreiben ans Finanzamt',
                 ],
                 'observed_trade_pnl_eur': 0.0,
+                'observed_trade_gain_eur': 0.0,
+                'observed_trade_loss_eur': 0.0,
                 'observed_distributions_eur': 0.0,
                 'observed_withholding_tax_eur': 0.0,
                 'observed_other_cash_eur': 0.0,
                 'observed_tageskurs_delta_eur': 0.0,
+                'observed_tageskurs_gain_adj_eur': 0.0,
+                'observed_tageskurs_loss_adj_eur': 0.0,
                 'observed_transactions': 0,
-                'excluded_from_automatic_tax_calculation': True,
+                'excluded_from_automatic_tax_calculation': False,
                 'sources': list(evidence.get('sources') or ()),
             }
         return partnership_tax_items[isin]
@@ -6024,6 +6051,86 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         _collect_future_assignment_adjustments(
             trades, _alias_closed_lots, tax_year)
 
+    # Belegte STK-Schlussausfuehrungen mit fifoPnlRealized == 0 (Break-even):
+    # Ein Verkauf (auch als Call-Andienungs-BookTrade) genau zur um die
+    # Stillhalterpraemie geminderten IBKR-Basis zeigt Broker-PnL 0, ergibt nach
+    # Praemienabzug aber einen echten Verlust. Reine Eroeffnungen ('O') werden
+    # immer ausgeschlossen; der Zeitstempel-Fallback gilt nur fuer ungelinkte
+    # Lots (ohne closingTransactionID) und eine eindeutige Ausfuehrung derselben
+    # Seite.
+    _tax_year_stk_closing_tx_ids = set()
+    _tax_year_stk_unlinked_closing_keys = set()
+    for _lot in _alias_closed_lots:
+        if _lot.get('assetCategory') != 'STK':
+            continue
+        _lot_rd = parse_date(_lot.get('reportDate') or _lot.get('dateTime'))
+        if not _lot_rd or _lot_rd.year != tax_year:
+            continue
+        _cid = (_lot.get('closingTransactionID') or '').strip()
+        if _cid:
+            _tax_year_stk_closing_tx_ids.add(_cid)
+            continue
+        _inst = (
+            _lot.get('conid') or _lot.get('isin') or _lot.get('symbol') or ''
+        ).strip()
+        _dt = (_lot.get('dateTime') or '').strip()
+        _side = (_lot.get('buySell') or '').upper()
+        if _side not in ('BUY', 'SELL'):
+            _side = 'BUY' if safe_float(_lot.get('quantity'), 0) < 0 else 'SELL'
+        if _inst and _dt:
+            _tax_year_stk_unlinked_closing_keys.add((_inst, _dt, _side))
+
+    _tax_year_stk_non_opening_counts = defaultdict(int)
+    for _t in trades:
+        if _t.get('assetCategory') != 'STK':
+            continue
+        _t_rd = parse_date(_t.get('reportDate') or _t.get('dateTime') or _t.get('tradeDate'))
+        if not _t_rd or _t_rd.year != tax_year:
+            continue
+        _inds = [
+            p.strip()
+            for p in (_t.get('openCloseIndicator') or '').split(';')
+            if p.strip()
+        ]
+        if _inds == ['O']:
+            continue
+        _inst = (
+            _t.get('conid') or _t.get('isin') or _t.get('symbol') or ''
+        ).strip()
+        _dt = (_t.get('dateTime') or '').strip()
+        _side = (_t.get('buySell') or '').upper()
+        if _inst and _dt and _side in ('BUY', 'SELL'):
+            _tax_year_stk_non_opening_counts[(_inst, _dt, _side)] += 1
+
+    def _is_proven_break_even_stk_close(trade):
+        if trade.get('assetCategory') != 'STK':
+            return False
+        indicators = [
+            part.strip()
+            for part in (trade.get('openCloseIndicator') or '').split(';')
+            if part.strip()
+        ]
+        # Reine Eroeffnungen (z.B. Short-Eroeffnung in derselben Sekunde wie ein
+        # Long-Close oder ein eroeffnendes Put-Assignment-BookTrade) nie zulassen.
+        if indicators == ['O']:
+            return False
+        tx_id = (trade.get('transactionID') or '').strip()
+        if tx_id and tx_id in _tax_year_stk_closing_tx_ids:
+            return True
+        if 'C' in indicators:
+            return True
+        inst = (
+            trade.get('conid') or trade.get('isin') or trade.get('symbol') or ''
+        ).strip()
+        dt = (trade.get('dateTime') or '').strip()
+        side = (trade.get('buySell') or '').upper()
+        key = (inst, dt, side)
+        if (inst and dt and side in ('BUY', 'SELL')
+                and key in _tax_year_stk_unlinked_closing_keys
+                and _tax_year_stk_non_opening_counts.get(key) == 1):
+            return True
+        return False
+
     for t in trades:
         # Use reportDate for tax year assignment (Settlement/Buchungsdatum)
         # Trades at year boundary (e.g., dateTime=2023-12-29, settlement=2024-01-02)
@@ -6033,15 +6140,31 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         if not report_date or report_date.year != tax_year:
             continue
 
+        # Auch reine Eroeffnungskaeufe (fifoPnlRealized=0) einer katalogisierten
+        # US-LP im Steuerjahr loesen den K-1/K-3-Pruefhinweis aus;
+        # Vorjahres-Historie ohne Aktivitaet/Bestand im Steuerjahr dagegen nicht.
+        if t.get('assetCategory') == 'STK':
+            _trade_isin = (t.get('isin') or '').strip()
+            if (_trade_isin
+                    and (t.get('subCategory') == 'ETF' or is_known_etf(_trade_isin))
+                    and _effective_classification(_trade_isin) == 'personengesellschaft'):
+                ensure_partnership_tax_item(_trade_isin)
+
         # Check if Realized PnL event
         pnl_str = t.get('fifoPnlRealized')
         has_transaction_tax_adjustment = id(t) in transaction_tax_target_trade_oids
         future_assignment_adjustment = future_assignment_adjustments.get(
             id(t))
+        is_break_even_stk_close = (
+            pnl_str is not None and pnl_str != ''
+            and float(pnl_str) == 0
+            and _is_proven_break_even_stk_close(t)
+        )
         if not pnl_str or (
                 float(pnl_str) == 0
                 and not has_transaction_tax_adjustment
-                and not future_assignment_adjustment):
+                and not future_assignment_adjustment
+                and not is_break_even_stk_close):
             continue
 
         future_pnl_correction_raw = safe_float(
@@ -6104,9 +6227,19 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         no_invstg_loss += pnl_eur
                     add_topf2_detail('Crypto/Commodity ETPs', pnl_eur)
                 elif cls == 'personengesellschaft':
-                    # Nicht aus dem Broker-PnL ableiten: LP-Anleger versteuern
-                    # ihre anteilige Jahresallokation, auch ohne Ausschuettung.
+                    # Auslaendische LP/PTP (z.B. USO/UNG): kein InvStG
+                    # (§1 Abs. 3 Nr. 2), pragmatisch in Topf 2 (§20 EStG)
+                    # mit separatem K-1/K-3-Pruefhinweis.
                     item = ensure_partnership_tax_item(isin)
+                    if pnl_eur > 0:
+                        options_gain += pnl_eur
+                        partnership_gain += pnl_eur
+                        item['observed_trade_gain_eur'] += pnl_eur
+                    else:
+                        options_loss += pnl_eur
+                        partnership_loss += pnl_eur
+                        item['observed_trade_loss_eur'] += pnl_eur
+                    add_topf2_detail(PARTNERSHIP_TOPF2_LABEL, pnl_eur)
                     item['observed_trade_pnl_eur'] += pnl_eur
                     item['observed_transactions'] += 1
                 else:
@@ -6151,10 +6284,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             cls = _effective_classification(isin)
             if cls == 'anlage_so':
                 topf = 'Anlage SO'
-            elif cls == 'no_invstg':
+            elif cls in ('no_invstg', 'personengesellschaft'):
                 topf = 'Topf2'
-            elif cls == 'personengesellschaft':
-                topf = 'Personengesellschaft'
             else:
                 topf = 'KAP-INV'
         elif category == 'STK':
@@ -6244,10 +6375,19 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             options_gain += gain_delta
             options_loss += loss_delta
             if category == 'STK':
-                # no_invstg ETPs sind die einzige STK-Untergruppe in Topf 2.
-                no_invstg_gain += gain_delta
-                no_invstg_loss += loss_delta
-                label = 'Crypto/Commodity ETPs'
+                if isin and _effective_classification(isin) == 'personengesellschaft':
+                    partnership_gain += gain_delta
+                    partnership_loss += loss_delta
+                    partnership_ttax_eur += reduction_eur
+                    label = PARTNERSHIP_TOPF2_LABEL
+                    p_item = ensure_partnership_tax_item(isin)
+                    p_item['observed_trade_pnl_eur'] -= reduction_eur
+                    p_item['observed_trade_gain_eur'] += gain_delta
+                    p_item['observed_trade_loss_eur'] += loss_delta
+                else:
+                    no_invstg_gain += gain_delta
+                    no_invstg_loss += loss_delta
+                    label = 'Crypto/Commodity ETPs'
             else:
                 label = TOPF2_CAT_LABELS.get(category, category)
             entry = topf2_by_category.setdefault(
@@ -6483,6 +6623,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     stk_loss_corr_cy = 0.0
     etf_gain_corr_cy = 0.0
     etf_loss_corr_cy = 0.0
+    partnership_gain_corr_cy = 0.0
+    partnership_loss_corr_cy = 0.0
     # Exact CLOSED_LOT-proven put-basis restores for the later Tageskurs pass.
     # Kept separate from the option details because KAP-INV can require more
     # than the embedded premium to reach the gross strike basis (Issue #88).
@@ -6770,7 +6912,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                             prefer_cost=match_cost,
                             claim_side='P', alias_map=underlying_alias_map,
                             option_currency=det.get('currency'),
-                            raw_underlying=underlying_raw
+                            raw_underlying=underlying_raw,
+                            prefer_transaction_id=match.get(
+                                'closing_transaction_id') or None,
+                            allow_zero_pnl_filter=_is_proven_break_even_stk_close,
                         )
                         pending_stk_corrections.setdefault(underlying, []).append({
                             'premium_per_share_raw': row_premium_per_share_raw,
@@ -6879,6 +7024,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         etf_loss_corr_cy = 0.0
         nv_gain_corr_cy = 0.0  # no_invstg ETP correction → Topf 2
         nv_loss_corr_cy = 0.0
+        partnership_gain_corr_cy = 0.0  # LP/PTP correction → Topf 2
+        partnership_loss_corr_cy = 0.0
         _etf_by_isin_corr_cy = {}
 
         for row in debug_rows:
@@ -6969,12 +7116,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     nv_gain_corr_cy += from_gain
                     nv_loss_corr_cy += from_loss
                 elif bucket == 'partnership':
-                    # Die Debug-Row ist korrigiert; da der gesamte LP-PnL aus
-                    # der Automatik ausgeschlossen ist, wird kein Steuerpool
-                    # angepasst.
-                    ensure_partnership_tax_item(row_isin)[
-                        'observed_trade_pnl_eur'
-                    ] -= correction_eur
+                    partnership_gain_corr_cy += from_gain
+                    partnership_loss_corr_cy += from_loss
+                    p_item = ensure_partnership_tax_item(row_isin)
+                    p_item['observed_trade_pnl_eur'] -= correction_eur
+                    p_item['observed_trade_gain_eur'] -= from_gain
+                    p_item['observed_trade_loss_eur'] -= from_loss
                 else:
                     stk_gain_corr_cy += from_gain
                     stk_loss_corr_cy += from_loss
@@ -7005,18 +7152,23 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         stocks_loss -= stk_loss_corr_cy
         etf_invstg_gain -= etf_gain_corr_cy
         etf_invstg_loss -= etf_loss_corr_cy
-        options_gain -= nv_gain_corr_cy
-        options_loss -= nv_loss_corr_cy
+        options_gain -= nv_gain_corr_cy + partnership_gain_corr_cy
+        options_loss -= nv_loss_corr_cy + partnership_loss_corr_cy
         # Shadow-Tracking (Plausibilitätscheck + Topf-2-Aufschlüsselung) synchron halten:
-        # no_invstg_gain/loss speist den GUI-Plausibilitätscheck gegen pnl_summary.csv,
-        # topf2_by_category die „Aufschlüsselung Topf 2" im Report. Ohne diese Sync
-        # zeigt die Aufschlüsselung (Crypto/Commodity ETPs + Stillhalterprämien) eine
-        # Summe, die den Topf-2-Saldo übersteigt.
+        # no_invstg_gain/loss und partnership_gain/loss speisen den
+        # GUI-Plausibilitätscheck gegen pnl_summary.csv, topf2_by_category die
+        # „Aufschlüsselung Topf 2" im Report. Ohne diese Sync zeigt die
+        # Aufschlüsselung eine Summe, die den Topf-2-Saldo übersteigt.
         no_invstg_gain -= nv_gain_corr_cy
         no_invstg_loss -= nv_loss_corr_cy
+        partnership_gain -= partnership_gain_corr_cy
+        partnership_loss -= partnership_loss_corr_cy
         if 'Crypto/Commodity ETPs' in topf2_by_category:
             topf2_by_category['Crypto/Commodity ETPs']['gain'] -= nv_gain_corr_cy
             topf2_by_category['Crypto/Commodity ETPs']['loss'] -= nv_loss_corr_cy
+        if PARTNERSHIP_TOPF2_LABEL in topf2_by_category:
+            topf2_by_category[PARTNERSHIP_TOPF2_LABEL]['gain'] -= partnership_gain_corr_cy
+            topf2_by_category[PARTNERSHIP_TOPF2_LABEL]['loss'] -= partnership_loss_corr_cy
         for _isin, _adj in _etf_by_isin_corr_cy.items():
             if _isin in etf_by_isin:
                 etf_by_isin[_isin]['gain'] -= _adj['gain']
@@ -7481,7 +7633,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         u_cls_xy = _effective_classification(u_isin_xy) if u_isin_xy else None
         # Personengesellschaften (USO/UNG) stehen zwar in etf_isins, sind aber
         # keine InvStG-Fonds — der KAP-INV-Basis-Restore darf dort nicht
-        # greifen (ihre Korrekturen laufen in den Partnership-Blocker).
+        # greifen (ihre Korrekturen laufen in Topf 2).
         restore_full_basis = bool(
             u_isin_xy and u_isin_xy in etf_isins
             and u_cls_xy not in (
@@ -7537,6 +7689,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 # den Verkauf, zu dem das Lot gehört. Nach einem Split tragen
                 # Lots desselben Assignments verschiedene Stückwerte (#98).
                 'close_date': match.get('close_date', ''),
+                'closing_transaction_id': match.get(
+                    'closing_transaction_id', ''),
             }
             put_assignment_lots[underlying_stk].append(entry)
             # Immutable snapshot for the later Tageskurs pass.
@@ -7590,7 +7744,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             if t.get('buySell') not in ('SELL',):
                 continue
             pnl_str = t.get('fifoPnlRealized')
-            if not pnl_str or float(pnl_str) == 0:
+            if not pnl_str or (
+                    float(pnl_str) == 0
+                    and not _is_proven_break_even_stk_close(t)):
                 continue
 
             sym_raw = _stock_symbol_for_matching(
@@ -7602,10 +7758,13 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'trade': t, 'sym': sym, 'sym_raw': sym_raw,
                 'close_date': (t.get('reportDate') or t.get('dateTime')
                                or '')[:10],
+                'transaction_id': (t.get('transactionID') or '').strip(),
                 'remaining': abs(int(safe_float(t.get('quantity')))),
             })
 
-        for date_bound in (True, False):
+        # Drei Durchgaenge: (1) exakte closingTransactionID des Lots,
+        # (2) Schlussdatum des Lots, (3) FIFO-Fallback fuer Reste.
+        for match_mode in ('tx_id', 'date', 'fifo'):
             for sell in _xy_sell_rows:
                 t = sell['trade']
                 sym = sell['sym']
@@ -7617,8 +7776,13 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         break
                     if lot['shares_remaining'] <= 0:
                         continue
-                    if date_bound and lot.get('close_date') != sell['close_date']:
-                        continue
+                    lot_tx = (lot.get('closing_transaction_id') or '').strip()
+                    if match_mode == 'tx_id':
+                        if not lot_tx or lot_tx != sell['transaction_id']:
+                            continue
+                    elif match_mode == 'date':
+                        if lot.get('close_date') != sell['close_date']:
+                            continue
                     # Review F1: Alias-vermitteltes Match nur bei kompatibler
                     # Waehrung (Praemie in Options-Waehrung vs. Row-Rohfelder).
                     if (sym_raw != lot.get('raw_underlying', sym_raw)
@@ -7666,6 +7830,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             etf_loss_corr = 0.0
             nv_gain_corr = 0.0  # no_invstg ETP correction → Topf 2
             nv_loss_corr = 0.0
+            partnership_gain_corr = 0.0  # LP/PTP correction → Topf 2
+            partnership_loss_corr = 0.0
             _etf_by_isin_corr_xy = {}
 
             _xy_pending = {}  # {symbol: [{correction_per_share_raw, remaining_shares, corr_ref}]}
@@ -7779,9 +7945,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         nv_gain_corr += from_gain
                         nv_loss_corr += from_loss
                     elif bucket == 'partnership':
-                        ensure_partnership_tax_item(row_isin)[
-                            'observed_trade_pnl_eur'
-                        ] -= correction_eur
+                        partnership_gain_corr += from_gain
+                        partnership_loss_corr += from_loss
+                        p_item = ensure_partnership_tax_item(row_isin)
+                        p_item['observed_trade_pnl_eur'] -= correction_eur
+                        p_item['observed_trade_gain_eur'] -= from_gain
+                        p_item['observed_trade_loss_eur'] -= from_loss
                     else:
                         stk_gain_corr += from_gain
                         stk_loss_corr += from_loss
@@ -7791,14 +7960,19 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             stocks_loss -= stk_loss_corr
             etf_invstg_gain -= etf_gain_corr
             etf_invstg_loss -= etf_loss_corr
-            options_gain -= nv_gain_corr
-            options_loss -= nv_loss_corr
+            options_gain -= nv_gain_corr + partnership_gain_corr
+            options_loss -= nv_loss_corr + partnership_loss_corr
             # Shadow-Tracking synchron halten (analog current-year, s. dortigen Kommentar).
             no_invstg_gain -= nv_gain_corr
             no_invstg_loss -= nv_loss_corr
+            partnership_gain -= partnership_gain_corr
+            partnership_loss -= partnership_loss_corr
             if 'Crypto/Commodity ETPs' in topf2_by_category:
                 topf2_by_category['Crypto/Commodity ETPs']['gain'] -= nv_gain_corr
                 topf2_by_category['Crypto/Commodity ETPs']['loss'] -= nv_loss_corr
+            if PARTNERSHIP_TOPF2_LABEL in topf2_by_category:
+                topf2_by_category[PARTNERSHIP_TOPF2_LABEL]['gain'] -= partnership_gain_corr
+                topf2_by_category[PARTNERSHIP_TOPF2_LABEL]['loss'] -= partnership_loss_corr
             for _isin, _adj in _etf_by_isin_corr_xy.items():
                 if _isin in etf_by_isin:
                     etf_by_isin[_isin]['gain'] -= _adj['gain']
@@ -8040,21 +8214,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 if fund_cls not in ('no_invstg', 'personengesellschaft', 'anlage_so'):
                     is_etf_fund = True
 
-        # Bei einer auslaendischen Personengesellschaft darf kein
-        # ergebniswirksamer StmtFunds-Code ersatzweise in einen KAP-Topf
-        # gelangen. DIV/PIL und WHT bleiben separat plausibilisierbar; alle
-        # anderen Income-Codes werden als sonstige Broker-Cashwerte gezeigt.
-        if is_partnership:
-            item = ensure_partnership_tax_item(fund_isin)
-            if code in ('DIV', 'PIL'):
-                item['observed_distributions_eur'] += amount_eur
-            elif code in ('FRTAX', 'WHT'):
-                item['observed_withholding_tax_eur'] += amount_eur
-            else:
-                item['observed_other_cash_eur'] += amount_eur
-            item['observed_transactions'] += 1
-            continue
-
+        # Auslaendische Personengesellschaften (z.B. USO/UNG): kein InvStG
+        # (§1 Abs. 3 Nr. 2), pragmatisch wie Topf 2 (§20 EStG) verrechnet und
+        # parallel je ISIN fuer den K-1/K-3-Pruefhinweis protokolliert.
         if code == 'DIV':
             if is_etf_fund:
                 etf_dividends_eur += amount_eur
@@ -8069,6 +8231,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 dividends_eur += amount_eur
                 if is_no_invstg:
                     ensure_no_invstg_income(fund_isin)['div'] += amount_eur
+                elif is_partnership:
+                    item = ensure_partnership_tax_item(fund_isin)
+                    item['observed_distributions_eur'] += amount_eur
+                    item['observed_transactions'] += 1
         elif code == 'PIL':
             # Payment in Lieu: positive = received (long position lent out)
             # negative = paid (short position owes dividend)
@@ -8086,10 +8252,16 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 dividends_eur += amount_eur
                 if is_no_invstg:
                     ensure_no_invstg_income(fund_isin)['div'] += amount_eur
+                elif is_partnership:
+                    item = ensure_partnership_tax_item(fund_isin)
+                    item['observed_distributions_eur'] += amount_eur
+                    item['observed_transactions'] += 1
         elif code == 'DINT':
             # Margin-Sollzinsen, Leihgebühren, SYEP — NICHT abzugsfähig (§20 Abs. 9 EStG)
             # Werbungskosten bei Kapitalerträgen → nur Sparer-Pauschbetrag erlaubt
             debit_interest_eur += amount_eur
+            if is_partnership:
+                ensure_partnership_tax_item(fund_isin)
         elif code == 'CFD':
             # IBKR bucht unter diesem Code die Finanzierungsseite von CFDs, nicht
             # das Kursergebnis (das laeuft ueber die Trades mit assetCategory=CFD).
@@ -8100,13 +8272,23 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             if amount_eur >= 0:
                 interest_eur += amount_eur
                 cfd_interest_income_eur += amount_eur
+                if is_partnership:
+                    item = ensure_partnership_tax_item(fund_isin)
+                    item['observed_other_cash_eur'] += amount_eur
+                    item['observed_transactions'] += 1
             else:
                 debit_interest_eur += amount_eur
                 cfd_financing_cost_eur += amount_eur
+                if is_partnership:
+                    ensure_partnership_tax_item(fund_isin)
         elif code in ['INTR', 'CINT', 'INTP']:
             # INTR = Bond Coupon/Interest, CINT = Credit Interest
             # INTP = Accrued interest paid (Stückzinsen — negative Einnahme, abzugsfähig)
             interest_eur += amount_eur
+            if is_partnership:
+                item = ensure_partnership_tax_item(fund_isin)
+                item['observed_other_cash_eur'] += amount_eur
+                item['observed_transactions'] += 1
         elif code in ['FRTAX', 'WHT']:
             # IBKR: Einbehalt negativ, Erstattung positiv. Zuerst vorzeichenbehaftet
             # saldieren; die Berichtskonvention wird erst nach dem Loop angewendet.
@@ -8133,6 +8315,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     'reportDate': (f.get('reportDate') or '')[:10],
                     'amount_eur': amount_eur,
                     'fund': is_etf_fund,
+                    'uncredited_partnership': is_partnership,
                     'coverage_from': statement_coverage_from,
                 })
             if is_german_dividend_tax_row(f) and not is_etf_fund:
@@ -8160,6 +8343,15 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 else:
                     event['tax_refunded_eur'] += amount_eur
                 add_etf_wht_source(event, f, report_date)
+            elif is_partnership:
+                # US-PTP-Quellensteuer (§ 1446(a)/(f) IRC, oft 37 % bzw. 10 %
+                # vom Bruttoerloes) darf nicht ungeprueft in Zeile 41
+                # (§ 32d Abs. 5 EStG begrenzt auf max. 25 % und nur nicht
+                # erstattungsfaehige auslaendische Einkommensteuer). Separat
+                # im Pruefhinweis ausweisen, nicht auf Zeile 41 anrechnen.
+                item = ensure_partnership_tax_item(fund_isin)
+                item['observed_withholding_tax_eur'] += amount_eur
+                item['observed_transactions'] += 1
             else:
                 withholding_tax_eur += amount_eur
                 if is_no_invstg:
@@ -8205,6 +8397,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     summary_path = os.path.join(ib_tax_dir, 'pnl_summary.csv')
     summary_rows = []  # initialise so top-5 block can reference it safely
     added_from_summary = 0
+    summary_rows = []
     if os.path.exists(summary_path):
         summary_rows = load_csv(summary_path)
         
@@ -8271,7 +8464,15 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # Skip if ISIN is empty (can't match)
             if not isin:
                 continue
-            
+
+            # Ein ueber den Jahreswechsel gehaltener Bestand einer katalogisierten
+            # US-LP (z.B. nur unrealisierter PnL in pnl_summary) behaelt den
+            # K-1/K-3-Pruefhinweis auch ohne Verkauf im Steuerjahr.
+            if (asset == 'STK'
+                    and (s_row.get('subCategory') == 'ETF' or is_known_etf(isin))
+                    and _effective_classification(isin) == 'personengesellschaft'):
+                ensure_partnership_tax_item(isin)
+
             # Get PnL from summary — include both ST and LT (German tax makes no distinction)
             summary_gain_usd = (float(s_row.get('realizedSTProfit', 0) or 0) +
                                 float(s_row.get('realizedLTProfit', 0) or 0))
@@ -8367,9 +8568,18 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                             add_topf2_detail('Crypto/Commodity ETPs', gain_eur)
                             add_topf2_detail('Crypto/Commodity ETPs', loss_eur)
                         elif cls == 'personengesellschaft':
-                            summary_topf = 'Personengesellschaft'
+                            # Auslaendische LP/PTP: pragmatisch in Topf 2 (§20 EStG)
+                            # mit separatem K-1/K-3-Pruefhinweis.
+                            options_gain += gain_eur
+                            options_loss += loss_eur
+                            partnership_gain += gain_eur
+                            partnership_loss += loss_eur
+                            add_topf2_detail(PARTNERSHIP_TOPF2_LABEL, gain_eur)
+                            add_topf2_detail(PARTNERSHIP_TOPF2_LABEL, loss_eur)
                             item = ensure_partnership_tax_item(isin)
                             item['observed_trade_pnl_eur'] += gain_eur + loss_eur
+                            item['observed_trade_gain_eur'] += gain_eur
+                            item['observed_trade_loss_eur'] += loss_eur
                             item['observed_transactions'] += 1
                         else:
                             # InvStG-Fonds ODER unbekannter ETF (cls=None):
@@ -8425,6 +8635,72 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         
         if added_from_summary > 0:
             print(f"Added {added_from_summary} instruments from PnL Summary fallback (ISIN-based).")
+
+    # Falls pnl_summary.csv fehlt (Flex Query ohne FIFOPerformanceSummaryInBase),
+    # ueber offene Vorjahresbestaende (Historie) und ggf. SecuritiesInfo des
+    # Steuerjahrs gehaltene LP-Bestaende erkennen — reine Options-Underlyings
+    # und vollstaendig im Vorjahr geschlossene Positionen aber ausschliessen.
+    if not summary_rows:
+        _opt_underlyings_ty = set()
+        _prior_stk_trades = []
+        for _t in trades:
+            _rd = parse_date(_t.get('reportDate') or _t.get('dateTime') or _t.get('tradeDate'))
+            if not _rd:
+                continue
+            if _rd.year == tax_year and _t.get('assetCategory') == 'OPT':
+                _u = (_t.get('underlyingSymbol') or '').strip() or _symbol_root(_t.get('symbol'))
+                if _u:
+                    _opt_underlyings_ty.add(_canon_symbol(_u, underlying_alias_map))
+            elif _rd.year < tax_year and _t.get('assetCategory') == 'STK':
+                _t_isin = (_t.get('isin') or '').strip()
+                if _t_isin:
+                    _prior_stk_trades.append((
+                        _t.get('dateTime') or _t.get('reportDate') or '',
+                        _t_isin,
+                        _t,
+                    ))
+        _prior_stk_net_qty = {}
+        for _dt_key, _t_isin, _t in sorted(_prior_stk_trades, key=lambda x: x[0]):
+            _qty = safe_float(_t.get('quantity'), 0.0)
+            _pnl = abs(safe_float(_t.get('fifoPnlRealized'), 0.0))
+            _inds = [
+                p.strip()
+                for p in (_t.get('openCloseIndicator') or '').split(';')
+                if p.strip()
+            ]
+            _pos = _prior_stk_net_qty.get(_t_isin, 0.0)
+            _is_close_only = (_inds == ['C']) or (_pnl > 0.01 and 'O' not in _inds)
+            if _is_close_only:
+                if _qty < 0:
+                    _pos = max(0.0, _pos + _qty) if _pos > 0 else 0.0
+                elif _qty > 0:
+                    _pos = min(0.0, _pos + _qty) if _pos < 0 else 0.0
+            else:
+                _pos += _qty
+            _prior_stk_net_qty[_t_isin] = _pos
+        # Belegte offene Vorjahresbestaende auch dann erkennen, wenn
+        # SecuritiesInfo im Flex Query weggelassen wurde.
+        for _p_isin, _net_qty in _prior_stk_net_qty.items():
+            if (abs(_net_qty) > 1e-9
+                    and is_known_etf(_p_isin)
+                    and _effective_classification(_p_isin) == 'personengesellschaft'):
+                ensure_partnership_tax_item(_p_isin)
+        for _fi in fi_rows:
+            _fi_isin = (_fi.get('isin') or '').strip()
+            if (_fi.get('assetCategory') == 'STK' and _fi_isin
+                    and (_fi.get('subCategory') == 'ETF' or is_known_etf(_fi_isin))
+                    and _effective_classification(_fi_isin) == 'personengesellschaft'):
+                _fi_sym = _canon_symbol((_fi.get('symbol') or '').strip(), underlying_alias_map)
+                _only_prior_closed = (
+                    _fi_isin in _prior_stk_net_qty
+                    and abs(_prior_stk_net_qty[_fi_isin]) < 1e-9
+                )
+                _only_opt_underlying = (
+                    _fi_sym in _opt_underlyings_ty
+                    and abs(_prior_stk_net_qty.get(_fi_isin, 0.0)) < 1e-9
+                )
+                if not _only_prior_closed and not _only_opt_underlying:
+                    ensure_partnership_tax_item(_fi_isin)
 
     # --- Fremdwährungs-Gewinne/Verluste ---
     fx_results = {}
@@ -8942,18 +9218,15 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     fx_correction_details = []
     fx_corr_by_topf = {
         'Topf1': 0.0, 'Topf2': 0.0, 'KAP-INV': 0.0,
-        'Personengesellschaft': 0.0,
     }
     fx_correction_kap_inv_taxable = 0.0
     fx_correction_kap_inv_by_isin = {}
     # Per-Topf gain/loss adjustments for consistent Zeilen 20/22/23
     fx_corr_gain_adj = {
         'Topf1': 0.0, 'Topf2': 0.0, 'KAP-INV': 0.0,
-        'Personengesellschaft': 0.0,
     }
     fx_corr_loss_adj = {
         'Topf1': 0.0, 'Topf2': 0.0, 'KAP-INV': 0.0,
-        'Personengesellschaft': 0.0,
     }
     closed_lots_path = os.path.join(ib_tax_dir, 'closed_lots.csv')
     if os.path.exists(closed_lots_path):
@@ -9081,6 +9354,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Bruttozuordnung je schließender Ausführung (_tageskurs_closing_trade_key):
         # Schlüssel -> [Topf, Ergebnis vor Tageskurs, Tageskurs-Delta].
         _tageskurs_gross_groups = {}
+        _tageskurs_partnership_groups = {}
         # Gruppen mit übernommener Stillhalter-/TTAX-Korrektur
         # (_tageskurs_unlinked_lots_at_risk).
         _tageskurs_adjusted_groups = set()
@@ -9211,13 +9485,14 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             isin = lot.get('isin', '').strip()
             kap_inv_tfs_rate = None
             kap_inv_classification = ''
+            is_partnership_lot = False
             if category == 'STK' and isin and (sub == 'ETF' or is_known_etf(isin)):
                 cls = _effective_classification(isin)
                 if cls == 'anlage_so':
                     continue  # Gold-ETCs excluded from KAP entirely
                 if cls == 'personengesellschaft':
-                    topf = 'Personengesellschaft'
-                    kap_inv_classification = cls
+                    topf = 'Topf2'
+                    is_partnership_lot = True
                 # Keep routing identical to the main STK calculation above:
                 # an IBKR ETF without a verified classification remains in
                 # KAP-INV (0% TFS and blocked for form export), rather than
@@ -9269,14 +9544,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 if fx_booked > 0 else 0.0
             )
             delta = delta_basis + booking_rate_delta
-            # Nur steuerlich geroutete Buckets zaehlen zum globalen
-            # Tageskurs-Korrekturwert. Die LP-Jahresallokation fehlt; ihr
-            # Broker-Delta bleibt deshalb ausschliesslich als beobachteter
-            # Plausibilitaetswert im Partnership-Blocker sichtbar.
-            if topf != 'Personengesellschaft':
-                fx_correction_total += delta
+            fx_correction_total += delta
             fx_corr_by_topf[topf] += delta
-            if topf == 'Personengesellschaft' and isin:
+            if is_partnership_lot and isin:
                 ensure_partnership_tax_item(isin)[
                     'observed_tageskurs_delta_eur'
                 ] += delta
@@ -9363,16 +9633,27 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 group_key, [topf, 0.0, 0.0])
             group[1] += original_pnl
             group[2] += delta
+            if is_partnership_lot and isin:
+                _tageskurs_partnership_groups[group_key] = isin
             if (abs(pnl_stillhalter_adjustment_raw) > 1e-9
                     or abs(transaction_tax_eur) > 1e-9):
                 _tageskurs_adjusted_groups.add(group_key)
 
-        for topf, group_pnl, group_delta in _tageskurs_gross_groups.values():
+        for group_key, (topf, group_pnl, group_delta) in _tageskurs_gross_groups.items():
             gross_adjustment = calculate_tageskurs_gross_adjustment(
                 group_pnl, group_delta
             )
             fx_corr_gain_adj[topf] += gross_adjustment['gain_adjustment']
             fx_corr_loss_adj[topf] += gross_adjustment['loss_adjustment']
+            partnership_isin = _tageskurs_partnership_groups.get(group_key)
+            if partnership_isin:
+                p_item = ensure_partnership_tax_item(partnership_isin)
+                p_item['observed_tageskurs_gain_adj_eur'] += (
+                    gross_adjustment['gain_adjustment']
+                )
+                p_item['observed_tageskurs_loss_adj_eur'] += (
+                    gross_adjustment['loss_adjustment']
+                )
         closed_lot_coverage['lots_without_closing_execution'] = (
             _tageskurs_unlinked_lots_at_risk(
                 _tageskurs_gross_groups, _tageskurs_adjusted_groups))
@@ -9665,9 +9946,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         | set(isin for isin in etf_by_isin.keys() if isin)
         | set(t.get('isin', '') for t in anlage_so_trades if t.get('isin'))
     )
-    for isin in all_traded_etf_isins:
-        if _effective_classification(isin) == 'personengesellschaft':
-            ensure_partnership_tax_item(isin)
     classification_review_items = []
     for isin in all_traded_etf_isins:
         if not requires_classification_review(isin):
@@ -9825,6 +10103,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "put_nosell_premium_eur": put_nosell_premium_eur,
             "stk_correction_cy": stk_gain_corr_cy + stk_loss_corr_cy,
             "etf_correction_cy": etf_gain_corr_cy + etf_loss_corr_cy,
+            "partnership_correction_cy": (
+                partnership_gain_corr_cy + partnership_loss_corr_cy
+            ),
             "stillhalter_unmatched": stillhalter_unmatched,
             "stillhalter_corrections_dropped": stillhalter_corrections_dropped,
             "stock_split_adjustments": stock_split_adjustments,
@@ -9837,6 +10118,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "cross_year_put_total": cross_year_put_total,
             "no_invstg_gain": no_invstg_gain,
             "no_invstg_loss": no_invstg_loss,
+            "partnership_gain": partnership_gain,
+            "partnership_loss": partnership_loss,
+            "partnership_ttax_eur": partnership_ttax_eur,
             "partnership_tax_items_count": len(partnership_tax_items),
             "zufluss_premium_eur": zufluss_premium_eur,
             "zufluss_count": zufluss_count,
@@ -9959,6 +10243,32 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         print(f"    ETF-Netto (klassifiziert, stpfl.): {etf_net_taxable:>8,.2f} EUR")
         print(f"    ETF-QSt (roh):         {etf_wht_reported:>12,.2f} EUR")
         print(f"    ETF-QSt anrechenbar (Anlage KAP Z. 41): {etf_wht_anrechenbar:>12,.2f} EUR")
+
+    if partnership_tax_items:
+        print("-" * 60)
+        print("US-PERSONENGESELLSCHAFTEN (PRÜFHINWEIS · IN TOPF 2 ENTHALTEN)")
+        print("    Katalogisierte US-Limited-Partnerships (§1 Abs. 3 Nr. 2 InvStG):")
+        print("    Realisierte IBKR-Werte pragmatisch in Anlage KAP (Topf 2) enthalten.")
+        print("    Streng nach deutschem Recht ggf. Schedule K-1/K-3 (z.B. taxpackagesupport.com)")
+        print("    und Ueberleitungsrechnung pruefen; QSt nicht automatisch in Zeile 41.")
+        for isin, item in sorted(partnership_tax_items.items()):
+            p_topf2 = (
+                item['observed_trade_pnl_eur']
+                + item['observed_distributions_eur']
+                + item['observed_other_cash_eur']
+            )
+            p_z22 = abs(min(0.0, item['observed_trade_loss_eur']))
+            p_tk = item['observed_tageskurs_delta_eur']
+            p_wht = get_withholding_tax_for_reporting(
+                item['observed_withholding_tax_eur']
+            )
+            print(
+                f"    {item['ticker']:6s} ({isin})  "
+                f"Topf 2 (o. TK): {p_topf2:>+10,.2f}  "
+                f"Verlust Z.22: {p_z22:>9,.2f}  "
+                f"Tageskurs: {p_tk:>+9,.2f}  "
+                f"QSt (n. Z.41): {p_wht:>8,.2f} EUR"
+            )
 
     if anlage_so_result['details'] or anlage_so_result['total_gain'] != 0 or anlage_so_result['total_loss'] != 0:
         print("-" * 60)

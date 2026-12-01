@@ -186,7 +186,8 @@ def test_transparency_catalog_distinguishes_product_evidence_from_rules():
     uso = catalog_by_isin["US91232N2071"]
     assert uso["classification_label"] == "Personengesellschaft"
     assert uso["tfs_rate"] is None
-    assert "Blockiert" in uso["tax_route"]
+    assert "Topf 2" in uso["tax_route"]
+    assert "Prüfhinweis" in uso["tax_route"]
 
     xetra_gold = catalog_by_isin["DE000A0S9GB0"]
     assert xetra_gold["classification_label"] == "Anlage SO"

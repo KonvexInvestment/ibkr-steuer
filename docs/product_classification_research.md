@@ -27,11 +27,15 @@ Die Entscheidungen sind:
   zulässigen ELN-Maximum eine Quote von mindestens 60 % direkter Equity
   Securities.
 - USO und UNG sind Delaware Limited Partnerships. Sie sind nach § 1 Abs. 3
-  Nr. 2 InvStG ausdrücklich vom InvStG ausgeschlossen. Die richtige Folge ist
-  aber nicht der alte pauschale Topf-2-Pfad. Maßgeblich ist die anteilige
-  Jahresallokation der Personengesellschaft; ohne K-1/K-3 oder einen
-  gleichwertigen Nachweis ist die Berechnung tatsächlich nicht möglich und
-  wird deshalb sichtbar blockiert.
+  Nr. 2 InvStG vom InvStG ausgeschlossen (kein KAP-INV-Fonds). Damit die
+  Steuerberechnung Privatanleger nicht blockiert, werden die realisierten
+  IBKR-Werte (PnL, Tageskurs, Ausschüttungen) pragmatisch in Anlage KAP
+  (Topf 2, § 20 EStG) einbezogen und zusätzlich je ISIN mit Verlustanteil
+  (Zeile 22) sowie einem deutlichen Prüfhinweis zu Schedule K-1/K-3 ausgewiesen;
+  beobachtete US-Quellensteuer wird wegen § 32d Abs. 5 EStG / US-PTP-Einbehalt
+  bewusst nicht automatisch in Zeile 41 angerechnet. Nicht katalogisierte
+  börsennotierte Limited Partnerships (`STK` / `LTD PART`) sind von dieser
+  Route derzeit nicht erfasst.
 - ETNs und andere Schuldverschreibungen bleiben `no_invstg`. Deutsche
   physisch hinterlegte Gold-ETCs mit individuellem Lieferanspruch bleiben
   `anlage_so`.
@@ -202,22 +206,39 @@ verbleiben deshalb mindestens 60 % nicht-ELN-Equity. Die >50-%-Schwelle des
 InvStG ist damit nicht nur aus aktuellen Holdings abgeleitet, sondern durch die
 zulässigen Portfoliogrenzen abgesichert.
 
-## 5. USO und UNG: Warum nur hier Eingabedaten fehlen
+## 5. USO und UNG: Pragmatische Topf-2-Berechnung mit K-1/K-3-Prüfhinweis
 
 Die aktuellen SEC-Jahresberichte bezeichnen beide Produkte ausdrücklich als
-Delaware Limited Partnerships und beschreiben die jährliche Zurechnung von
+Delaware Limited Partnerships und beschreiben die jährliche US-Zurechnung von
 steuerlichen Einkünften unabhängig von Ausschüttungen:
 
 - [USO 2025 Form 10-K](https://www.sec.gov/Archives/edgar/data/1327068/000110465926021501/uso-20251231x10k.htm)
 - [UNG 2025 Form 10-K](https://www.sec.gov/Archives/edgar/data/1376227/000110465926021507/ung-20251231x10k.htm)
 
-Ein Flex-Query-Export enthält realisierte Broker-PnL, Ausschüttungen und
-Quellensteuer, aber nicht die anteilige steuerliche Jahresallokation. Diese
-Brokerwerte sind deshalb nur ein Plausibilitätsnachweis. Das Tool schließt
-Trades, Tageskurs-Deltas, Ausschüttungen, Quellensteuer und sonstige
-ergebniswirksame Cash-Buchungen aus KAP/KAP-INV aus und nennt konkret die
-fehlenden Unterlagen. Das ist ein echter Datenblocker und keine vorsorgliche
-Rechtsquarantäne.
+Zivilrechtlich und nach § 1 Abs. 3 Nr. 2 InvStG fallen USO/UNG nicht unter das
+InvStG. Im strengen deutschen Rechtstypenvergleich kann für ausländische
+Personengesellschaften eine anteilige steuerliche Jahresallokation
+(Schedule K-1/K-3 über `taxpackagesupport.com` zzgl. deutscher
+Überleitungsrechnung) maßgeblich sein, die ein IBKR-Flex-Query nicht enthält.
+Gleichzeitig behandelt das BMF-Schreiben zu Einzelfragen der Abgeltungsteuer
+(14. Mai 2025, Rz. 2–3) börsengehandelte LPs/MLPs im Steuerabzugsverfahren wie
+Kapitalerträge nach § 20 EStG, und eine deutsche Bilanzüberleitung aus US-K-1-Daten
+ist für Privatanleger praktisch kaum umsetzbar.
+
+Das Tool rechnet realisierte Broker-PnL, Tageskurs-Deltas, Ausschüttungen
+und sonstige ergebniswirksame Cash-Buchungen für die katalogisierten Produkte
+USO und UNG deshalb pragmatisch in **Anlage KAP (Topf 2)** ein, damit Nutzer
+einen vollständigen Steuerbericht erhalten. Beobachtete US-Quellensteuer auf
+USO/UNG wird dagegen bewusst **nicht** automatisch auf Anlage KAP Zeile 41
+angerechnet (bei US-PTPs drohen Einbehalte über der 25-%-Grenze des
+§ 32d Abs. 5 EStG bzw. US-erstattungsfähige §-1446-Einbehalte). Gleichzeitig
+weist das Tool jede betroffene ISIN im Bereich Prüffälle, im CLI-Bericht sowie
+im TXT- und Excel-Export mit exaktem Einzelbetrag (Zeile 19 und Verlustanteil
+Zeile 22) und K-1/K-3-Prüfhinweis aus, sodass der Betrag gegenüber dem
+Finanzamt offengelegt oder bei einer K-1/K-3-Erklärung über den Steuerberater
+centgenau herausgerechnet werden kann. Nicht katalogisierte `STK`/`LTD PART`-Titel
+(wie einzelne börsennotierte MLPs) werden derzeit nicht automatisch als
+Personengesellschaft erkannt.
 
 ## 6. Grad der Rechtssicherheit
 
@@ -235,9 +256,10 @@ das einschlägige Instrument. Das ist die Grenze dessen, was „endgültig“ oh
 individuellen Verwaltungsakt bedeuten kann.
 
 Diese Grenze führt nicht zurück zur Quarantäne: Die Software verwendet die
-begründete Klassifikation. Sie weist lediglich dort einen Blocker aus, wo die
-steuerliche Bemessungsgrundlage tatsächlich nicht aus den vorhandenen Daten
-ermittelt werden kann.
+begründete Klassifikation und rechnet auch US-Limited-Partnerships pragmatisch
+in Topf 2 durch, weist aber dort einen transparenten Prüfhinweis mit
+Einzelbeträgen aus, wo K-1/K-3-Daten außerhalb des IBKR-Exports relevant sein
+können.
 
 ## Nicht bearbeiteter Umfang
 
