@@ -551,18 +551,42 @@ def test_base_currency_conflict_is_found_without_account_information():
     assert 'snapshot' not in at.session_state
 
 
-def test_partnership_trade_is_visible_in_export_summary():
+def test_partnership_trade_is_included_in_topf2_with_notice_and_export():
     uso_xml = make_xml().replace(
         'symbol="FAKE" description="FAKE ETF" conid="2" '
         'isin="XX0000000001"',
         'symbol="USO" description="United States Oil Fund LP" conid="2" '
         'isin="US91232N2071"',
     )
-    at = run_app(make_dataset([("uso.xml", uso_xml)]), nav='export')
+    dataset = make_dataset([("uso.xml", uso_xml)])
+    at = run_app(dataset, nav='prueffaelle')
+    assert_no_exception(at, "Personengesellschaft in Prüffälle")
+    rendered_pruef = all_markdown(at)
+    assert "US-Personengesellschaften in Topf 2 enthalten" in rendered_pruef
+    assert "USO" in rendered_pruef
+    assert "US91232N2071" in rendered_pruef
+    assert "45,00" in rendered_pruef
+    assert "Verlust (Z. 22)" in rendered_pruef
+    expander_labels = [e.label for e in at.expander]
+    assert any("US-Personengesellschaften (LP/PTP)" in lbl for lbl in expander_labels), expander_labels
+
+    report = at.session_state['snapshot']['payload']['merged']
+    final = ui_model.build_final_values(report, ui_model.default_toggles())
+    # Topf 2 = AAPL-Dividende 100 EUR + USO-Trade 45 EUR = 145 EUR; Topf 1 = 180 EUR
+    assert abs(final['options_gain'] - 45.0) < 1e-6
+    assert abs(final['topf_2'] - 145.0) < 1e-6
+    assert abs(final['zeile_19'] - 325.0) < 1e-6
+
+    at.session_state['nav'] = 'export'
+    at.run()
     assert_no_exception(at, "Personengesellschaft im Export")
     rendered = all_markdown(at)
     assert "Detailabstimmung: 2 Trades, 2 Wertpapiere" in rendered
-    assert "Details Personengesellschaft: 45,00 EUR" in rendered
+    assert "Details Topf 2: 45,00 EUR" in rendered
+    txt = at.session_state['export_cache']['txt']
+    assert "PERSONENGESELLSCHAFTEN (PRÜFHINWEIS · IN TOPF 2 ENTHALTEN)" in txt
+    assert "Summe in Topf 2 (Z. 19) 45,00 EUR, davon Verlust (Z. 22) 0,00 EUR" in txt
+    assert "QSt beobachtet (nicht in Z. 41)" in txt
 
 
 FUTURE_OPTION_BODY = """
@@ -883,7 +907,7 @@ if __name__ == '__main__':
         test_overlapping_periods_are_a_hard_error,
         test_base_currency_check_derives_missing_account_information,
         test_base_currency_conflict_is_found_without_account_information,
-        test_partnership_trade_is_visible_in_export_summary,
+        test_partnership_trade_is_included_in_topf2_with_notice_and_export,
         test_future_option_assignment_is_transparent_in_ui,
         test_transaction_tax_daily_aggregate_is_transparent_in_ui,
         test_stock_split_assignment_is_transparent_in_ui,

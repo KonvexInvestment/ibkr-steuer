@@ -30,9 +30,9 @@ import calculate_tax_report
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 12  # Options-Eröffnung/-Schließung nach openCloseIndicator.
+SCHEMA_VERSION = 13  # USO/UNG pragmatisch in Topf 2 mit K-1/K-3-Prüfhinweis.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 1
+VIEW_SCHEMA_VERSION = 2
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -477,6 +477,63 @@ def recalc_wht_per_account(per_account_pools, merged_etf_by_isin,
 
 
 # ── Final values (toggle-adjusted, Single Source of Truth) ───────────────────
+
+def partnership_included_total(item, include_tageskurs=False):
+    """Topf-2-Beitrag (Zeile 19) einer US-Personengesellschaft."""
+    return (
+        float(item.get('observed_trade_pnl_eur') or 0.0)
+        + (float(item.get('observed_tageskurs_delta_eur') or 0.0)
+           if include_tageskurs else 0.0)
+        + float(item.get('observed_distributions_eur') or 0.0)
+        + float(item.get('observed_other_cash_eur') or 0.0)
+    )
+
+
+def partnership_included_loss(item, include_tageskurs=False):
+    """Verlustbeitrag (Zeile 22, positiver Betrag) einer US-Personengesellschaft."""
+    if 'observed_trade_loss_eur' in item:
+        signed_loss = float(item.get('observed_trade_loss_eur') or 0.0)
+    else:
+        signed_loss = min(0.0, float(item.get('observed_trade_pnl_eur') or 0.0))
+    if include_tageskurs:
+        signed_loss += float(item.get('observed_tageskurs_loss_adj_eur') or 0.0)
+    return abs(min(0.0, signed_loss))
+
+
+def build_partnership_summary(report, include_tageskurs=False):
+    """Single source of truth for partnership display & exports (UI/TXT/XLSX)."""
+    items = report.get('partnership_tax_items', {}) or {}
+    summary = {}
+    for isin, item in sorted(items.items()):
+        raw_wht = float(item.get('observed_withholding_tax_eur') or 0.0)
+        wht_reported = calculate_tax_report.get_withholding_tax_for_reporting(
+            raw_wht
+        )
+        summary[isin] = {
+            'isin': isin,
+            'ticker': item.get('ticker', isin),
+            'name': item.get('name', ''),
+            'trade_pnl': float(item.get('observed_trade_pnl_eur') or 0.0),
+            'trade_gain': float(item.get('observed_trade_gain_eur') or 0.0),
+            'trade_loss': float(item.get('observed_trade_loss_eur') or 0.0),
+            'tageskurs_delta': float(
+                item.get('observed_tageskurs_delta_eur') or 0.0
+            ),
+            'tageskurs_active': bool(include_tageskurs),
+            'distributions': float(item.get('observed_distributions_eur') or 0.0),
+            'other_cash': float(item.get('observed_other_cash_eur') or 0.0),
+            'included_total': partnership_included_total(
+                item, include_tageskurs=include_tageskurs
+            ),
+            'zeile_22_loss': partnership_included_loss(
+                item, include_tageskurs=include_tageskurs
+            ),
+            'wht_observed_raw': raw_wht,
+            'wht_reported': wht_reported,
+            'observed_transactions': int(item.get('observed_transactions') or 0),
+        }
+    return summary
+
 
 def build_final_values(report, toggles, kap_inv_override=None,
                        etf_wht_override=None, override_deltas=None):
@@ -1008,6 +1065,39 @@ def collect_notices(report, context=None):
                 + " ist der Exportzeitraum nicht bekannt (vor diesem Stand "
                 "extrahierte Daten; bitte die XML neu einlesen)")
         coverage = '. '.join(coverage)
+        credited_items = [
+            i for i in unresolved_wht
+            if not i.get('uncredited_partnership')
+        ]
+        uncredited_lp_items = [
+            i for i in unresolved_wht
+            if i.get('uncredited_partnership')
+        ]
+        if credited_items and uncredited_lp_items:
+            credited_net = sum(i.get('amount_eur', 0) for i in credited_items)
+            uncredited_net = sum(
+                i.get('amount_eur', 0) for i in uncredited_lp_items
+            )
+            credit_sentence = (
+                f"{len(credited_items)} Buchung(en) (netto {credited_net:+,.2f} EUR) "
+                "sind in Zeile 41 dieses Jahres verrechnet, bei Fonds im "
+                "Standardmodus nach Teilfreistellung. "
+                f"{len(uncredited_lp_items)} Buchung(en) auf "
+                f"US-Personengesellschaften (netto {uncredited_net:+,.2f} EUR) "
+                "wurden wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile 41 "
+                "angerechnet."
+            )
+        elif uncredited_lp_items:
+            credit_sentence = (
+                "Die Buchungen betreffen US-Personengesellschaften und wurden "
+                "wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile 41 "
+                "angerechnet."
+            )
+        else:
+            credit_sentence = (
+                "Die Buchungen sind in Zeile 41 dieses Jahres verrechnet, bei "
+                "Fonds im Standardmodus nach Teilfreistellung."
+            )
         notices.append(_notice(
             'withholding_year_unresolved', 'prueffall', 'normal',
             'Quellensteuer-Korrektur ohne zugehörige Ausschüttung',
@@ -1017,9 +1107,8 @@ def collect_notices(report, context=None):
             f"{coverage}. Die Ausschüttungen können deshalb in diesem Jahr "
             "außerhalb der Exporte gebucht sein, auch eine Ausschüttung vom "
             "Jahresende, die erst im Januar gebucht wurde, oder zu einem "
-            "früheren Jahr gehören. Die Buchungen sind in Zeile 41 dieses "
-            "Jahres verrechnet, bei Fonds im Standardmodus nach "
-            "Teilfreistellung. Betreffen sie eine Ausschüttung eines früheren "
+            f"früheren Jahr gehören. {credit_sentence} "
+            "Betreffen sie eine Ausschüttung eines früheren "
             "Jahres, gehören sie zur Anrechnung jenes Jahres. Mit lückenlosen "
             "Exporten ab dem 1. Januar ordnet das Tool sie selbst zu.",
             'prueffaelle', len(unresolved_wht), unresolved_wht,
@@ -1135,12 +1224,27 @@ def collect_notices(report, context=None):
             f"{item.get('ticker', isin)}"
             for isin, item in sorted(partnership.items())
         )
+        has_wht = any(
+            abs(float(item.get('observed_withholding_tax_eur') or 0.0)) > 0.005
+            for item in partnership.values()
+        )
+        wht_hint = (
+            " Beobachtete US-Quellensteuer wurde wegen § 32d Abs. 5 EStG / "
+            "US-PTP-Einbehalt nicht automatisch auf Zeile 41 angerechnet "
+            "(bitte manuell prüfen)."
+            if has_wht else ""
+        )
         notices.append(_notice(
-            'partnership_blocked', 'prueffall', 'kritisch',
-            'Personengesellschaften blockiert',
-            f"Steuerberechnung blockiert für: {names}. Beträge sind bewusst "
-            "in keiner KAP-/KAP-INV-Zeile enthalten; benötigt werden K-1/K-3 "
-            "bzw. die äquivalente Jahresallokation.",
+            'partnership_included_topf2', 'prueffall', 'normal',
+            'US-Personengesellschaften in Topf 2 enthalten',
+            f"Pragmatisch in Anlage KAP (Topf 2) enthalten: {names}. "
+            "Katalogisierte US-Limited-Partnerships (derzeit USO/UNG) fallen "
+            "nach § 1 Abs. 3 Nr. 2 InvStG nicht unter das InvStG; das Tool "
+            "rechnet die realisierten IBKR-Werte vollständig ein. Streng nach "
+            "deutschem Recht kann eine Jahresallokation (Schedule K-1/K-3, "
+            "z. B. über taxpackagesupport.com) erforderlich sein — "
+            "Einzelbeträge inkl. Verlustanteil (Z. 22) stehen im Bereich "
+            f"Prüffälle sowie im Export.{wht_hint}",
             'prueffaelle', len(partnership), sorted(partnership.items()),
         ))
 
@@ -1507,6 +1611,9 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
     no_invstg_summary = calculate_tax_report.get_no_invstg_summary(
         d, include_tageskurs=toggles['tageskurs'],
     )
+    partnership_summary = build_partnership_summary(
+        d, include_tageskurs=toggles['tageskurs'],
+    )
 
     anlage_so = d.get('anlage_so', {}) or {}
     has_so_data = bool(anlage_so.get('by_isin'))
@@ -1544,6 +1651,7 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
         'unconfirmed_unknown_isins': ov['unconfirmed_unknown_isins'],
         'kap_inv_form': kap_inv_form,
         'no_invstg_summary': no_invstg_summary,
+        'partnership_summary': partnership_summary,
         'wht_events': wht_events,
         'wht_review_items': wht_review_items,
         'anlage_so': anlage_so,

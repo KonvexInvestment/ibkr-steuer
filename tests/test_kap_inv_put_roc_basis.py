@@ -390,7 +390,13 @@ def test_cross_year_partnership_puts_keep_premium_only_basis():
                      label=f"cross-year {symbol} Tageskurs basis")
         partnership = report["partnership_tax_items"][isin]
         assert partnership["classification"] == "personengesellschaft"
-        assert partnership["excluded_from_automatic_tax_calculation"] is True
+        assert partnership["status"] == "included_in_topf2_with_notice"
+        assert partnership["excluded_from_automatic_tax_calculation"] is False
+        assert_close(
+            report["options_gain_eur"] + report["options_loss_eur"],
+            partnership["observed_trade_pnl_eur"],
+            label=f"cross-year {symbol} included in Topf 2",
+        )
 
 
 if __name__ == "__main__":

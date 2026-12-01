@@ -29,25 +29,43 @@ GLD_ISIN = "US78463V1070"
 VXX_ISIN = "US06748M1962"
 IBIT_ISIN = "US46438F1012"
 USO_ISIN = "US91232N2071"
+UNG_ISIN = "US9123184098"
 UNKNOWN_ISIN = "DE0000000001"
 
 
 def calculate_fixture(
         trades=None, funds=None, closed_lots=None, conversion_rates=None,
+        financial_instruments=None, pnl_summary=None,
+        statement_coverage_from=None,
         anlage_so_overrides=None, dba_beta=False):
     trades = trades or []
     funds = funds or []
     with tempfile.TemporaryDirectory() as tmp:
+        account_row = {
+            "currency": "EUR",
+            "tax_year": "2025",
+            "fx_transactions_count": "0",
+        }
+        if statement_coverage_from:
+            account_row["statement_coverage_from"] = statement_coverage_from
         with open(os.path.join(tmp, "account_info.csv"), "w", newline="") as f:
-            writer = csv.DictWriter(
-                f, fieldnames=["currency", "tax_year", "fx_transactions_count"]
-            )
+            writer = csv.DictWriter(f, fieldnames=list(account_row.keys()))
             writer.writeheader()
-            writer.writerow({
-                "currency": "EUR",
-                "tax_year": "2025",
-                "fx_transactions_count": "0",
-            })
+            writer.writerow(account_row)
+        if financial_instruments:
+            with open(os.path.join(tmp, "financial_instruments.csv"), "w", newline="") as f:
+                writer = csv.DictWriter(
+                    f, fieldnames=sorted({key for row in financial_instruments for key in row})
+                )
+                writer.writeheader()
+                writer.writerows(financial_instruments)
+        if pnl_summary:
+            with open(os.path.join(tmp, "pnl_summary.csv"), "w", newline="") as f:
+                writer = csv.DictWriter(
+                    f, fieldnames=sorted({key for row in pnl_summary for key in row})
+                )
+                writer.writeheader()
+                writer.writerows(pnl_summary)
         if trades:
             with open(os.path.join(tmp, "trades.csv"), "w", newline="") as f:
                 writer = csv.DictWriter(
@@ -210,7 +228,7 @@ def test_ibit_routes_to_kap_inv_without_old_no_invstg_fallback():
     assert rd["classification_review_items"] == []
 
 
-def test_limited_partnership_routes_outside_invstg():
+def test_limited_partnership_routes_to_topf2_with_notice():
     rd = calculate_fixture(
         trades=[{
             "tradeID": "USO_SELL", "assetCategory": "STK",
@@ -224,12 +242,12 @@ def test_limited_partnership_routes_outside_invstg():
         funds=[
             {
                 "activityCode": "DIV", "reportDate": "2025-12-01",
-                "date": "2025-12-01", "amount": "20", "currency": "EUR",
+                "date": "2025-12-01", "amount": "100", "currency": "EUR",
                 "subCategory": "ETF", "isin": USO_ISIN, "symbol": "USO",
             },
             {
                 "activityCode": "WHT", "reportDate": "2025-12-01",
-                "date": "2025-12-01", "amount": "-3", "currency": "EUR",
+                "date": "2025-12-01", "amount": "-37", "currency": "EUR",
                 "subCategory": "ETF", "isin": USO_ISIN, "symbol": "USO",
             },
             {
@@ -238,25 +256,40 @@ def test_limited_partnership_routes_outside_invstg():
                 "subCategory": "ETF", "isin": USO_ISIN, "symbol": "USO",
             },
         ],
+        dba_beta=True,
     )
 
     assert USO_ISIN not in rd["kap_inv"]["etf_by_isin"]
     summary = get_no_invstg_summary(rd)
     assert USO_ISIN not in summary
-    assert round(rd["zeile_19_netto_eur"], 2) == 0.00
+    assert round(rd["options_gain_eur"], 2) == 100.00
+    assert round(rd["dividends_eur"], 2) == 100.00
+    assert round(rd["interest_eur"], 2) == 5.00
+    assert round(rd["topf_2_sonstiges_netto"], 2) == 205.00
+    assert round(rd["zeile_19_netto_eur"], 2) == 205.00
+    # US-PTP-Quellensteuer (hier 37 % > 25-%-Grenze § 32d Abs. 5 EStG) darf
+    # nicht ungeprueft in Zeile 41 angerechnet werden.
     assert round(rd["zeile_41_withholding_tax_eur"], 2) == 0.00
+    assert round(rd["audit"]["partnership_gain"], 2) == 100.00
+    assert round(rd["audit"]["partnership_loss"], 2) == 0.00
+    assert round(
+        rd["topf2_by_category"]["US-Personengesellschaften (LP/PTP)"]["gain"], 2
+    ) == 100.00
+    assert rd["trade_details"][0]["topf"] == "Topf2"
     assert rd["classification_review_items"] == []
     item = rd["partnership_tax_items"][USO_ISIN]
-    assert item["status"] == "blocked_missing_annual_allocation"
-    assert item["excluded_from_automatic_tax_calculation"] is True
+    assert item["status"] == "included_in_topf2_with_notice"
+    assert item["excluded_from_automatic_tax_calculation"] is False
     assert round(item["observed_trade_pnl_eur"], 2) == 100.00
-    assert round(item["observed_distributions_eur"], 2) == 20.00
-    assert round(item["observed_withholding_tax_eur"], 2) == -3.00
+    assert round(item["observed_trade_gain_eur"], 2) == 100.00
+    assert round(item["observed_trade_loss_eur"], 2) == 0.00
+    assert round(item["observed_distributions_eur"], 2) == 100.00
+    assert round(item["observed_withholding_tax_eur"], 2) == -37.00
     assert round(item["observed_other_cash_eur"], 2) == 5.00
     assert any("K-1/K-3" in document for document in item["required_documents"])
 
 
-def test_limited_partnership_tageskurs_delta_never_enters_global_tax_total():
+def test_limited_partnership_tageskurs_delta_enters_topf2():
     rd = calculate_fixture(
         closed_lots=[{
             "assetCategory": "STK", "subCategory": "ETF",
@@ -277,12 +310,536 @@ def test_limited_partnership_tageskurs_delta_never_enters_global_tax_total():
         ],
     )
 
-    assert round(rd["fx_correction_by_topf"]["Personengesellschaft"], 2) == 100.00
-    assert round(rd["fx_correction_total"], 2) == 0.00
-    assert round(rd["zeile_19_netto_eur"], 2) == 0.00
+    assert "Personengesellschaft" not in rd["fx_correction_by_topf"]
+    assert round(rd["fx_correction_by_topf"]["Topf2"], 2) == 100.00
+    assert round(rd["fx_correction_total"], 2) == 100.00
     item = rd["partnership_tax_items"][USO_ISIN]
     assert round(item["observed_tageskurs_delta_eur"], 2) == 100.00
-    assert item["excluded_from_automatic_tax_calculation"] is True
+    assert round(item["observed_tageskurs_gain_adj_eur"], 2) == 100.00
+    assert round(item["observed_tageskurs_loss_adj_eur"], 2) == 0.00
+    assert item["excluded_from_automatic_tax_calculation"] is False
+
+
+def test_limited_partnership_prior_year_only_carried_holding_and_buy_only():
+    # Nur historische Trades (nicht im Steuerjahr-Summary / SecuritiesInfo):
+    # kein K-1-Hinweis im Folgejahr.
+    prior_only = calculate_fixture(
+        trades=[{
+            "tradeID": "UNG_2024", "assetCategory": "STK",
+            "subCategory": "ETF", "transactionType": "ExchTrade",
+            "buySell": "SELL", "symbol": "UNG", "isin": UNG_ISIN,
+            "quantity": "-10", "fifoPnlRealized": "50",
+            "fxRateToBase": "1", "currency": "EUR",
+            "dateTime": "2024-11-10 10:00:00", "tradeDate": "2024-11-10",
+            "reportDate": "2024-11-10",
+        }],
+    )
+    assert prior_only["partnership_tax_items"] == {}
+
+    # Ueber den Jahreswechsel gehaltener Bestand (nur unrealisierter PnL im
+    # Steuerjahr-Summary): K-1-Hinweis bleibt ohne steuerpflichtigen Betrag.
+    carried_summary = calculate_fixture(
+        financial_instruments=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN,
+        }],
+        pnl_summary=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "description": "United States Natural Gas Fund LP",
+            "isin": UNG_ISIN,
+            "realizedSTProfit": "0", "realizedLTProfit": "0",
+            "realizedSTLoss": "0", "realizedLTLoss": "0",
+            "totalUnrealizedPnl": "120",
+        }],
+    )
+    assert UNG_ISIN in carried_summary["partnership_tax_items"]
+    assert carried_summary["partnership_tax_items"][UNG_ISIN]["observed_trade_pnl_eur"] == 0.0
+    assert round(carried_summary["zeile_19_netto_eur"], 2) == 0.00
+
+    # Gehaltener Bestand ohne pnl_summary (nur SecuritiesInfo + Vorjahreskauf):
+    carried_secinfo = calculate_fixture(
+        financial_instruments=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN,
+        }],
+        trades=[{
+            "tradeID": "UNG_BUY_2024", "assetCategory": "STK",
+            "subCategory": "ETF", "transactionType": "ExchTrade",
+            "buySell": "BUY", "symbol": "UNG", "isin": UNG_ISIN,
+            "quantity": "10", "fifoPnlRealized": "0",
+            "fxRateToBase": "1", "currency": "EUR",
+            "dateTime": "2024-11-10 10:00:00", "tradeDate": "2024-11-10",
+            "reportDate": "2024-11-10",
+        }],
+    )
+    assert UNG_ISIN in carried_secinfo["partnership_tax_items"]
+    assert round(carried_secinfo["zeile_19_netto_eur"], 2) == 0.00
+
+    # Gehaltener Bestand ohne pnl_summary UND ohne SecuritiesInfo (nur
+    # Vorjahreskauf in der Historie): K-1-Hinweis erscheint trotzdem.
+    carried_history_only = calculate_fixture(
+        trades=[{
+            "tradeID": "UNG_BUY_2024_ONLY", "assetCategory": "STK",
+            "subCategory": "ETF", "transactionType": "ExchTrade",
+            "buySell": "BUY", "openCloseIndicator": "O",
+            "symbol": "UNG", "isin": UNG_ISIN,
+            "quantity": "10", "fifoPnlRealized": "0",
+            "fxRateToBase": "1", "currency": "EUR",
+            "dateTime": "2024-11-10 10:00:00", "tradeDate": "2024-11-10",
+            "reportDate": "2024-11-10",
+        }],
+    )
+    assert UNG_ISIN in carried_history_only["partnership_tax_items"]
+    assert round(carried_history_only["zeile_19_netto_eur"], 2) == 0.00
+
+    # Reine Optionen auf UNG (ohne STK-Bestand): kein K-1-Hinweis.
+    opt_only = calculate_fixture(
+        financial_instruments=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN,
+        }],
+        trades=[{
+            "tradeID": "UNG_OPT", "assetCategory": "OPT", "subCategory": "",
+            "transactionType": "ExchTrade", "buySell": "SELL",
+            "symbol": "UNG P15", "underlyingSymbol": "UNG",
+            "quantity": "-1", "fifoPnlRealized": "30",
+            "fxRateToBase": "1", "currency": "EUR",
+            "dateTime": "2025-05-10 10:00:00", "tradeDate": "2025-05-10",
+            "reportDate": "2025-05-10",
+        }],
+    )
+    assert opt_only["partnership_tax_items"] == {}
+
+    # Eroeffnungskauf im Steuerjahr (fifoPnlRealized=0): K-1-Hinweis erscheint.
+    buy_only = calculate_fixture(
+        trades=[{
+            "tradeID": "UNG_BUY_2025", "assetCategory": "STK",
+            "subCategory": "ETF", "transactionType": "ExchTrade",
+            "buySell": "BUY", "symbol": "UNG", "isin": UNG_ISIN,
+            "quantity": "10", "fifoPnlRealized": "0",
+            "fxRateToBase": "1", "currency": "EUR",
+            "dateTime": "2025-05-10 10:00:00", "tradeDate": "2025-05-10",
+            "reportDate": "2025-05-10",
+        }],
+    )
+    assert UNG_ISIN in buy_only["partnership_tax_items"]
+    assert buy_only["partnership_tax_items"][UNG_ISIN]["observed_trade_pnl_eur"] == 0.0
+    assert round(buy_only["zeile_19_netto_eur"], 2) == 0.00
+
+
+def test_limited_partnership_break_even_cross_year_assignment_sale():
+    """Verkauf genau zur prämienreduzierten IBKR-Basis (fifoPnlRealized=0)
+    muss nach Abzug der bereits im Vorjahr versteuerten Put-Prämie einen
+    echten Steuerverlust erzeugen."""
+    rd = calculate_fixture(
+        financial_instruments=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN,
+        }],
+        trades=[
+            {
+                "tradeID": "OPT_SELL_24", "transactionID": "OPT_SELL_24",
+                "assetCategory": "OPT", "subCategory": "",
+                "transactionType": "ExchTrade", "buySell": "SELL",
+                "openCloseIndicator": "O", "symbol": "UNG P15",
+                "underlyingSymbol": "UNG", "conid": "9001",
+                "underlyingConid": "9000", "isin": "",
+                "quantity": "-1", "tradePrice": "1.9293", "closePrice": "1.9293",
+                "proceeds": "192.93", "cost": "-192.93", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "15", "expiry": "2024-12-20", "putCall": "P",
+                "multiplier": "100",
+                "dateTime": "2024-11-15 10:00:00", "tradeDate": "2024-11-15",
+                "reportDate": "2024-11-15",
+            },
+            {
+                "tradeID": "OPT_ASSIGN_24", "transactionID": "OPT_ASSIGN_24",
+                "assetCategory": "OPT", "subCategory": "",
+                "transactionType": "BookTrade", "buySell": "BUY",
+                "openCloseIndicator": "C", "symbol": "UNG P15",
+                "underlyingSymbol": "UNG", "conid": "9001",
+                "underlyingConid": "9000", "isin": "",
+                "quantity": "1", "tradePrice": "0", "closePrice": "0",
+                "proceeds": "0", "cost": "192.93", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "15", "expiry": "2024-12-20", "putCall": "P",
+                "multiplier": "100",
+                "dateTime": "2024-12-20 16:00:00", "tradeDate": "2024-12-20",
+                "reportDate": "2024-12-20",
+            },
+            {
+                "tradeID": "UNG_SELL_BE", "transactionID": "UNG_SELL_BE",
+                "assetCategory": "STK", "subCategory": "ETF",
+                "transactionType": "ExchTrade", "buySell": "SELL",
+                "openCloseIndicator": "C", "symbol": "UNG",
+                "underlyingSymbol": "", "conid": "9000",
+                "underlyingConid": "", "isin": UNG_ISIN,
+                "quantity": "-100", "tradePrice": "13.0707", "closePrice": "13.0707",
+                "proceeds": "1307.07", "cost": "-1307.07", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "", "expiry": "", "putCall": "", "multiplier": "1",
+                "dateTime": "2025-03-10 10:00:00", "tradeDate": "2025-03-10",
+                "reportDate": "2025-03-10",
+            },
+        ],
+        closed_lots=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN, "currency": "EUR",
+            "conid": "9000", "quantity": "100", "cost": "1307.07",
+            "fifoPnlRealized": "0", "fxRateToBase": "1",
+            "openDateTime": "2024-12-20 16:00:00",
+            "dateTime": "2025-03-10 10:00:00", "reportDate": "2025-03-10",
+            "closingTransactionID": "UNG_SELL_BE",
+        }],
+    )
+    assert round(rd["options_loss_eur"], 2) == -192.93
+    assert round(rd["zeile_22_other_losses_eur"], 2) == 192.93
+    assert round(rd["zeile_19_netto_eur"], 2) == -192.93
+    assert round(rd["audit"]["partnership_loss"], 2) == -192.93
+    assert round(rd["audit"]["cross_year_put_total"], 2) == 192.93
+    item = rd["partnership_tax_items"][UNG_ISIN]
+    assert round(item["observed_trade_pnl_eur"], 2) == -192.93
+    assert round(item["observed_trade_loss_eur"], 2) == -192.93
+
+
+def test_limited_partnership_break_even_booktrade_and_same_day_binding():
+    """(1) Break-even BookTrade-Abgang (z.B. Call-Andienung auf Vorjahres-Put-
+    Bestand) mit belegtem CLOSED_LOT erhaelt die Verlustkorrektur.
+    (2) Same-Day-Verkauf zum Break-even neben einem separaten +200-EUR-Gewinn:
+    Korrektur trifft ueber closingTransactionID den Break-even-Verkauf (+200
+    Gewinn, -100 Verlust in Z. 22) und eine Short-Eroeffnung ('O') in derselben
+    Sekunde wird nicht als realisierter Trade exportiert."""
+    # Fall 1: Break-even BookTrade-Verkauf (Call-Assignment) eines Vorjahres-Puts
+    rd_bt = calculate_fixture(
+        financial_instruments=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN,
+        }],
+        trades=[
+            {
+                "tradeID": "OPT_SELL_24", "transactionID": "OPT_SELL_24",
+                "assetCategory": "OPT", "subCategory": "",
+                "transactionType": "ExchTrade", "buySell": "SELL",
+                "openCloseIndicator": "O", "symbol": "UNG P15",
+                "underlyingSymbol": "UNG", "conid": "9001",
+                "underlyingConid": "9000", "isin": "",
+                "quantity": "-1", "tradePrice": "1.9293", "closePrice": "1.9293",
+                "proceeds": "192.93", "cost": "-192.93", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "15", "expiry": "2024-12-20", "putCall": "P",
+                "multiplier": "100",
+                "dateTime": "2024-11-15 10:00:00", "tradeDate": "2024-11-15",
+                "reportDate": "2024-11-15",
+            },
+            {
+                "tradeID": "OPT_ASSIGN_24", "transactionID": "OPT_ASSIGN_24",
+                "assetCategory": "OPT", "subCategory": "",
+                "transactionType": "BookTrade", "buySell": "BUY",
+                "openCloseIndicator": "C", "symbol": "UNG P15",
+                "underlyingSymbol": "UNG", "conid": "9001",
+                "underlyingConid": "9000", "isin": "",
+                "quantity": "1", "tradePrice": "0", "closePrice": "0",
+                "proceeds": "0", "cost": "192.93", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "15", "expiry": "2024-12-20", "putCall": "P",
+                "multiplier": "100",
+                "dateTime": "2024-12-20 16:00:00", "tradeDate": "2024-12-20",
+                "reportDate": "2024-12-20",
+            },
+            {
+                "tradeID": "UNG_BT_CLOSE", "transactionID": "UNG_BT_CLOSE",
+                "assetCategory": "STK", "subCategory": "ETF",
+                "transactionType": "BookTrade", "buySell": "SELL",
+                "openCloseIndicator": "C", "symbol": "UNG",
+                "underlyingSymbol": "", "conid": "9000",
+                "underlyingConid": "", "isin": UNG_ISIN,
+                "quantity": "-100", "tradePrice": "13.0707", "closePrice": "13.0707",
+                "proceeds": "1307.07", "cost": "-1307.07", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "", "expiry": "", "putCall": "", "multiplier": "1",
+                "dateTime": "2025-03-10 16:00:00", "tradeDate": "2025-03-10",
+                "reportDate": "2025-03-10",
+            },
+        ],
+        closed_lots=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN, "currency": "EUR",
+            "conid": "9000", "quantity": "100", "cost": "1307.07",
+            "fifoPnlRealized": "0", "fxRateToBase": "1",
+            "openDateTime": "2024-12-20 16:00:00",
+            "dateTime": "2025-03-10 16:00:00", "reportDate": "2025-03-10",
+            "closingTransactionID": "UNG_BT_CLOSE",
+        }],
+    )
+    assert round(rd_bt["options_loss_eur"], 2) == -192.93
+    assert round(rd_bt["zeile_22_other_losses_eur"], 2) == 192.93
+
+    # Fall 2: Same-Year Put auf UNG (+100 Praemie), angedientes Lot wird zum
+    # Break-even verkauft, waehrend am selben Tag ein anderer UNG-Verkauf +200
+    # Gewinn erzielt und in derselben Sekunde eine Short-Eroeffnung ('O') liegt.
+    rd_same_day = calculate_fixture(
+        financial_instruments=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN,
+        }],
+        trades=[
+            {
+                "tradeID": "OPT_SELL", "transactionID": "OPT_SELL",
+                "assetCategory": "OPT", "subCategory": "",
+                "transactionType": "ExchTrade", "buySell": "SELL",
+                "openCloseIndicator": "O", "symbol": "UNG P15",
+                "underlyingSymbol": "UNG", "conid": "9001",
+                "underlyingConid": "9000", "isin": "",
+                "quantity": "-1", "tradePrice": "1.00", "closePrice": "1.00",
+                "proceeds": "100", "cost": "-100", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "15", "expiry": "2025-06-20", "putCall": "P",
+                "multiplier": "100",
+                "dateTime": "2025-05-01 10:00:00", "tradeDate": "2025-05-01",
+                "reportDate": "2025-05-01",
+            },
+            {
+                "tradeID": "OPT_ASSIGN", "transactionID": "OPT_ASSIGN",
+                "assetCategory": "OPT", "subCategory": "",
+                "transactionType": "BookTrade", "buySell": "BUY",
+                "openCloseIndicator": "C", "symbol": "UNG P15",
+                "underlyingSymbol": "UNG", "conid": "9001",
+                "underlyingConid": "9000", "isin": "",
+                "quantity": "1", "tradePrice": "0", "closePrice": "0",
+                "proceeds": "0", "cost": "100", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "15", "expiry": "2025-06-20", "putCall": "P",
+                "multiplier": "100",
+                "dateTime": "2025-06-20 16:00:00", "tradeDate": "2025-06-20",
+                "reportDate": "2025-06-20",
+            },
+            {
+                "tradeID": "UNG_GAIN_200", "transactionID": "UNG_GAIN_200",
+                "assetCategory": "STK", "subCategory": "ETF",
+                "transactionType": "ExchTrade", "buySell": "SELL",
+                "openCloseIndicator": "C", "symbol": "UNG",
+                "underlyingSymbol": "", "conid": "9000",
+                "underlyingConid": "", "isin": UNG_ISIN,
+                "quantity": "-100", "tradePrice": "16.00", "closePrice": "16.00",
+                "proceeds": "1600", "cost": "-1400", "fifoPnlRealized": "200",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "", "expiry": "", "putCall": "", "multiplier": "1",
+                "dateTime": "2025-08-01 09:00:00", "tradeDate": "2025-08-01",
+                "reportDate": "2025-08-01",
+            },
+            {
+                "tradeID": "UNG_SHORT_OPEN", "transactionID": "UNG_SHORT_OPEN",
+                "assetCategory": "STK", "subCategory": "ETF",
+                "transactionType": "ExchTrade", "buySell": "SELL",
+                "openCloseIndicator": "O", "symbol": "UNG",
+                "underlyingSymbol": "", "conid": "9000",
+                "underlyingConid": "", "isin": UNG_ISIN,
+                "quantity": "-50", "tradePrice": "14.00", "closePrice": "14.00",
+                "proceeds": "700", "cost": "-700", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "", "expiry": "", "putCall": "", "multiplier": "1",
+                "dateTime": "2025-08-01 10:00:00", "tradeDate": "2025-08-01",
+                "reportDate": "2025-08-01",
+            },
+            {
+                "tradeID": "UNG_BE_CLOSE", "transactionID": "UNG_BE_CLOSE",
+                "assetCategory": "STK", "subCategory": "ETF",
+                "transactionType": "ExchTrade", "buySell": "SELL",
+                "openCloseIndicator": "C", "symbol": "UNG",
+                "underlyingSymbol": "", "conid": "9000",
+                "underlyingConid": "", "isin": UNG_ISIN,
+                "quantity": "-100", "tradePrice": "14.00", "closePrice": "14.00",
+                "proceeds": "1400", "cost": "-1400", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "", "expiry": "", "putCall": "", "multiplier": "1",
+                "dateTime": "2025-08-01 10:00:00", "tradeDate": "2025-08-01",
+                "reportDate": "2025-08-01",
+            },
+        ],
+        closed_lots=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN, "currency": "EUR",
+            "conid": "9000", "quantity": "100", "cost": "1400",
+            "fifoPnlRealized": "0", "fxRateToBase": "1",
+            "openDateTime": "2025-06-20 16:00:00",
+            "dateTime": "2025-08-01 10:00:00", "reportDate": "2025-08-01",
+            "closingTransactionID": "UNG_BE_CLOSE",
+        }],
+    )
+    # +100 Stillhalterpraemie + +200 anderer UNG-Verkauf = +300 Gewinn;
+    # Break-even-Verkauf nach Praemienabzug = -100 Verlust in Zeile 22.
+    assert round(rd_same_day["options_gain_eur"], 2) == 300.00
+    assert round(rd_same_day["options_loss_eur"], 2) == -100.00
+    assert round(rd_same_day["zeile_22_other_losses_eur"], 2) == 100.00
+    stk_trade_rows = [
+        r for r in rd_same_day["trade_details"]
+        if r.get("source") == "trades" and r.get("assetCategory") == "STK"
+    ]
+    # Short-Eroeffnung ('O') darf nicht in trade_details landen.
+    assert len(stk_trade_rows) == 2
+    assert sorted(round(r["pnl_eur"], 2) for r in stk_trade_rows) == [-100.00, 200.00]
+
+
+def test_limited_partnership_partial_year_wht_marked_uncredited():
+    rd = calculate_fixture(
+        statement_coverage_from="2025-04-01",
+        funds=[{
+            "activityCode": "WHT", "reportDate": "2025-04-10",
+            "date": "2025-01-20", "amount": "4", "currency": "EUR",
+            "subCategory": "ETF", "isin": UNG_ISIN, "symbol": "UNG",
+            "actionID": "ACT-PARTIAL",
+            "activityDescription": "UNG Partial Year WHT Refund",
+        }],
+    )
+    assert round(rd["zeile_41_withholding_tax_eur"], 2) == 0.00
+    unresolved = rd["audit"]["withholding_year_unresolved"]
+    assert len(unresolved) == 1
+    assert unresolved[0]["uncredited_partnership"] is True
+
+
+def test_limited_partnership_cli_output_prints_k1_notice():
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "account_info.csv"), "w", newline="") as f:
+            writer = csv.DictWriter(
+                f, fieldnames=["currency", "tax_year", "fx_transactions_count"]
+            )
+            writer.writeheader()
+            writer.writerow({
+                "currency": "EUR", "tax_year": "2025",
+                "fx_transactions_count": "0",
+            })
+        with open(os.path.join(tmp, "statement_of_funds.csv"), "w", newline="") as f:
+            writer = csv.DictWriter(
+                f, fieldnames=["activityCode", "reportDate", "date", "amount",
+                               "currency", "subCategory", "isin", "symbol"]
+            )
+            writer.writeheader()
+            writer.writerow({
+                "activityCode": "DIV", "reportDate": "2025-12-01",
+                "date": "2025-12-01", "amount": "20", "currency": "EUR",
+                "subCategory": "ETF", "isin": UNG_ISIN, "symbol": "UNG",
+            })
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            calculate_tax(tmp)
+        output = buf.getvalue()
+    assert "US-PERSONENGESELLSCHAFTEN (PRÜFHINWEIS · IN TOPF 2 ENTHALTEN)" in output
+    assert "UNG" in output and UNG_ISIN in output
+    assert "K-1/K-3" in output
+
+
+def test_limited_partnership_pnl_summary_fallback_routes_to_topf2():
+    rd = calculate_fixture(
+        pnl_summary=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "description": "United States Natural Gas Fund LP",
+            "isin": UNG_ISIN,
+            "realizedSTProfit": "80", "realizedLTProfit": "0",
+            "realizedSTLoss": "-20", "realizedLTLoss": "0",
+        }],
+    )
+    assert round(rd["options_gain_eur"], 2) == 80.00
+    assert round(rd["options_loss_eur"], 2) == -20.00
+    assert round(rd["zeile_19_netto_eur"], 2) == 60.00
+    assert round(rd["audit"]["partnership_gain"], 2) == 80.00
+    assert round(rd["audit"]["partnership_loss"], 2) == -20.00
+    item = rd["partnership_tax_items"][UNG_ISIN]
+    assert round(item["observed_trade_pnl_eur"], 2) == 60.00
+    assert round(item["observed_trade_gain_eur"], 2) == 80.00
+    assert round(item["observed_trade_loss_eur"], 2) == -20.00
+
+
+def test_limited_partnership_prior_year_withholding_excluded_from_line_41():
+    rd = calculate_fixture(
+        statement_coverage_from="2025-01-01",
+        funds=[{
+            "activityCode": "WHT", "reportDate": "2025-02-10",
+            "date": "2024-12-20", "amount": "4", "currency": "EUR",
+            "subCategory": "ETF", "isin": UNG_ISIN, "symbol": "UNG",
+            "actionID": "ACT-2024",
+            "activityDescription": "UNG Prior Year WHT Refund",
+        }],
+    )
+    assert round(rd["zeile_41_withholding_tax_eur"], 2) == 0.00
+    assert len(rd["audit"]["prior_year_withholding"]) == 1
+    assert rd["partnership_tax_items"] == {}
+
+
+def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
+    rd = calculate_fixture(
+        financial_instruments=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN,
+        }],
+        trades=[
+            {
+                "tradeID": "OPT_SELL", "transactionID": "OPT_SELL",
+                "assetCategory": "OPT", "subCategory": "",
+                "transactionType": "ExchTrade", "buySell": "SELL",
+                "openCloseIndicator": "O", "symbol": "UNG P15",
+                "underlyingSymbol": "UNG", "conid": "9001",
+                "underlyingConid": "9000", "isin": "",
+                "quantity": "-1", "tradePrice": "1.00", "closePrice": "1.00",
+                "proceeds": "100", "cost": "-100", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "15", "expiry": "2025-06-20", "putCall": "P",
+                "multiplier": "100",
+                "dateTime": "2025-05-01 10:00:00", "tradeDate": "2025-05-01",
+                "reportDate": "2025-05-01",
+            },
+            {
+                "tradeID": "OPT_ASSIGN", "transactionID": "OPT_ASSIGN",
+                "assetCategory": "OPT", "subCategory": "",
+                "transactionType": "BookTrade", "buySell": "BUY",
+                "openCloseIndicator": "C", "symbol": "UNG P15",
+                "underlyingSymbol": "UNG", "conid": "9001",
+                "underlyingConid": "9000", "isin": "",
+                "quantity": "1", "tradePrice": "0", "closePrice": "0",
+                "proceeds": "0", "cost": "100", "fifoPnlRealized": "0",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "15", "expiry": "2025-06-20", "putCall": "P",
+                "multiplier": "100",
+                "dateTime": "2025-06-20 16:00:00", "tradeDate": "2025-06-20",
+                "reportDate": "2025-06-20",
+            },
+            {
+                "tradeID": "UNG_SELL", "transactionID": "UNG_SELL",
+                "assetCategory": "STK", "subCategory": "ETF",
+                "transactionType": "ExchTrade", "buySell": "SELL",
+                "openCloseIndicator": "C", "symbol": "UNG",
+                "underlyingSymbol": "", "conid": "9000",
+                "underlyingConid": "", "isin": UNG_ISIN,
+                "quantity": "-100", "tradePrice": "14.40", "closePrice": "14.40",
+                "proceeds": "1440", "cost": "-1400", "fifoPnlRealized": "40",
+                "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
+                "strike": "", "expiry": "", "putCall": "", "multiplier": "1",
+                "dateTime": "2025-08-01 10:00:00", "tradeDate": "2025-08-01",
+                "reportDate": "2025-08-01",
+            },
+        ],
+        closed_lots=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNG", "isin": UNG_ISIN, "currency": "EUR",
+            "conid": "9000", "quantity": "100", "cost": "1400",
+            "fifoPnlRealized": "40", "fxRateToBase": "1",
+            "openDateTime": "2025-06-20 16:00:00",
+            "dateTime": "2025-08-01 10:00:00", "reportDate": "2025-08-01",
+            "closingTransactionID": "UNG_SELL",
+        }],
+    )
+    # Stillhalterpraemie +100 EUR separat, UNG-Verlust -60 EUR -> Netto +40 EUR
+    assert round(rd["options_gain_eur"], 2) == 100.00
+    assert round(rd["options_loss_eur"], 2) == -60.00
+    assert round(rd["zeile_19_netto_eur"], 2) == 40.00
+    assert round(rd["audit"]["partnership_gain"], 2) == 0.00
+    assert round(rd["audit"]["partnership_loss"], 2) == -60.00
+    assert round(rd["audit"]["partnership_correction_cy"], 2) == 100.00
+    assert round(
+        rd["partnership_tax_items"][UNG_ISIN]["observed_trade_pnl_eur"], 2
+    ) == -60.00
+    cat = rd["topf2_by_category"]["US-Personengesellschaften (LP/PTP)"]
+    assert round(cat["gain"], 2) == 0.00
+    assert round(cat["loss"], 2) == -60.00
 
 
 def test_unknown_product_has_no_automatic_tax_or_wht_fallback():
@@ -517,8 +1074,16 @@ if __name__ == "__main__":
     test_gld_is_verified_other_fund_without_quarantine()
     test_active_classifications_have_valid_isins_and_audited_special_cases()
     test_ibit_routes_to_kap_inv_without_old_no_invstg_fallback()
-    test_limited_partnership_routes_outside_invstg()
-    test_limited_partnership_tageskurs_delta_never_enters_global_tax_total()
+    test_limited_partnership_routes_to_topf2_with_notice()
+    test_limited_partnership_tageskurs_delta_enters_topf2()
+    test_limited_partnership_prior_year_only_carried_holding_and_buy_only()
+    test_limited_partnership_break_even_cross_year_assignment_sale()
+    test_limited_partnership_break_even_booktrade_and_same_day_binding()
+    test_limited_partnership_partial_year_wht_marked_uncredited()
+    test_limited_partnership_cli_output_prints_k1_notice()
+    test_limited_partnership_pnl_summary_fallback_routes_to_topf2()
+    test_limited_partnership_prior_year_withholding_excluded_from_line_41()
+    test_limited_partnership_same_year_put_assignment_routes_to_topf2()
     test_unknown_product_has_no_automatic_tax_or_wht_fallback()
     test_no_invstg_summary_is_reconciled_by_isin()
     test_no_invstg_sale_and_distribution_route_to_topf2_summary()

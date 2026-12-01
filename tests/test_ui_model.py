@@ -577,7 +577,7 @@ NOTICE_REGISTRY = {
     'stillhalter_unmatched', 'stillhalter_prior_lot_unmatched',
     'zufluss_unmatched', 'option_close_open_unresolved',
     'unrouted_asset_categories',
-    'unhandled_activity_codes', 'partnership_blocked',
+    'unhandled_activity_codes', 'partnership_included_topf2',
     'transaction_tax_processed',
     'classification_review', 'etf_unknown_classification',
     'kap_inv_form_warning', 'kap_inv_paid_distributions',
@@ -882,6 +882,62 @@ def test_prior_year_withholding_without_dated_year_reads_before_tax_year():
         'prior_year_withholding']['body']
     assert 'FUNDC vor 2025: +1.26 EUR' in body
     assert 'FUNDD 2024: +3.00 EUR' in body
+
+
+def test_partnership_notice_is_non_blocking_and_summary_respects_tageskurs():
+    report = make_report(partnership_tax_items={
+        'US9123184098': {
+            'ticker': 'UNG',
+            'observed_trade_pnl_eur': 60.0,
+            'observed_trade_gain_eur': 80.0,
+            'observed_trade_loss_eur': -20.0,
+            'observed_tageskurs_delta_eur': 12.5,
+            'observed_tageskurs_gain_adj_eur': 17.5,
+            'observed_tageskurs_loss_adj_eur': -5.0,
+            'observed_distributions_eur': 5.0,
+            'observed_other_cash_eur': 2.5,
+            'observed_withholding_tax_eur': -3.7,
+        },
+    })
+    notices = {n['id']: n for n in ui_model.collect_notices(report)}
+    found = notices['partnership_included_topf2']
+    assert found['class'] == 'prueffall'
+    assert found['severity'] == 'normal'
+    assert 'UNG' in found['body']
+    assert 'Topf 2' in found['body']
+    assert 'K-1/K-3' in found['body']
+    assert 'Zeile 41' in found['body']
+    item = report['partnership_tax_items']['US9123184098']
+    assert abs(ui_model.partnership_included_total(item, False) - 67.5) < 1e-9
+    assert abs(ui_model.partnership_included_total(item, True) - 80.0) < 1e-9
+    assert abs(ui_model.partnership_included_loss(item, False) - 20.0) < 1e-9
+    assert abs(ui_model.partnership_included_loss(item, True) - 25.0) < 1e-9
+    summary_on = ui_model.build_partnership_summary(report, True)['US9123184098']
+    assert abs(summary_on['included_total'] - 80.0) < 1e-9
+    assert abs(summary_on['zeile_22_loss'] - 25.0) < 1e-9
+    assert abs(summary_on['wht_reported'] - 3.7) < 1e-9
+
+
+def test_unresolved_wht_notice_distinguishes_uncredited_partnership_rows():
+    lp_only = make_report(audit={'withholding_year_unresolved': [{
+        'symbol': 'UNG', 'amount_eur': 4.0, 'fund': False,
+        'uncredited_partnership': True, 'coverage_from': '2025-04-01',
+    }]})
+    lp_body = {n['id']: n for n in ui_model.collect_notices(lp_only)}[
+        'withholding_year_unresolved']['body']
+    assert 'nicht automatisch auf Zeile 41 angerechnet' in lp_body
+    assert 'Die Buchungen sind in Zeile 41 dieses Jahres verrechnet' not in lp_body
+
+    mixed = make_report(audit={'withholding_year_unresolved': [
+        {'symbol': 'FUNDB', 'amount_eur': 5.0, 'fund': True,
+         'uncredited_partnership': False, 'coverage_from': '2025-04-01'},
+        {'symbol': 'UNG', 'amount_eur': 4.0, 'fund': False,
+         'uncredited_partnership': True, 'coverage_from': '2025-04-01'},
+    ]})
+    mixed_body = {n['id']: n for n in ui_model.collect_notices(mixed)}[
+        'withholding_year_unresolved']['body']
+    assert '1 Buchung(en) (netto +5.00 EUR) sind in Zeile 41' in mixed_body
+    assert '1 Buchung(en) auf US-Personengesellschaften (netto +4.00 EUR) wurden' in mixed_body
 
 
 if __name__ == '__main__':

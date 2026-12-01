@@ -149,6 +149,50 @@ def test_prior_year_withholding_is_added_back():
     print("  OK  Vorjahres-Quellensteuerkorrekturen werden zurueckgerechnet")
 
 
+def test_partnership_topf2_and_stillhalter_addback_matches_ibkr():
+    """US-Personengesellschaften (USO/UNG) zaehlt IBKR als Aktien, das Tool
+    rechnet sie in Topf 2 ein; Plausibilitaetscheck gleicht Stillhalter-
+    Korrektur, separate TTAX und beobachtete LP-QSt sauber ab."""
+    # IBKR meldet Aktien +45 (UNG +40 nach Put-Andienung + 5 EUR vor TTAX),
+    # Optionen 0, QSt -37 (einbehaltene US-PTP-QSt, nicht in Zeile 41).
+    # Wir: Praemie +100 (options_gain), UNG bereinigt -60 nach Stillhalter und
+    # -5 TTAX = -65 (options_loss, partnership_loss -65),
+    # partnership_correction_cy = 100, partnership_ttax_eur = 5.
+    # Aktien-Abgleich: 0 + 100 - 65 + 5 = +40; +5 weiter oben? Korrekt:
+    # IBKR Aktien = +40 (vor TTAX) -> bei -5 TTAX: our_stk = 100 - 65 + 5 = 40.
+    report = {
+        'csv_category_totals': {
+            'Aktien': {'gain': 40, 'loss': 0, 'net': 40},
+            'Aktien- und Indexoptionen': {'gain': 0, 'loss': 0, 'net': 0},
+            'Devisen': {'gain': 0, 'loss': 0, 'net': 0},
+        },
+        'csv_income_totals': {'withholding_tax_eur': -37},
+        'stocks_gain_eur': 0, 'stocks_loss_eur': 0,
+        'options_gain_eur': 100, 'options_loss_eur': -65,
+        'fx_total_gain': 0, 'fx_total_loss': 0,
+        'withholding_tax_eur': 0,
+        'partnership_tax_items': {
+            'US9123184098': {'observed_withholding_tax_eur': -37},
+        },
+        'audit': {
+            'stillhalter_premium_eur': 100,
+            'partnership_gain': 0,
+            'partnership_loss': -65,
+            'partnership_correction_cy': 100,
+            'partnership_ttax_eur': 5,
+        },
+        'kap_inv': {},
+        'anlage_so': {},
+    }
+    plaus = build_plausibility(report, TOGGLES)
+    assert aktien_row(plaus)['match'], aktien_row(plaus)
+    assert topf2_row(plaus)['match'], topf2_row(plaus)
+    wht = next(r for r in plaus['rows'] if r['label'] == 'Quellensteuer')
+    assert wht['match'], wht
+    assert plaus['all_match'], plaus
+    print("  OK  US-Personengesellschaften in Topf 2 gleichen Plausibilitaet ab")
+
+
 if __name__ == '__main__':
     print("Plausibilitaetscheck: Stillhalter-Addbacks")
     test_future_assignment_correction_is_added_back()
@@ -156,4 +200,5 @@ if __name__ == '__main__':
     test_report_without_future_corrections_is_unchanged()
     test_stock_correction_addback_still_applies()
     test_prior_year_withholding_is_added_back()
+    test_partnership_topf2_and_stillhalter_addback_matches_ibkr()
     print("OK: Plausibilitaetscheck rechnet Aktien- und Future-Korrekturen zurueck")

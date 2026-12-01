@@ -7,8 +7,9 @@ fuer die Berechnung der Teilfreistellung:
   - mischfonds:       15% Teilfreistellung (25-50% Aktienquote)
   - sonstiger_fonds:   0% Teilfreistellung (Anleihen-ETFs, Derivate-Fonds)
   - no_invstg:        Kein Investmentfonds i.S.d. InvStG (insb. Schuldverschreibungen)
-  - personengesellschaft: Auslaendische Personengesellschaft; InvStG ausgeschlossen,
-                      Besteuerung nur mit Jahresallokation (z.B. K-1/K-3) berechenbar
+  - personengesellschaft: Auslaendische Personengesellschaft; InvStG ausgeschlossen
+                      (§ 1 Abs. 3 Nr. 2 InvStG), pragmatisch in Topf 2 (§ 20 EStG)
+                      mit separatem K-1/K-3-Pruefhinweis berechnet
   - anlage_so:        Privates Veraeusserungsgeschaeft (ss 23 Abs. 1 Nr. 2 EStG)
                       Physische Gold-ETCs mit Lieferanspruch (BFH VIII R 35/14
                       zur Veraeusserung, VIII R 4/15 zur physischen Auslieferung).
@@ -34,7 +35,7 @@ TEILFREISTELLUNG = {
     'auslands_immobilienfonds': 0.80,  # 80 % — ss 20 Abs. 3 S. 2 InvStG
     'sonstiger_fonds': 0.00,   # 0 %  — keine Teilfreistellung
     'no_invstg':       None,   # kein Investmentfonds → normale Besteuerung nach ss 20 EStG
-    'personengesellschaft': None,  # transparente Jahresallokation erforderlich
+    'personengesellschaft': None,  # kein InvStG -> Topf 2 mit K-1/K-3-Pruefhinweis
     'anlage_so':       None,   # privates Veräußerungsgeschäft → ss 23 EStG (nicht ss 20)
 }
 
@@ -627,14 +628,15 @@ _CLASSIFICATION_PRESENTATION = {
     },
     'personengesellschaft': {
         'label': 'Personengesellschaft',
-        'tax_route': 'Blockiert bis Jahresallokation vorliegt',
+        'tax_route': 'Anlage KAP · Topf 2 (mit Prüfhinweis)',
         'legal_form': 'Ausländische Personengesellschaft',
-        'legal_basis': '§ 1 Abs. 3 Nr. 2 InvStG',
-        'legal_source_keys': ('invstg', 'kagb_1'),
+        'legal_basis': '§ 1 Abs. 3 Nr. 2 InvStG; § 20 EStG (pragmatisch mit Prüfhinweis)',
+        'legal_source_keys': ('invstg', 'kagb_1', 'estg_20'),
         'reason': (
-            'Ausländische Personengesellschaft; das InvStG ist ausgeschlossen. '
-            'Die Berechnung benötigt eine anteilige Jahresallokation und deutsche '
-            'Überleitungsrechnung.'
+            'Ausländische Personengesellschaft; § 1 Abs. 3 Nr. 2 InvStG schließt '
+            'das InvStG aus. Die realisierten IBKR-Werte werden pragmatisch in '
+            'Anlage KAP (Topf 2) einbezogen und separat mit K-1/K-3-Hinweis '
+            'ausgewiesen.'
         ),
     },
     'anlage_so': {
@@ -788,7 +790,8 @@ for _isin, _source in {
 }.items():
     PRODUCT_CLASSIFICATION_EVIDENCE[_isin] = _evidence(
         'personengesellschaft', 'Delaware Limited Partnership',
-        'nicht anwendbar; § 1 Abs. 3 Nr. 2 InvStG schliesst Personengesellschaft aus',
+        'nicht anwendbar; § 1 Abs. 3 Nr. 2 InvStG schliesst Personengesellschaft aus; '
+        'pragmatisch in Topf 2 mit K-1/K-3-Pruefhinweis',
         _source,
     )
 
