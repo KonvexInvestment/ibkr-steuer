@@ -23,6 +23,14 @@ Automatische Berechnung von Anlage KAP, KAP-INV und SO aus Interactive Brokers F
 
 ## So funktioniert es
 
+### Flex-Abfrage mit Tampermonkey erstellen und exportieren
+
+Mit dem Userscript kannst du die Flex-Abfrage in IBKR schneller einrichten und mehrere Jahresdateien in einem Durchgang exportieren. Es legt eine optimierte Abfrage mit den für die Berechnung relevanten Berichtssektionen an und verwendet sie bei späteren Exporten erneut. Es startet jeden Download automatisch und ergänzt das Jahr im Dateinamen. Die Datei für das laufende Jahr erhält zusätzlich `-YTD`.
+
+[Schritt-für-Schritt-Anleitung mit Screenshots](docs/tampermonkey-flex-export.md)
+
+### Flex-Abfrage manuell erstellen und exportieren
+
 [![Video-Anleitung: XML-Datei in IBKR erstellen (3:44)](assets/xml-video-readme.jpg)](https://konvexinvestment.de/ibkr-steuerrechner/#xml-export)
 
 Video-Anleitung (3:44) zu den Schritten 1 bis 3 im IBKR-Kundenportal: [XML-Datei in IBKR erstellen](https://konvexinvestment.de/ibkr-steuerrechner/#xml-export)
