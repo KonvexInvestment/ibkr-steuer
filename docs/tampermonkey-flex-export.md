@@ -4,10 +4,10 @@ Das Userscript erstellt die Flex-Abfrage im IBKR-Kundenportal und lädt die XML-
 
 ## Was das Skript automatisiert
 
-- **Optimierte Flex-Abfrage.** Das Skript wählt sieben für den Rechner relevante Berichtssektionen aus. Dazu gehören die Kontoinformationen mit Konto-ID und Basiswährung, Kapitalmaßnahmen, Finanzinstrumente, Forex-G&V-Details, die Performance-Zusammenfassung in Basiswährung, die Kapitalflussrechnung und Trades. Es aktiviert die benötigten Detailstufen wie Ausführungen und geschlossene Lots und ergänzt die Umrechnungskurse. Die überschaubare Auswahl macht die XML-Dateien schlanker und kann den Export beschleunigen.
-- **Einmal einrichten.** Das Skript legt die Abfrage `KonvexInvestment ibkr-steuer - v1` an, wenn sie fehlt. Danach verwendet es die gespeicherte Abfrage wieder.
+- **Optimierte Flex-Abfrage.** Das Skript wählt die für den Rechner relevanten Berichtssektionen und Detailstufen aus. Dazu gehören Ausführungen, geschlossene Lots, Umrechnungskurse und Depotüberträge samt den von IBKR geführten Anschaffungslosen. In der Sektion `Transfers` wählt das Skript die Felder zur Zuordnung und Kostenbasis aus. Die überschaubare Auswahl macht die XML-Dateien schlanker und kann den Export beschleunigen.
+- **Einmal einrichten.** Das Skript legt die Abfrage `KonvexInvestment ibkr-steuer - v2` an, wenn sie fehlt. Danach verwendet es die gespeicherte Abfrage wieder.
 - **Zeitraum auswählen.** Du kannst alle verfügbaren Jahre, das laufende Jahr oder einzelne Jahre exportieren. Das Skript ermittelt die verfügbaren Jahre anhand des IBKR-Kalenders.
-- **Download und Dateinamen.** Das Skript startet jeden Download automatisch und schlägt pro Jahr einen eigenen Dateinamen vor, etwa `KonvexInvestment_ibkr-steuer_-_v1-2025.xml`. Ein Export seit Jahresbeginn endet zusätzlich auf `-YTD`, etwa `KonvexInvestment_ibkr-steuer_-_v1-2026-YTD.xml`. Je nach Browsereinstellung bestätigst du den Speicherort für jede Datei.
+- **Download und Dateinamen.** Das Skript startet jeden Download automatisch und schlägt pro Jahr einen eigenen Dateinamen vor, etwa `KonvexInvestment_ibkr-steuer_-_v2-2025.xml`. Ein Export seit Jahresbeginn endet zusätzlich auf `-YTD`, etwa `KonvexInvestment_ibkr-steuer_-_v2-2026-YTD.xml`. Je nach Browsereinstellung bestätigst du den Speicherort für jede Datei.
 
 ## 1. Userscript installieren
 

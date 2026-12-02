@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ibkr-steuer XML export
 // @namespace    https://github.com/KonvexInvestment/ibkr-steuer
-// @version      0.3.7
+// @version      0.3.8
 // @description  Create or reuse an IBKR Activity Flex Query and export selected years as XML with the year in each filename.
 // @match        https://*.interactivebrokers.com/*
 // @match        https://*.interactivebrokers.co.uk/*
@@ -19,9 +19,9 @@
 (() => {
     'use strict';
 
-    const queryRevision = 1;
+    const queryRevision = 2;
     const queryName = `KonvexInvestment ibkr-steuer - v${queryRevision}`;
-    const logPrefix = '[ibkr-steuer 0.3.7]';
+    const logPrefix = '[ibkr-steuer 0.3.8]';
     const log = (...args) => console.info(logPrefix, ...args);
     const activityListSelector = 'am-item-manipulator[manipulator-id="ACTIVITY_FLEX"] flex-queries-data';
     const queryRowSelector = '[ng-repeat^="flexQuery in "]';
@@ -29,7 +29,9 @@
     const detailOption = 'a[ng-click*="addRemoveSetting"][aria-label]';
     const action = 'button, a, input[type="submit"], [role="button"]';
     const sections = [
-        { names: ['Account Information', 'Kontoinformationen'], accountFields: true },
+        { names: ['Account Information', 'Kontoinformationen'], fields: [
+            ['Account ID', 'Konto-ID', 'Kontonummer'], ['Currency', 'Währung'],
+        ] },
         { names: ['Corporate Actions', 'Kapitalmaßnahmen'], options: [['Detail']] },
         { names: ['Financial Instrument Information', 'Informationen zum Finanzinstrument'] },
         { names: ['Forex P/L Details', 'Forex-G&V-Details'], options: [['Transaction', 'Transaktion']] },
@@ -42,6 +44,16 @@
             ['Currency Breakout', 'Currency Breakdown', 'Währungsaufschlüsselung'],
         ], startingBalances: true },
         { names: ['Trades'], options: [['Execution', 'Executions', 'Ausführung'], ['Closed Lots', 'Geschlossene Lots']] },
+        { names: ['Transfers', 'Depotüberträge', 'Überträge'], options: [
+            ['Transfer', 'Übertrag'], ['Lot', 'Los'],
+        ], fields: [
+            ['Account ID', 'Konto-ID', 'Kontonummer'], ['Currency', 'Währung'], ['Asset Class', 'Anlageklasse'],
+            ['Symbol'], ['Conid'], ['ISIN'], ['Report Date', 'Berichtsdatum'], ['Date', 'Datum'],
+            ['Date/Time', 'Datum/Uhrzeit'], ['Type', 'Typ'], ['Direction', 'Richtung'], ['Quantity', 'Menge'],
+            ['Cost Basis', 'Kostenbasis'], ['Open Date Time', 'Eröffnungsdatum und -uhrzeit'],
+            ['Transaction ID', 'Transaktions-ID'], ['Level of Detail', 'Detailebene'],
+            ['Position Instruction ID'], ['Position InstructionSet ID'],
+        ] },
     ];
 
     const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -211,11 +223,13 @@
         }
 
         const fields = [...table.querySelectorAll(fieldSelector)];
-        if (section.accountFields) {
+        if (section.fields) {
             const labels = fields.map(field => normalize(field.getAttribute('aria-label').split(' - ')[0]));
-            const needed = [['Account ID', 'Konto-ID', 'Kontonummer'], ['Currency', 'Währung']]
-                .map(names => labels.findIndex(label => matches(label, names)));
-            if (needed.includes(-1)) throw new Error('Account ID or Currency is missing.');
+            const needed = section.fields.map(names => {
+                const index = labels.findIndex(label => matches(label, names));
+                if (index < 0) throw new Error(`Missing ${sectionName} field ${names[0]}.`);
+                return index;
+            });
             for (const [index, field] of fields.entries()) await setCheckbox(field, needed.includes(index));
         } else if (fields.some(field => !isChecked(field))) {
             const selectAll = find(table, 'thead input[type="checkbox"]', 'Select All checkbox');
