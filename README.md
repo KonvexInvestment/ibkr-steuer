@@ -36,6 +36,14 @@ Das Steuerjahr wird aus dem Berichtszeitraum der XML automatisch erkannt. Für g
 
 Die technischen XML-Felder sind grundsätzlich unabhängig von der Portalsprache. Am besten getestet ist derzeit eine englische Flex Query; einzelne von IBKR gelieferte Beschreibungstexte können sprachabhängig sein.
 
+### Anschaffungskosten bei Depotüberträgen ergänzen
+
+Aktiviere für Depotüberträge in der Flex-Abfrage die Sektion **Transfers** mit den Detailstufen **Transfer** und **Lot**. Lade auch den Bericht aus dem Jahr des Übertrags hoch, wenn er vor dem Steuerjahr lag.
+
+Unter **Prüffälle → Anschaffungskosten** kannst du pro Übertrag oder eindeutig zugeordnetem Verkauf mehrere ursprüngliche Lose mit Datum, Stückzahl und Stückpreis oder Gesamtkosten erfassen. Dort lassen sich auch IBKR-Anschaffungsdaten als CSV importieren und zur späteren Wiederverwendung exportieren. Die CSV verwendet `Data Discriminator`, `Entry ID`, `Symbol`, `Currency`, `Quantity`, `Acquisition Date`, `TotalCost` und `Editable`. Jede `Summary`-Zeile wird von ihren `Lot`-Zeilen gefolgt. `TotalCost` sind die Gesamtkosten des jeweiligen Loses in der angegebenen Währung.
+
+Fehlt die Kostenbasis eines geschlossenen Loses, zeigt der Rechner einen kritischen Prüffall an. Er verwendet ergänzte Kosten für eindeutig belegte Verkäufe und lässt den Hinweis offen, wenn die Zuordnung unklar ist oder der benötigte Anschaffungskurs fehlt. Die vorläufigen Berichte enthalten den Hinweis ebenfalls.
+
 ## Datenschutz
 
 Die Berechnung läuft **vollständig im Browser** via WebAssembly (stlite/Pyodide). Es gibt keinen Anwendungsserver und keine Datenbank: Die hochgeladenen IBKR-Dateien werden weder übertragen noch gespeichert und verlassen den Rechner nicht.

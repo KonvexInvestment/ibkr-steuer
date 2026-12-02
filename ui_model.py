@@ -30,7 +30,7 @@ import calculate_tax_report
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 13  # USO/UNG pragmatisch in Topf 2 mit K-1/K-3-Prüfhinweis.
+SCHEMA_VERSION = 14  # Anschaffungslose für Depotüberträge und fehlende Kostenbasis.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 2
 
@@ -230,7 +230,8 @@ def find_period_overlaps(accounts):
 # ── Compute cache protocol ───────────────────────────────────────────────────
 
 def build_input_key(dataset_id, csv_digest, fx_margin_correction_enabled,
-                    dba_wht_beta_enabled, anlage_so_overrides):
+                    dba_wht_beta_enabled, anlage_so_overrides,
+                    acquisition_entries=None):
     """Key over every parameter that reaches extraction/calculate_tax()."""
     parts = [
         f"schema={SCHEMA_VERSION}",
@@ -239,6 +240,11 @@ def build_input_key(dataset_id, csv_digest, fx_margin_correction_enabled,
         f"fx_margin={bool(fx_margin_correction_enabled)}",
         f"dba_beta={bool(dba_wht_beta_enabled)}",
         "so=" + ",".join(sorted(anlage_so_overrides or [])),
+        "acquisition=" + repr(tuple(
+            (key, tuple((lot.day, str(lot.quantity), str(lot.total_cost))
+                        for lot in lots))
+            for key, lots in sorted((acquisition_entries or {}).items())
+        )),
     ]
     return hashlib.sha256("|".join(parts).encode('utf-8')).hexdigest()
 
@@ -700,6 +706,8 @@ def build_final_values(report, toggles, kap_inv_override=None,
         'tageskurs_kapinv_corr': tageskurs_kapinv_corr,
         'adj_cross': adj_cross,
         'fx_incomplete': bool(d.get('fx_unresolved')),
+        'acquisition_incomplete': bool(
+            audit.get('acquisition_costs', {}).get('missing')),
     }
 
     if variante_b_on:
@@ -793,6 +801,22 @@ def fx_review_note(report):
     )
 
 
+def acquisition_review_note(report):
+    audit = report.get('audit', {}).get('acquisition_costs', {})
+    count = len(audit.get('missing', []))
+    if not count:
+        return ''
+    return (
+        f"Vorläufig: Bei {count} geschlossenen Los(en) fehlen belegte "
+        "Anschaffungskosten oder die eingegebenen Kosten sind noch nicht "
+        "sicher zugeordnet. Die betroffenen Beträge basieren auf IBKRs "
+        "Verkaufsergebnis. Lose ohne Kostenbasis bleiben bei der "
+        "Tageskurskorrektur offen. "
+        "Unter Prüffälle lassen sich Anschaffungslose für eindeutig "
+        "zugeordnete Verkäufe erfassen."
+    )
+
+
 def collect_notices(report, context=None):
     """The complete notice inventory derived from a compute snapshot.
 
@@ -812,6 +836,24 @@ def collect_notices(report, context=None):
     ctx = context or {}
     audit = report.get('audit', {}) or {}
     notices = []
+    acquisition = audit.get('acquisition_costs', {})
+    missing_basis = acquisition.get('missing', [])
+    if missing_basis:
+        notices.append(_notice(
+            'acquisition_costs_missing', 'prueffall', 'kritisch',
+            'Anschaffungskosten geschlossener Lose ungeklärt',
+            acquisition_review_note(report), 'prueffaelle',
+            len(missing_basis), missing_basis,
+        ))
+    transfer_basis = acquisition.get('transfer_missing', [])
+    if transfer_basis:
+        notices.append(_notice(
+            'transfer_acquisition_costs_missing', 'prueffall', 'normal',
+            'Depotüberträge ohne belegte Anschaffungslose',
+            'Unter Anschaffungskosten lassen sich die ursprünglichen '
+            'Lose erfassen oder aus einer IBKR-Anschaffungsdaten-CSV übernehmen.',
+            'prueffaelle', len(transfer_basis), transfer_basis,
+        ))
     fx_note = fx_review_note(report)
     if fx_note:
         notices.append(_notice(

@@ -246,13 +246,46 @@ def extract_corporate_actions_from_root(root):
     return rows, headers
 
 
+def _position_transfers(root):
+    statement = root.find('.//FlexStatement')
+    scope = statement if statement is not None else root
+    return [normalize_ibkr_row(row.attrib) for row in scope.findall('./Transfers/*')
+            if row.tag in ('Transfer', 'TransferLot')]
+
+
+def _write_position_transfers(output_dir, batches):
+    # Preserve multiplicity within an export. An identical document uploaded
+    # twice does not add a second copy of the same transfer or lot.
+    seen = set()
+    rows = []
+    for batch in batches:
+        occurrences = Counter()
+        for row in batch:
+            fingerprint = tuple(sorted(row.items()))
+            occurrences[fingerprint] += 1
+            key = (fingerprint, occurrences[fingerprint])
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+    path = os.path.join(output_dir, 'position_transfers.csv')
+    if not rows:
+        if os.path.isfile(path):
+            os.remove(path)
+        return
+    headers = sorted({key for row in rows for key in row})
+    with open(path, 'w', newline='', encoding='utf-8') as file:
+        writer = csv.DictWriter(file, headers)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def extract_fx_multi_xml(xml_files, output_dir):
     """Extract and merge FX transactions and trades from multiple XML files (multi-year).
 
     Single tax-year XML: the latest XML is used for standard sections.
     Split tax-year XMLs: all XMLs touching the latest year are fully merged.
     Prior-year XMLs only contribute trades, FX transactions, ConversionRates and
-    CorporateActions for FIFO lot history and Stillhalter matching across years.
+    CorporateActions and Transfers for FIFO lot history and position origins.
     """
     if not xml_files:
         return
@@ -512,12 +545,14 @@ def extract_fx_multi_xml(xml_files, output_dir):
 
     # 5. Merge ConversionRates from ALL XMLs (for Tageskurs-Korrektur across years)
     all_conv = []
+    transfer_batches = []
     for xml_path in xml_files:
         try:
             t = ET.parse(xml_path)
             r = t.getroot()
             rows = extract_conversion_rates(r)
             all_conv.extend(rows)
+            transfer_batches.append(_position_transfers(r))
         except Exception:
             pass
     # Deduplicate: keep first occurrence per (reportDate, fromCurrency, toCurrency)
@@ -535,6 +570,7 @@ def extract_fx_multi_xml(xml_files, output_dir):
             writer.writeheader()
             writer.writerows(deduped_conv)
         print(f"Saved {len(deduped_conv)} merged ConversionRates to {cr_path} (aus {len(xml_files)} XMLs)")
+    _write_position_transfers(output_dir, transfer_batches)
 
 
 def extract_quarterly_xmls(xml_files, output_dir):
@@ -571,6 +607,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
     fx_pnl_seen, fx_pnl_rows = set(), []
     all_fx_currency = []
     all_conv_rates = []
+    transfer_batches = []
     earliest_sb_date = None
     base_curr = 'EUR'
     tax_year = None
@@ -601,6 +638,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
         if document_key in documents_seen:
             continue
         documents_seen.add(document_key)
+        transfer_batches.append(_position_transfers(root))
         period = (from_date, to_date)
         statement_periods.append(period)
         trade_occurrences = Counter()
@@ -802,6 +840,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
     # Trades
     trades_headers.add('__source_section__')
     _write_csv('trades.csv', trades_rows, trades_headers)
+    _write_position_transfers(output_dir, transfer_batches)
 
     # CLOSED_LOT
     if lots_rows:
@@ -954,6 +993,7 @@ def parse_ibkr_xml(xml_file_path, output_dir):
     # half-extracted directory behind.
     acct_data = account_info_from_root(root, os.path.basename(xml_file_path))
     validate_trade_fields(root, os.path.basename(xml_file_path))
+    _write_position_transfers(output_dir, [_position_transfers(root)])
     if acct_data.get('account_info_source') == 'derived':
         print(f"WARNUNG: Keine Account Information im Export; Basiswährung "
               f"{acct_data['currency']} aus den Buchungen abgeleitet.")

@@ -48,6 +48,7 @@ FIELDS = ['zeile_19', 'zeile_20', 'zeile_22', 'zeile_23', 'zeile_41',
           'etf_net_taxable', 'etf_wht', 'kap_inv_tageskurs']
 
 SYNTHETIC_TESTS = [
+    ("Anschaffungskosten-Depotüberträge", "tests/test_acquisition_costs.py"),
     ("Tageskurs-alle-Fremdwaehrungen", "tests/test_nonusd_tageskurs.py"),
     ("Kontoinformation-Fallback", "tests/test_account_info_fallback.py"),
     ("Pflichtfelder-Trades", "tests/test_required_trade_fields.py"),
