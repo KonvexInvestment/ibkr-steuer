@@ -5812,6 +5812,27 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             isin = t.get('isin', '').strip()
             if isin and (t.get('subCategory') == 'ETF' or is_known_etf(isin)):
                 etf_isins.add(isin)
+    report_instrument_names = {}
+    for rows in (fi_rows, trades, funds):
+        for row in rows:
+            isin = (row.get('isin') or '').strip()
+            if not isin or isin not in etf_isins:
+                continue
+            names = report_instrument_names.setdefault(isin, {})
+            symbol = (row.get('symbol') or '').strip()
+            if symbol and symbol != isin:
+                names.setdefault('ticker', symbol)
+            description = (row.get('description') or '').strip()
+            if description and description != isin:
+                names.setdefault('name', description)
+
+    def fund_display_names(isin, info):
+        report_names = report_instrument_names.get(isin, {})
+        return {
+            'ticker': (info or {}).get('ticker') or report_names.get('ticker') or isin,
+            'name': (info or {}).get('name') or report_names.get('name', ''),
+        }
+
     if etf_isins:
         print(f"ETF-Erkennung: {len(etf_isins)} ETF-ISINs gefunden (subCategory=ETF).")
 
@@ -5982,8 +6003,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         if isin not in etf_by_isin:
             info = get_etf_info(isin)
             etf_by_isin[isin] = {
-                'ticker': info['ticker'] if info else isin[:12],
-                'name': info['name'] if info else '',
+                **fund_display_names(isin, info),
                 # Unbekannt bleibt bewusst None. Der 0-%-Wert dient nur als
                 # interne Kontrollrechnung; eine KAP-INV-Formularzeile entsteht
                 # erst nach einer ausdruecklichen Fondsart-Bestaetigung in der UI.
@@ -9953,8 +9973,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         info = get_etf_info(isin) or {}
         classification_review_items.append({
             'isin': isin,
-            'ticker': info.get('ticker', isin[:12]),
-            'name': info.get('name', ''),
+            **fund_display_names(isin, info),
             'routing_classification': get_routing_classification(isin),
             'review_reason': info.get(
                 'review_reason', 'Steuerliche Klassifikation nicht belegt.'

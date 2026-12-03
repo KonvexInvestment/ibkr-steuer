@@ -196,6 +196,8 @@ def test_widget_persistence_fund_confirmation_survives_navigation():
 
     at = run_app(dataset, nav='kap_inv')
     assert_no_exception(at, "kap_inv initial")
+    assert at.selectbox(key=f"_ui_etf_cls_{dataset_id[:12]}_{isin}").label == f"FAKE ETF · FAKE ({isin})"
+    assert at.checkbox(key=conf_key).value is False
     checkbox = at.checkbox(key=conf_key)
     checkbox.check()
     at.run()
