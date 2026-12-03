@@ -40,9 +40,9 @@ Die technischen XML-Felder sind grundsätzlich unabhängig von der Portalsprache
 
 Aktiviere für Depotüberträge in der Flex-Abfrage die Sektion **Transfers** mit den Detailstufen **Transfer** und **Lot**. Lade auch den Bericht aus dem Jahr des Übertrags hoch, wenn er vor dem Steuerjahr lag.
 
-Unter **Prüffälle → Anschaffungskosten** kannst du pro Übertrag oder eindeutig zugeordnetem Verkauf mehrere ursprüngliche Lose mit Datum, Stückzahl und Stückpreis oder Gesamtkosten erfassen. Dort lassen sich auch IBKR-Anschaffungsdaten als CSV importieren und zur späteren Wiederverwendung exportieren. Die CSV verwendet `Data Discriminator`, `Entry ID`, `Symbol`, `Currency`, `Quantity`, `Acquisition Date`, `TotalCost` und `Editable`. Jede `Summary`-Zeile wird von ihren `Lot`-Zeilen gefolgt. `TotalCost` sind die Gesamtkosten des jeweiligen Loses in der angegebenen Währung.
+Unter **Prüffälle → Anschaffungskosten** kannst du pro Übertrag oder eindeutig zugeordnetem Verkauf mehrere ursprüngliche Kauftranchen mit Datum, Stückzahl und Stückpreis oder Gesamtkosten erfassen. Dort lassen sich auch IBKR-Anschaffungsdaten als CSV importieren und zur späteren Wiederverwendung exportieren. Die CSV verwendet `Data Discriminator`, `Entry ID`, `Symbol`, `Currency`, `Quantity`, `Acquisition Date`, `TotalCost` und `Editable`. Auf jede `Summary`-Zeile folgen ihre `Lot`-Zeilen. `TotalCost` sind die Gesamtkosten der jeweiligen Kauftranche in der angegebenen Währung.
 
-Fehlt die Kostenbasis eines geschlossenen Loses, zeigt der Rechner einen kritischen Prüffall an. Er verwendet ergänzte Kosten für eindeutig belegte Verkäufe und lässt den Hinweis offen, wenn die Zuordnung unklar ist oder der benötigte Anschaffungskurs fehlt. Die vorläufigen Berichte enthalten den Hinweis ebenfalls.
+Fehlt die Kostenbasis einer geschlossenen Tranche, zeigt der Rechner einen kritischen Prüffall an. Er verwendet ergänzte Kosten für eindeutig belegte Verkäufe und lässt den Hinweis offen, wenn die Zuordnung unklar ist oder der benötigte Anschaffungskurs fehlt. Die vorläufigen Berichte enthalten den Hinweis ebenfalls.
 
 ## Datenschutz
 

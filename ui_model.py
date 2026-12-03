@@ -30,7 +30,7 @@ import calculate_tax_report
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 14  # Anschaffungslose für Depotüberträge und fehlende Kostenbasis.
+SCHEMA_VERSION = 15  # Zuordnung interner Umbuchungen und importierter Kauftranchen.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 2
 
@@ -806,13 +806,14 @@ def acquisition_review_note(report):
     count = len(audit.get('missing', []))
     if not count:
         return ''
+    affected = 'einer geschlossenen Tranche' if count == 1 else f'{count} geschlossenen Tranchen'
     return (
-        f"Vorläufig: Bei {count} geschlossenen Los(en) fehlen belegte "
+        f"Vorläufig: Bei {affected} fehlen belegte "
         "Anschaffungskosten oder die eingegebenen Kosten sind noch nicht "
         "sicher zugeordnet. Die betroffenen Beträge basieren auf IBKRs "
-        "Verkaufsergebnis. Lose ohne Kostenbasis bleiben bei der "
+        "Verkaufsergebnis. Tranchen ohne Kostenbasis bleiben bei der "
         "Tageskurskorrektur offen. "
-        "Unter Prüffälle lassen sich Anschaffungslose für eindeutig "
+        "Unter Prüffälle lassen sich Kauftranchen für eindeutig "
         "zugeordnete Verkäufe erfassen."
     )
 
@@ -841,7 +842,7 @@ def collect_notices(report, context=None):
     if missing_basis:
         notices.append(_notice(
             'acquisition_costs_missing', 'prueffall', 'kritisch',
-            'Anschaffungskosten geschlossener Lose ungeklärt',
+            'Anschaffungskosten geschlossener Tranchen ungeklärt',
             acquisition_review_note(report), 'prueffaelle',
             len(missing_basis), missing_basis,
         ))
@@ -849,9 +850,9 @@ def collect_notices(report, context=None):
     if transfer_basis:
         notices.append(_notice(
             'transfer_acquisition_costs_missing', 'prueffall', 'normal',
-            'Depotüberträge ohne belegte Anschaffungslose',
+            'Depotüberträge ohne belegte Kauftranchen',
             'Unter Anschaffungskosten lassen sich die ursprünglichen '
-            'Lose erfassen oder aus einer IBKR-Anschaffungsdaten-CSV übernehmen.',
+            'Kauftranchen erfassen oder aus einer IBKR-Anschaffungsdaten-CSV übernehmen.',
             'prueffaelle', len(transfer_basis), transfer_basis,
         ))
     fx_note = fx_review_note(report)

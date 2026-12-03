@@ -25,6 +25,7 @@ import tempfile
 import time
 from collections import defaultdict
 from datetime import datetime as _dt
+from uuid import uuid4
 
 import streamlit as st
 
@@ -3817,7 +3818,7 @@ def _import_acquisition_csv(files, cases, entries, unmatched):
             key = acquisition_costs.matching_case(group, cases)
             if not key:
                 if group.entry_id in pending and pending[group.entry_id] != group:
-                    raise ValueError('Eine Entry ID hat widersprüchliche Anschaffungslose.')
+                    raise ValueError('Eine Entry ID hat widersprüchliche Kauftranchen.')
                 pending[group.entry_id] = group
                 continue
             if key in assigned and assigned[key] != group.lots:
@@ -3828,9 +3829,80 @@ def _import_acquisition_csv(files, cases, entries, unmatched):
 
 
 def _basis_case_label(case):
-    kind = 'Übertrag' if case['kind'] == 'transfer' else 'Verkauftes Los'
+    kind = 'Übertrag' if case['kind'] == 'transfer' else 'Verkaufte Tranche'
     return (f"{case['symbol']} · {case['quantity']:g} Stück · {case['currency']} · "
             f"{kind} {case['date']} · Konto {case['account_id']}")
+
+
+def _update_lot_amounts(row):
+    quantity = acquisition_costs.number(row['quantity'])
+    value = acquisition_costs.number(row[row['cost_input']])
+    if row['cost_input'] == 'unit':
+        row['total'] = format(quantity * value, 'f') if quantity and value is not None else ''
+    else:
+        row['unit'] = (format(value / quantity, '.8f').rstrip('0').rstrip('.')
+                       if quantity and value is not None else '')
+
+
+def _new_lot_row(lot=None):
+    row = {
+        'id': f'_ui_acquisition_lot_{uuid4().hex}',
+        'date': lot.day if lot else '',
+        'quantity': format(lot.quantity, 'f') if lot else '',
+        'unit': '',
+        'total': format(lot.total_cost, 'f') if lot else '',
+        'cost_input': 'total',
+    }
+    _update_lot_amounts(row)
+    return row
+
+
+def _sync_lot_row(row, field):
+    row[field] = st.session_state[f"{row['id']}_{field}"]
+    if field in ('unit', 'total'):
+        row['cost_input'] = field
+    _update_lot_amounts(row)
+    derived = 'total' if row['cost_input'] == 'unit' else 'unit'
+    st.session_state[f"{row['id']}_{derived}"] = row[derived]
+
+
+def _edit_acquisition_lots(case, before):
+    drafts = _dom.setdefault('acquisition_drafts', {})
+    key = case['id']
+    draft = drafts.get(key)
+    if draft is None or draft['before'] != before:
+        draft = drafts[key] = {
+            'before': before,
+            'rows': [_new_lot_row(lot) for lot in before] or [_new_lot_row()],
+        }
+    rows = draft['rows']
+    st.caption(f"Für diesen Fall: {case['quantity']:g} Stück in {case['currency']}. "
+               'Stückpreis und Gesamtkosten werden anhand der Stückzahl mitgerechnet.')
+    for index, row in enumerate(rows):
+        st.markdown(f'**Tranche {index + 1}**')
+        columns = st.columns([1.2, 0.85, 1, 1, 0.7], vertical_alignment='bottom')
+        labels = (('date', 'Anschaffungsdatum'), ('quantity', 'Stückzahl'),
+                  ('unit', 'Preis je Stück'), ('total', 'Gesamtkosten'))
+        for column, (field, label) in zip(columns, labels):
+            widget_key = f"{row['id']}_{field}"
+            st.session_state.setdefault(widget_key, row[field])
+            column.text_input(label, key=widget_key,
+                              placeholder='JJJJ-MM-TT' if field == 'date' else None,
+                              on_change=_sync_lot_row, args=(row, field))
+        columns[-1].button('Entfernen', key=f"{row['id']}_remove",
+                           on_click=rows.pop, args=(index,))
+    st.button('Kauftranche hinzufügen', key=f'_ui_basis_add_{key}',
+              on_click=lambda: rows.append(_new_lot_row()))
+    if st.button('Kauftranchen übernehmen', key=f'_ui_basis_save_{key}'):
+        lots = [acquisition_costs.purchase_lot(row['date'], row['quantity'], row['total'])
+                for row in rows if any(row[field] for field in ('date', 'quantity', 'unit', 'total'))]
+        if not lots or sum(lot.quantity for lot in lots) != case['quantity']:
+            raise ValueError('Die Stückzahlen der Kauftranchen müssen den ausgewählten Bestand vollständig abdecken.')
+        if any(lot.day > case['date'] for lot in lots):
+            raise ValueError('Die Anschaffung muss spätestens am Tag des Übertrags oder Verkaufs liegen.')
+        _dom['acquisition_entries'][key] = tuple(lots)
+        drafts.pop(key)
+        st.rerun()
 
 
 def _render_acquisition_editor():
@@ -3840,7 +3912,7 @@ def _render_acquisition_editor():
     unmatched = _dom.setdefault('acquisition_unmatched', {})
     st.subheader('Anschaffungskosten')
     st.caption('Erfasse das ursprüngliche Anschaffungsdatum, die Stückzahl und '
-               'die belegten Kosten je Los. Alternativ kannst du die IBKR-CSV '
+               'die belegten Kosten je Kauftranche. Alternativ kannst du die IBKR-CSV '
                'mit Summary- und Lot-Zeilen übernehmen.')
     files = st.file_uploader(
         'Anschaffungsdaten als CSV importieren', type='csv',
@@ -3859,6 +3931,17 @@ def _render_acquisition_editor():
     if unmatched:
         st.info(f'{len(unmatched)} CSV-Gruppe(n) konnten keinem Fall eindeutig '
                 'zugeordnet werden. Der CSV-Export enthält diese Daten weiterhin.')
+        st.dataframe([{
+            'CSV-Symbol': group.symbol, 'Währung': group.currency,
+            'Stück': float(group.quantity),
+        } for group in unmatched.values()], hide_index=True)
+    if entries:
+        st.markdown('**Erfasste Anschaffungskosten**')
+        st.dataframe([{
+            'Konto': cases[key]['account_id'], 'Symbol': cases[key]['symbol'],
+            'Datum': cases[key]['date'], 'Währung': cases[key]['currency'],
+            'Kauftranchen': len(lots), 'Gesamtkosten': float(sum(lot.total_cost for lot in lots)),
+        } for key, lots in entries.items() if key in cases], hide_index=True)
     if entries or unmatched:
         groups = [acquisition_costs.PurchaseGroup(
             key, cases[key]['symbol'], cases[key]['currency'], cases[key]['quantity'], lots,
@@ -3884,61 +3967,35 @@ def _render_acquisition_editor():
                 'Anschaffungskosten': item['adjusted_cost'],
                 'Veräußerungsergebnis': item['adjusted_pnl'],
             } for item in basis['adjustments']], hide_index=True)
-    if not cases:
+
+    conversions = [case for case in cases.values() if case.get('converted_from')]
+    if conversions:
+        with st.expander('IBKR-interne Umbuchungen mit Kauftranchen'):
+            st.dataframe([{
+                'Von': f"{case['converted_from']['symbol']} ({case['converted_from']['currency']})",
+                'Nach': f"{case['symbol']} ({case['currency']})",
+                'Datum': case['date'], 'Stück': float(case['quantity']),
+                'Kauftranchen laut IBKR': len(case['broker_lots']),
+            } for case in conversions], hide_index=True)
+
+    open_sales = {item['id'] for item in basis.get('missing', [])}
+    editable = [key for key, case in cases.items()
+                if key in entries or key in open_sales or (
+                    case['kind'] == 'transfer' and not case.get('converted_from'))]
+    if not editable:
         return
 
-    key = st.selectbox('Depotübertrag oder verkauftes Los', list(cases),
+    key = st.selectbox('Depotübertrag oder verkaufte Tranche', editable,
                        format_func=lambda value: _basis_case_label(cases[value]),
                        index=None, key=f'_ui_basis_case_{_dataset_id}')
     if key is None:
         return
     case = cases[key]
-    before = entries.get(key, case['broker_lots'])
-    st.caption(f"Für diesen Fall: {case['quantity']:g} Stück in {case['currency']}. "
-               'Gib je Los Stückpreis oder Gesamtkosten an.')
-    form_key = f'_ui_basis_{key}_{hash(before)}'
-    row_count = st.number_input('Anzahl der Anschaffungslose', min_value=1,
-                                value=max(1, len(before)), key=f'{form_key}_count')
-    with st.form(form_key):
-        edited = []
-        for index in range(row_count):
-            lot = before[index] if index < len(before) else None
-            st.markdown(f'**Los {index + 1}**')
-            date_col, qty_col, price_col, total_col = st.columns(4)
-            prefix = f'{form_key}_{index}'
-            edited.append((
-                date_col.text_input('Anschaffungsdatum', lot.day if lot else '',
-                                    placeholder='JJJJ-MM-TT', key=f'{prefix}_date'),
-                qty_col.text_input('Stückzahl', format(lot.quantity, 'f') if lot else '',
-                                   key=f'{prefix}_quantity'),
-                price_col.text_input('Preis je Stück', key=f'{prefix}_price'),
-                total_col.text_input('Gesamtkosten', format(lot.total_cost, 'f') if lot else '',
-                                     key=f'{prefix}_total'),
-            ))
-        submitted = st.form_submit_button('Anschaffungslose übernehmen')
-    if submitted:
-        try:
-            lots = []
-            for acquired, quantity, unit_price, total in edited:
-                if not any((acquired, quantity, unit_price, total)):
-                    continue
-                if unit_price and total:
-                    raise ValueError('Gib je Los entweder Stückpreis oder Gesamtkosten an.')
-                if unit_price:
-                    qty = acquisition_costs.number(quantity)
-                    price = acquisition_costs.number(unit_price)
-                    total = qty * price if qty is not None and price is not None else None
-                lots.append(acquisition_costs.purchase_lot(acquired, quantity, total))
-            if not lots or sum(lot.quantity for lot in lots) != case['quantity']:
-                raise ValueError('Die Stückzahlen der Lose müssen den ausgewählten Bestand vollständig abdecken.')
-            if any(lot.day > case['date'] for lot in lots):
-                raise ValueError('Die Anschaffung muss spätestens am Tag des Übertrags oder Verkaufs liegen.')
-        except ValueError as exc:
-            st.error(str(exc))
-        else:
-            _dom['acquisition_entries'][key] = tuple(lots)
-            st.rerun()
-    if key in entries and st.button('Erfasste Anschaffungslose entfernen'):
+    try:
+        _edit_acquisition_lots(case, entries.get(key, case['broker_lots']))
+    except ValueError as exc:
+        st.error(str(exc))
+    if key in entries and st.button('Erfasste Kauftranchen entfernen'):
         del _dom['acquisition_entries'][key]
         st.rerun()
 

@@ -10,7 +10,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from acquisition_costs import PurchaseGroup, matching_case, purchase_lot, read_csv, write_csv
+from acquisition_costs import (
+    PurchaseGroup, _transfer_cases, matching_case, purchase_lot, read_csv, write_csv,
+)
 from calculate_tax_report import calculate_tax
 from extract_ibkr_data import extract_fx_multi_xml, extract_quarterly_xmls, parse_ibkr_xml
 from ui_model import build_final_values, collect_notices, default_toggles
@@ -154,6 +156,45 @@ class AcquisitionCosts(unittest.TestCase):
         invalid = PurchaseGroup('external', 'TEST', 'EUR', Decimal(2500), PURCHASES[:1])
         with self.assertRaisesRegex(ValueError, 'Summary-Stückzahl'):
             read_csv(write_csv([invalid]).encode())
+
+    def test_listing_suffix_requires_matching_broker_lot_quantities_and_dates(self):
+        case = from_xml(inbound(confirmed=True))['audit']['acquisition_costs']['cases'][0]
+        group = PurchaseGroup('external', 'TEST.F', 'EUR', Decimal(2500), case['broker_lots'])
+        self.assertEqual(matching_case(group, [case]), case['id'])
+        self.assertIsNone(matching_case(group, [dict(case, broker_lots=())]))
+        self.assertIsNone(matching_case(group, [case, dict(case, id='other')]))
+        wrong_dates = PurchaseGroup('external', 'TEST.F', 'EUR', Decimal(2500), PURCHASES)
+        self.assertIsNone(matching_case(wrong_dates, [case]))
+
+    def test_internal_conversion_collapses_offsets_and_preserves_original_lots(self):
+        def transfer(symbol, date, qty, *, internal=True, cost='1000', lot=False):
+            return dict(
+                type='INTERDEPOT' if internal else 'FOP', direction='IN',
+                assetCategory='STK', isin='TEST12345678', symbol=symbol,
+                conid='1' if symbol == 'TEST' else '2',
+                currency='EUR' if symbol == 'TEST' else 'USD',
+                date=date, dateTime=date, quantity=qty, cost=cost,
+                levelOfDetail='LOT' if lot else 'TRANSFER',
+                openDateTime='2024-12-20' if lot else '',
+            )
+
+        source = [transfer('TEST', '2025-01-02', '10', internal=False),
+                  transfer('TEST', '2025-01-02', '10', internal=False, lot=True)]
+        offsets = [transfer(symbol, '2025-04-04', qty, cost='0')
+                   for symbol in ('TEST', 'TESTUSD') for qty in ('10', '-10')]
+        conversion = [transfer('TEST', '2025-04-05', '-10'),
+                      transfer('TEST', '2025-04-05', '10', lot=True),
+                      transfer('TESTUSD', '2025-04-05', '10', cost='1200'),
+                      transfer('TESTUSD', '2025-04-05', '10', cost='1200', lot=True)]
+        original, converted = _transfer_cases(source + offsets + conversion, 'U_TEST', 2025)
+        self.assertEqual(original['symbol'], 'TEST')
+        self.assertEqual(converted['converted_from'], {'symbol': 'TEST', 'currency': 'EUR'})
+        self.assertEqual(converted['broker_lots'][0].day, original['broker_lots'][0].day)
+        self.assertEqual(converted['broker_lots'][0].total_cost, Decimal(1200))
+        # Without propagated lot evidence, the transfer remains editable.
+        conversion[-1]['openDateTime'] = '2025-01-02'
+        unmatched = _transfer_cases(source + offsets + conversion, 'U_TEST', 2025)[-1]
+        self.assertNotIn('converted_from', unmatched)
 
     def test_transfers_survive_history_and_quarterly_extraction(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):

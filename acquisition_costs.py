@@ -52,7 +52,7 @@ def purchase_lot(date_value, quantity_value, cost_value):
     quantity = number(quantity_value)
     cost = number(cost_value)
     if not acquired or quantity is None or quantity <= 0 or cost is None or cost < 0:
-        raise ValueError('Jedes Los benötigt ein Datum, eine positive Stückzahl und gültige Gesamtkosten.')
+        raise ValueError('Jede Kauftranche benötigt ein Datum, eine positive Stückzahl und gültige Gesamtkosten.')
     return PurchaseLot(acquired, quantity, cost)
 
 
@@ -69,7 +69,7 @@ def read_csv(data):
     def finish():
         entry, symbol, currency, quantity = summary
         if not lots or sum(lot.quantity for lot in lots) != quantity:
-            raise ValueError('Die Stückzahlen der Lose müssen zusammen der Summary-Stückzahl entsprechen.')
+            raise ValueError('Die Stückzahlen der Kauftranchen müssen zusammen der Summary-Stückzahl entsprechen.')
         groups.append(PurchaseGroup(entry, symbol, currency, quantity, tuple(lots)))
 
     for row in reader:
@@ -92,7 +92,7 @@ def read_csv(data):
             elif kind == 'lot' and summary is not None:
                 if ((row_symbol and row_symbol != summary[1])
                         or (row_currency and row_currency != summary[2])):
-                    raise ValueError('Symbol und Währung des Loses weichen von der Summary ab.')
+                    raise ValueError('Symbol und Währung der Kauftranche weichen von der Summary ab.')
                 lots.append(purchase_lot(row['Acquisition Date'], row['Quantity'], row['TotalCost']))
             else:
                 raise ValueError('Erwartet wird eine Summary, gefolgt von ihren Lot-Zeilen.')
@@ -123,6 +123,72 @@ def _position_key(row):
             day(row.get('date') or row.get('dateTime')))
 
 
+def _quantity_by_day(lots):
+    quantities = defaultdict(Decimal)
+    for lot in lots:
+        quantities[lot.day] += lot.quantity
+    return dict(quantities)
+
+
+def _broker_lots(rows, transfer_day, expected_quantity):
+    result = []
+    for row in rows:
+        acquired = day(row.get('openDateTime'))
+        cost = number(row.get('cost'))
+        quantity = number(row.get('quantity'))
+        if not (acquired and acquired <= transfer_day and cost and quantity):
+            return ()
+        result.append(PurchaseLot(acquired, abs(quantity), abs(cost)))
+    return tuple(result) if sum(lot.quantity for lot in result) == expected_quantity else ()
+
+
+def _conversion_key(row):
+    isin = row.get('isin')
+    timestamp = row.get('dateTime') or day(row.get('date'))
+    quantity = number(row.get('quantity'))
+    if row.get('type') == 'INTERDEPOT' and isin and timestamp and quantity:
+        return isin, timestamp, abs(quantity)
+    return None
+
+
+def _internal_transfers(transfers, lots):
+    """Find zero-cost reversals and evidenced changes of listing within one account."""
+    offsets = defaultdict(list)
+    for row in transfers:
+        position = _position_key(row)
+        if row.get('type') == 'INTERDEPOT' and number(row.get('cost')) == 0 and not lots[position]:
+            offsets[position, row.get('dateTime')].append(row)
+    reversed_ids = set()
+    for rows in offsets.values():
+        if len(rows) == 2:
+            first, second = (number(row.get('quantity')) for row in rows)
+            if first and second and first == -second:
+                reversed_ids.update(map(id, rows))
+
+    by_conversion = defaultdict(list)
+    for row in transfers:
+        key = _conversion_key(row)
+        if key and id(row) not in reversed_ids:
+            by_conversion[key].append(row)
+    sources = {}
+    for rows in by_conversion.values():
+        if len(rows) != 2:
+            continue
+        outgoing, incoming = sorted(rows, key=lambda row: number(row['quantity']))
+        source, target = map(_position_key, (outgoing, incoming))
+        quantity = number(incoming['quantity'])
+        if (quantity <= 0 or number(outgoing['quantity']) != -quantity
+                or not source[0] or not target[0] or source[0] == target[0]):
+            continue
+        before = _broker_lots(lots[source], source[-1], quantity)
+        after = _broker_lots(lots[target], target[-1], quantity)
+        if before and after and _quantity_by_day(before) == _quantity_by_day(after):
+            sources[id(incoming)] = {
+                'symbol': outgoing.get('symbol', ''), 'currency': outgoing.get('currency', ''),
+            }
+    return reversed_ids, sources
+
+
 def _case_id(kind, account_id, *values):
     key = repr((kind, account_id, *values)).encode('utf-8')
     return 'ibkr-steuer-' + hashlib.sha256(key).hexdigest()[:32]
@@ -149,29 +215,25 @@ def _transfer_cases(rows, account_id, year):
         elif row.get('levelOfDetail') == 'TRANSFER':
             transfers.append(row)
     owners = Counter(_position_key(r) for r in transfers)
+    reversed_ids, conversion_sources = _internal_transfers(transfers, lots)
     keys = Counter()
     cases = []
     for row in transfers:
         position = _position_key(row)
         quantity = number(row.get('quantity'))
-        if not quantity or quantity <= 0 or not position[0] or not position[-1]:
+        if (id(row) in reversed_ids or not quantity or quantity <= 0
+                or not position[0] or not position[-1]):
             continue
         # TransferLot and Transfer carry different transaction IDs in IBKR.
         # A same-day group is usable only with one transfer and full lot coverage.
         source = lots[position] if owners[position] == 1 else []
-        broker_lots = []
-        for child in source:
-            acquired = day(child.get('openDateTime'))
-            cost = number(child.get('cost'))
-            size = number(child.get('quantity'))
-            if acquired and acquired <= position[-1] and cost and size:
-                broker_lots.append(PurchaseLot(acquired, abs(size), abs(cost)))
-        if len(broker_lots) != len(source) or sum(x.quantity for x in broker_lots) != quantity:
-            broker_lots = []
+        broker_lots = _broker_lots(source, position[-1], quantity)
         identity = (position, row.get('transactionID'), row.get('dateTime'), quantity)
         keys[identity] += 1
         key = _case_id('transfer', account_id, identity, keys[identity])
-        case = _case('transfer', key, account_id, row, quantity, position[-1], tuple(broker_lots))
+        case = _case('transfer', key, account_id, row, quantity, position[-1], broker_lots)
+        if broker_lots and id(row) in conversion_sources:
+            case['converted_from'] = conversion_sources[id(row)]
         case['opening_ids'] = tuple({v for r in [row, *source]
                                      if (v := r.get('transactionID')) and v != '0'})
         case['opening_days'] = tuple({d for r in source if (d := day(r.get('openDateTime')))})
@@ -181,15 +243,26 @@ def _transfer_cases(rows, account_id, year):
 
 def matching_case(group, cases):
     """Return a single case ID only on a stable exported binding or unique transfer."""
-    eligible = [case for case in cases if case['symbol'] == group.symbol
-                and case['currency'] == group.currency
+    eligible = [case for case in cases if case['currency'] == group.currency
                 and case['quantity'] == group.quantity
                 and all(lot.day <= case['date'] for lot in group.lots)]
-    exact = [case for case in eligible if case['id'] == group.entry_id]
+    exact_symbol = [case for case in eligible if case['symbol'] == group.symbol]
     if group.entry_id.startswith('ibkr-steuer-'):
+        exact = [case for case in exact_symbol if case['id'] == group.entry_id]
         return exact[0]['id'] if len(exact) == 1 else None
-    possible = [case for case in eligible if case['kind'] == 'transfer']
-    return possible[0]['id'] if len(possible) == 1 else None
+    possible = [case for case in exact_symbol if case['kind'] == 'transfer']
+    if possible:
+        return possible[0]['id'] if len(possible) == 1 else None
+    # A CSV can carry a listing suffix absent from the Flex Query symbol.
+    # Use this fallback only when the original dates and quantities also agree.
+    if group.symbol.endswith('.F'):
+        quantities = _quantity_by_day(group.lots)
+        aliases = [case for case in eligible if case['kind'] == 'transfer'
+                   and case['symbol'] == group.symbol.removesuffix('.F')
+                   and _quantity_by_day(case['broker_lots']) == quantities]
+        if len(aliases) == 1:
+            return aliases[0]['id']
+    return None
 
 
 def _linked_transfer(lot, cases, account_openings):
