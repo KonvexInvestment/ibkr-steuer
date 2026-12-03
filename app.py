@@ -1161,6 +1161,10 @@ def merge_report_data(reports):
                 )
             else:
                 existing = merged_kap['etf_by_isin'][isin]
+                if not existing.get('name') and data.get('name'):
+                    existing['name'] = data['name']
+                if existing.get('ticker') in (None, '', isin) and data.get('ticker'):
+                    existing['ticker'] = data['ticker']
                 for nk in ['gain', 'loss', 'div', 'div_received', 'div_paid',
                            'wht', 'wht_anrechenbar',
                            'gain_taxable', 'loss_taxable', 'div_taxable']:
@@ -1257,7 +1261,13 @@ def merge_report_data(reports):
         for item in r.get('classification_review_items', []) or []:
             isin = item.get('isin', '')
             if isin:
-                merged_review_items[isin] = dict(item)
+                previous = merged_review_items.get(isin, {})
+                merged_review_items[isin] = {
+                    **item,
+                    'name': item.get('name') or previous.get('name', ''),
+                    'ticker': (previous.get('ticker') or isin
+                               if item.get('ticker') in (None, '', isin) else item['ticker']),
+                }
     merged['classification_review_items'] = list(merged_review_items.values())
 
     # Audit merge
@@ -3262,7 +3272,8 @@ def _render_etf_confirmation_widgets():
         info = etf_by_isin.get(isin, {})
         ticker = info.get('ticker', isin[:12])
         name = info.get('name', '')
-        label = f"{ticker} ({isin})" + (f": {name}" if name else "")
+        security_id = f"{ticker} ({isin})" if ticker != isin else isin
+        label = f"{name} · {security_id}" if name else security_id
         if info.get('review_reason'):
             st.caption(f"Prüfgrund: {info['review_reason']}")
 
