@@ -65,6 +65,38 @@ def from_xml(body, entries=None):
 
 
 class AcquisitionCosts(unittest.TestCase):
+    def test_missing_transfer_section_is_distinct_from_an_empty_section(self):
+        body = sale(lot_cost='125000')
+        missing = from_xml(body)
+        notice = next(n for n in collect_notices(missing)
+                      if n['id'] == 'transfers_section_missing')
+        self.assertEqual(notice['severity'], 'normal')
+        self.assertEqual(notice['data'], [{'account_id': 'U_TEST'}])
+        self.assertFalse(missing['audit']['acquisition_costs']['missing'])
+
+        empty = from_xml(body + '<Transfers/>')
+        self.assertNotIn('transfers_section_missing',
+                         {n['id'] for n in collect_notices(empty)})
+
+    def test_missing_transfer_section_in_quarter_or_history_is_reported(self):
+        for extract, year, end in (
+            (extract_quarterly_xmls, 2025, '2025-03-31'),
+            (extract_fx_multi_xml, 2024, '2024-12-31'),
+        ):
+            with self.subTest(extract=extract.__name__), tempfile.TemporaryDirectory() as tmp, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                path = Path(tmp)
+                earlier = path / 'earlier.xml'
+                current = path / 'current.xml'
+                earlier.write_text(statement('', start=f'{year}-01-01', end=end),
+                                   encoding='utf-8')
+                current.write_text(statement(sale(lot_cost='125000') + '<Transfers/>',
+                                             start='2025-04-01'), encoding='utf-8')
+                extract([earlier, current], path)
+                report = calculate_tax(path)
+                self.assertIn('transfers_section_missing',
+                              {n['id'] for n in collect_notices(report)})
+
     def test_missing_cost_is_critical_in_every_currency_but_zero_is_distinct(self):
         for currency in ('EUR', 'USD'):
             with self.subTest(currency=currency):

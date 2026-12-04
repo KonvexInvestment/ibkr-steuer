@@ -1296,7 +1296,8 @@ def merge_report_data(reports):
         'occ_rename_matches': [],
         'stock_split_adjustments': [],
         'acquisition_costs': {key: [] for key in (
-            'cases', 'missing', 'transfer_missing', 'adjustments')},
+            'cases', 'missing', 'transfer_missing', 'adjustments',
+            'transfers_section_missing')},
         'stillhalter_corrections_dropped': [],
         'future_assignment_corrections': [],
         'stillhalter_open_short': [],

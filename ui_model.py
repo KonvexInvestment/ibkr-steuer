@@ -30,7 +30,7 @@ import calculate_tax_report
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 15  # Zuordnung interner Umbuchungen und importierter Kauftranchen.
+SCHEMA_VERSION = 16  # Abdeckung der Transferdaten im Flex-Export.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 2
 
@@ -845,6 +845,18 @@ def collect_notices(report, context=None):
             'Anschaffungskosten geschlossener Tranchen ungeklärt',
             acquisition_review_note(report), 'prueffaelle',
             len(missing_basis), missing_basis,
+        ))
+    missing_transfer_section = acquisition.get('transfers_section_missing', [])
+    if missing_transfer_section:
+        notices.append(_notice(
+            'transfers_section_missing', 'prueffall', 'normal',
+            'Sektion „Transfers“ im Flex-Export fehlt',
+            'Die Sektion „Transfers“ fehlt in mindestens einer hochgeladenen '
+            'XML-Datei. Für diese Berichtszeiträume fehlen die Depotüberträge '
+            'zur Zuordnung von Anschaffungsdaten. Aktiviere in der Flex Query '
+            '„Transfers“ mit den Detailstufen „Transfer“ und „Lot“ und '
+            'ersetze die betroffenen XML-Dateien durch neue Exporte.',
+            'prueffaelle', len(missing_transfer_section), missing_transfer_section,
         ))
     transfer_basis = acquisition.get('transfer_missing', [])
     if transfer_basis:

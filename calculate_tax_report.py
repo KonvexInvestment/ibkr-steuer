@@ -5738,6 +5738,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     account_id = ''
     statement_coverage_from = ''  # unbekannt: Exportbeginn nicht belegt
     corporate_actions_section = ''  # unbekannt (direkte Aufrufer, Tests)
+    transfers_section_missing = False
     xml_has_fx_data = False
     acct_path = os.path.join(ib_tax_dir, 'account_info.csv')
     if os.path.exists(acct_path):
@@ -5749,6 +5750,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'statement_coverage_from', '')
             corporate_actions_section = acct_rows[0].get(
                 'corporate_actions_section', '')
+            transfers_section_missing = acct_rows[0].get('transfers_section') == 'missing'
             fx_count = int(acct_rows[0].get('fx_transactions_count', '-1'))
             xml_has_fx_data = fx_count > 0
             if tax_year is None:
@@ -5884,6 +5886,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     _alias_closed_lots, acquisition_audit = acquisition_costs.apply_basis(
         trades, _alias_closed_lots, transfers, acquisition_entries, account_id,
         tax_year, acquisition_rates)
+    acquisition_audit['transfers_section_missing'] = (
+        [{'account_id': account_id}] if transfers_section_missing else [])
     # C;O-Options-Ausführungen: geschlossene Menge aus ihren Lots.
     _annotate_close_open_lot_quantities(trades, _alias_closed_lots)
     # Transparenz: jede Andienungskorrektur, die über einen Split umgerechnet
