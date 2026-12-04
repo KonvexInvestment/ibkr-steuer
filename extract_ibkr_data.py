@@ -246,13 +246,50 @@ def extract_corporate_actions_from_root(root):
     return rows, headers
 
 
+def _position_transfers(root):
+    """Return transfer rows, or None if the section is absent."""
+    statement = root.find('.//FlexStatement')
+    scope = statement if statement is not None else root
+    section = scope.find('Transfers')
+    if section is None:
+        return None
+    return [normalize_ibkr_row(row.attrib) for row in section
+            if row.tag in ('Transfer', 'TransferLot')]
+
+
+def _write_position_transfers(output_dir, batches):
+    # Preserve multiplicity within an export. An identical document uploaded
+    # twice does not add a second copy of the same transfer or lot.
+    seen = set()
+    rows = []
+    for batch in batches:
+        occurrences = Counter()
+        for row in batch or ():
+            fingerprint = tuple(sorted(row.items()))
+            occurrences[fingerprint] += 1
+            key = (fingerprint, occurrences[fingerprint])
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+    path = os.path.join(output_dir, 'position_transfers.csv')
+    if not rows:
+        if os.path.isfile(path):
+            os.remove(path)
+        return
+    headers = sorted({key for row in rows for key in row})
+    with open(path, 'w', newline='', encoding='utf-8') as file:
+        writer = csv.DictWriter(file, headers)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def extract_fx_multi_xml(xml_files, output_dir):
     """Extract and merge FX transactions and trades from multiple XML files (multi-year).
 
     Single tax-year XML: the latest XML is used for standard sections.
     Split tax-year XMLs: all XMLs touching the latest year are fully merged.
     Prior-year XMLs only contribute trades, FX transactions, ConversionRates and
-    CorporateActions for FIFO lot history and Stillhalter matching across years.
+    CorporateActions and Transfers for FIFO lot history and position origins.
     """
     if not xml_files:
         return
@@ -379,6 +416,7 @@ def extract_fx_multi_xml(xml_files, output_dir):
     # Vorjahres-Andienung steht nur im Vorjahres-Export; ohne ihn passen die
     # Lot-Stückzahlen des Steuerjahres nicht zur Andienung (Issue #98).
     # Duplikate bei überlappenden Exporten über corporate_action_key.
+    history_ca_missing = False
     if history_xmls:
         ca_path = os.path.join(output_dir, 'corporate_actions.csv')
         ca_rows = []
@@ -390,7 +428,6 @@ def extract_fx_multi_xml(xml_files, output_dir):
                 ca_rows = list(reader)
         ca_seen = {corporate_action_key(row) for row in ca_rows}
         added_history_ca = 0
-        history_ca_missing = False
         for xml_path in history_xmls:
             try:
                 history_root = ET.parse(xml_path).getroot()
@@ -418,20 +455,6 @@ def extract_fx_multi_xml(xml_files, output_dir):
                 writer.writerows(ca_rows)
             print(f"  CorporateActions: {added_history_ca} Zeilen aus Vorjahren "
                   f"hinzugefügt (Splits zwischen Andienung und Verkauf)")
-        # Ein Vorjahres-Export ohne die Sektion kann einen Split nach einer
-        # Vorjahres-Andienung verbergen: Hinweis wie beim Steuerjahr.
-        acct_path = os.path.join(output_dir, 'account_info.csv')
-        if history_ca_missing and os.path.exists(acct_path):
-            with open(acct_path, 'r', encoding='utf-8') as f:
-                acct_rows = list(csv.DictReader(f))
-            if acct_rows:
-                acct_rows[0]['corporate_actions_section'] = 'missing'
-                with open(acct_path, 'w', newline='', encoding='utf-8') as f:
-                    writer = csv.DictWriter(
-                        f, fieldnames=sorted(acct_rows[0].keys()))
-                    writer.writeheader()
-                    writer.writerow(acct_rows[0])
-
     # 4. Merge FX transactions from ALL XMLs
     all_fx = []
     for xml_path in xml_files:
@@ -512,12 +535,13 @@ def extract_fx_multi_xml(xml_files, output_dir):
 
     # 5. Merge ConversionRates from ALL XMLs (for Tageskurs-Korrektur across years)
     all_conv = []
+    transfer_batches = []
     for xml_path in xml_files:
         try:
             t = ET.parse(xml_path)
             r = t.getroot()
-            rows = extract_conversion_rates(r)
-            all_conv.extend(rows)
+            transfer_batches.append(_position_transfers(r))
+            all_conv.extend(extract_conversion_rates(r))
         except Exception:
             pass
     # Deduplicate: keep first occurrence per (reportDate, fromCurrency, toCurrency)
@@ -535,6 +559,22 @@ def extract_fx_multi_xml(xml_files, output_dir):
             writer.writeheader()
             writer.writerows(deduped_conv)
         print(f"Saved {len(deduped_conv)} merged ConversionRates to {cr_path} (aus {len(xml_files)} XMLs)")
+    _write_position_transfers(output_dir, transfer_batches)
+    missing_sections = {}
+    if history_ca_missing:
+        missing_sections['corporate_actions_section'] = 'missing'
+    if None in transfer_batches:
+        missing_sections['transfers_section'] = 'missing'
+    acct_path = os.path.join(output_dir, 'account_info.csv')
+    if missing_sections and os.path.exists(acct_path):
+        with open(acct_path, 'r', encoding='utf-8') as f:
+            acct_data = next(csv.DictReader(f), None)
+        if acct_data:
+            acct_data.update(missing_sections)
+            with open(acct_path, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.DictWriter(f, fieldnames=sorted(acct_data))
+                writer.writeheader()
+                writer.writerow(acct_data)
 
 
 def extract_quarterly_xmls(xml_files, output_dir):
@@ -571,6 +611,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
     fx_pnl_seen, fx_pnl_rows = set(), []
     all_fx_currency = []
     all_conv_rates = []
+    transfer_batches = []
     earliest_sb_date = None
     base_curr = 'EUR'
     tax_year = None
@@ -601,6 +642,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
         if document_key in documents_seen:
             continue
         documents_seen.add(document_key)
+        transfer_batches.append(_position_transfers(root))
         period = (from_date, to_date)
         statement_periods.append(period)
         trade_occurrences = Counter()
@@ -802,6 +844,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
     # Trades
     trades_headers.add('__source_section__')
     _write_csv('trades.csv', trades_rows, trades_headers)
+    _write_position_transfers(output_dir, transfer_batches)
 
     # CLOSED_LOT
     if lots_rows:
@@ -908,6 +951,8 @@ def extract_quarterly_xmls(xml_files, output_dir):
             statement_periods)
         acct_data['corporate_actions_section'] = (
             'missing' if ca_section_missing else 'present')
+        acct_data['transfers_section'] = (
+            'missing' if None in transfer_batches else 'present')
         acct_data['fx_transactions_count'] = str(fx_trans_count)
         acct_path = os.path.join(output_dir, 'account_info.csv')
         with open(acct_path, 'w', newline='', encoding='utf-8') as f:
@@ -954,6 +999,8 @@ def parse_ibkr_xml(xml_file_path, output_dir):
     # half-extracted directory behind.
     acct_data = account_info_from_root(root, os.path.basename(xml_file_path))
     validate_trade_fields(root, os.path.basename(xml_file_path))
+    transfers = _position_transfers(root)
+    _write_position_transfers(output_dir, [transfers])
     if acct_data.get('account_info_source') == 'derived':
         print(f"WARNUNG: Keine Account Information im Export; Basiswährung "
               f"{acct_data['currency']} aus den Buchungen abgeleitet.")
@@ -1170,6 +1217,7 @@ def parse_ibkr_xml(xml_file_path, output_dir):
         acct_data['tax_year'] = tax_year_detected
     acct_data['statement_coverage_from'] = coverage_from
     acct_data['corporate_actions_section'] = corporate_actions_section(root)
+    acct_data['transfers_section'] = 'missing' if transfers is None else 'present'
     acct_path = os.path.join(output_dir, 'account_info.csv')
     with open(acct_path, 'w', newline='', encoding='utf-8') as f:
         headers = sorted(acct_data.keys())

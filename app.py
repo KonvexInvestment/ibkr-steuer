@@ -25,9 +25,11 @@ import tempfile
 import time
 from collections import defaultdict
 from datetime import datetime as _dt
+from uuid import uuid4
 
 import streamlit as st
 
+import acquisition_costs
 import extract_ibkr_data
 import calculate_tax_report
 import ui_model
@@ -474,8 +476,8 @@ st.markdown("""
         content: "Dateien hierher ziehen";
         font-size: 0.85rem; color: var(--ink-2);
     }
-    [data-testid="stFileUploaderDropzone"] button { font-size: 0 !important; }
-    [data-testid="stFileUploaderDropzone"] button::after {
+    [data-testid="stFileUploaderDropzone"] button:not([aria-label]) { font-size: 0 !important; }
+    [data-testid="stFileUploaderDropzone"] button:not([aria-label])::after {
         content: "Dateien auswählen"; font-size: 0.85rem;
     }
     [data-testid="stExpander"] {
@@ -1293,6 +1295,9 @@ def merge_report_data(reports):
         'option_close_open_unresolved': [],
         'occ_rename_matches': [],
         'stock_split_adjustments': [],
+        'acquisition_costs': {key: [] for key in (
+            'cases', 'missing', 'transfer_missing', 'adjustments',
+            'transfers_section_missing')},
         'stillhalter_corrections_dropped': [],
         'future_assignment_corrections': [],
         'stillhalter_open_short': [],
@@ -1401,6 +1406,8 @@ def merge_report_data(reports):
         merged_audit['occ_rename_matches'].extend(a.get('occ_rename_matches', []))
         merged_audit['stock_split_adjustments'].extend(
             a.get('stock_split_adjustments', []) or [])
+        for key, items in merged_audit['acquisition_costs'].items():
+            items.extend(a.get('acquisition_costs', {}).get(key, []))
         merged_audit['stillhalter_corrections_dropped'].extend(a.get('stillhalter_corrections_dropped', []))
         merged_audit['future_assignment_corrections'].extend(
             a.get('future_assignment_corrections', []))
@@ -1773,6 +1780,8 @@ def _domain(dataset_id):
         'toggles': ui_model.default_toggles(),
         'etf_overrides': {},
         'anlage_so_overrides': [],
+        'acquisition_entries': {},
+        'acquisition_unmatched': {},
     })
 
 
@@ -1921,6 +1930,7 @@ _requested_key = ui_model.build_input_key(
     _dom['toggles'].get('fx_margin', True),
     _dom['toggles'].get('dba_beta', False),
     _dom.get('anlage_so_overrides', []),
+    _dom.get('acquisition_entries', {}),
 )
 
 
@@ -2083,6 +2093,7 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                             'fx_margin', True),
                         dba_wht_beta_enabled=dom['toggles'].get(
                             'dba_beta', False),
+                        acquisition_entries=dom.get('acquisition_entries', {}),
                     )
                     if reports and d_acct.get('base_currency') != \
                             reports[0].get('base_currency'):
@@ -2595,6 +2606,7 @@ transparenz_notices = [
 ]
 fx_partial_suffix = ' (vorläufig · FX fehlt)' if final['fx_incomplete'] else ''
 fx_review_text = ui_model.fx_review_note(d)
+acquisition_review_text = ui_model.acquisition_review_note(d)
 
 
 def _inline_marker(page_id):
@@ -3799,6 +3811,196 @@ def _render_partnership_details():
         st.markdown(rows)
 
 
+def _import_acquisition_csv(files, cases, entries, unmatched):
+    assigned = {}
+    pending = dict(unmatched)
+    for file in files:
+        for group in acquisition_costs.read_csv(file.getvalue()):
+            key = acquisition_costs.matching_case(group, cases)
+            if not key:
+                if group.entry_id in pending and pending[group.entry_id] != group:
+                    raise ValueError('Eine Entry ID hat widersprüchliche Kauftranchen.')
+                pending[group.entry_id] = group
+                continue
+            if key in assigned and assigned[key] != group.lots:
+                raise ValueError('Mehrere CSV-Gruppen widersprechen sich für denselben Übertrag.')
+            assigned[key] = group.lots
+            pending.pop(group.entry_id, None)
+    return {**entries, **assigned}, pending
+
+
+def _basis_case_label(case):
+    kind = 'Übertrag' if case['kind'] == 'transfer' else 'Verkaufte Tranche'
+    return (f"{case['symbol']} · {case['quantity']:g} Stück · {case['currency']} · "
+            f"{kind} {case['date']} · Konto {case['account_id']}")
+
+
+def _update_lot_amounts(row):
+    quantity = acquisition_costs.number(row['quantity'])
+    value = acquisition_costs.number(row[row['cost_input']])
+    if row['cost_input'] == 'unit':
+        row['total'] = format(quantity * value, 'f') if quantity and value is not None else ''
+    else:
+        row['unit'] = (format(value / quantity, '.8f').rstrip('0').rstrip('.')
+                       if quantity and value is not None else '')
+
+
+def _new_lot_row(lot=None):
+    row = {
+        'id': f'_ui_acquisition_lot_{uuid4().hex}',
+        'date': lot.day if lot else '',
+        'quantity': format(lot.quantity, 'f') if lot else '',
+        'unit': '',
+        'total': format(lot.total_cost, 'f') if lot else '',
+        'cost_input': 'total',
+    }
+    _update_lot_amounts(row)
+    return row
+
+
+def _sync_lot_row(row, field):
+    row[field] = st.session_state[f"{row['id']}_{field}"]
+    if field in ('unit', 'total'):
+        row['cost_input'] = field
+    _update_lot_amounts(row)
+    derived = 'total' if row['cost_input'] == 'unit' else 'unit'
+    st.session_state[f"{row['id']}_{derived}"] = row[derived]
+
+
+def _edit_acquisition_lots(case, before):
+    drafts = _dom.setdefault('acquisition_drafts', {})
+    key = case['id']
+    draft = drafts.get(key)
+    if draft is None or draft['before'] != before:
+        draft = drafts[key] = {
+            'before': before,
+            'rows': [_new_lot_row(lot) for lot in before] or [_new_lot_row()],
+        }
+    rows = draft['rows']
+    st.caption(f"Für diesen Fall: {case['quantity']:g} Stück in {case['currency']}. "
+               'Stückpreis und Gesamtkosten werden anhand der Stückzahl mitgerechnet.')
+    for index, row in enumerate(rows):
+        st.markdown(f'**Tranche {index + 1}**')
+        columns = st.columns([1.2, 0.85, 1, 1, 0.7], vertical_alignment='bottom')
+        labels = (('date', 'Anschaffungsdatum'), ('quantity', 'Stückzahl'),
+                  ('unit', 'Preis je Stück'), ('total', 'Gesamtkosten'))
+        for column, (field, label) in zip(columns, labels):
+            widget_key = f"{row['id']}_{field}"
+            st.session_state.setdefault(widget_key, row[field])
+            column.text_input(label, key=widget_key,
+                              placeholder='JJJJ-MM-TT' if field == 'date' else None,
+                              on_change=_sync_lot_row, args=(row, field))
+        columns[-1].button('Entfernen', key=f"{row['id']}_remove",
+                           on_click=rows.pop, args=(index,))
+    st.button('Kauftranche hinzufügen', key=f'_ui_basis_add_{key}',
+              on_click=lambda: rows.append(_new_lot_row()))
+    if st.button('Kauftranchen übernehmen', key=f'_ui_basis_save_{key}'):
+        lots = [acquisition_costs.purchase_lot(row['date'], row['quantity'], row['total'])
+                for row in rows if any(row[field] for field in ('date', 'quantity', 'unit', 'total'))]
+        if not lots or sum(lot.quantity for lot in lots) != case['quantity']:
+            raise ValueError('Die Stückzahlen der Kauftranchen müssen den ausgewählten Bestand vollständig abdecken.')
+        if any(lot.day > case['date'] for lot in lots):
+            raise ValueError('Die Anschaffung muss spätestens am Tag des Übertrags oder Verkaufs liegen.')
+        _dom['acquisition_entries'][key] = tuple(lots)
+        drafts.pop(key)
+        st.rerun()
+
+
+def _render_acquisition_editor():
+    basis = audit.get('acquisition_costs', {})
+    cases = {item['id']: item for item in basis.get('cases', [])}
+    entries = _dom.setdefault('acquisition_entries', {})
+    unmatched = _dom.setdefault('acquisition_unmatched', {})
+    st.subheader('Anschaffungskosten')
+    st.caption('Erfasse das ursprüngliche Anschaffungsdatum, die Stückzahl und '
+               'die belegten Kosten je Kauftranche. Alternativ kannst du die IBKR-CSV '
+               'mit Summary- und Lot-Zeilen übernehmen.')
+    files = st.file_uploader(
+        'Anschaffungsdaten als CSV importieren', type='csv',
+        accept_multiple_files=True, key=f'_ui_basis_csv_{_dataset_id}',
+    )
+    if files and st.button('Anschaffungsdaten aus CSV übernehmen'):
+        try:
+            updated, pending = _import_acquisition_csv(
+                files, list(cases.values()), entries, unmatched)
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            _dom['acquisition_entries'] = updated
+            _dom['acquisition_unmatched'] = pending
+            st.rerun()
+    if unmatched:
+        st.info(f'{len(unmatched)} CSV-Gruppe(n) konnten keinem Fall eindeutig '
+                'zugeordnet werden. Der CSV-Export enthält diese Daten weiterhin.')
+        st.dataframe([{
+            'CSV-Symbol': group.symbol, 'Währung': group.currency,
+            'Stück': float(group.quantity),
+        } for group in unmatched.values()], hide_index=True)
+    if entries:
+        st.markdown('**Erfasste Anschaffungskosten**')
+        st.dataframe([{
+            'Konto': cases[key]['account_id'], 'Symbol': cases[key]['symbol'],
+            'Datum': cases[key]['date'], 'Währung': cases[key]['currency'],
+            'Kauftranchen': len(lots), 'Gesamtkosten': float(sum(lot.total_cost for lot in lots)),
+        } for key, lots in entries.items() if key in cases], hide_index=True)
+    if entries or unmatched:
+        groups = [acquisition_costs.PurchaseGroup(
+            key, cases[key]['symbol'], cases[key]['currency'], cases[key]['quantity'], lots,
+        ) for key, lots in entries.items() if key in cases]
+        groups.extend(unmatched.values())
+        if groups:
+            st.download_button('Anschaffungsdaten als CSV herunterladen',
+                               acquisition_costs.write_csv(groups),
+                               'ibkr-anschaffungsdaten.csv', 'text/csv')
+
+    if basis.get('missing'):
+        st.dataframe([{
+            'Konto': item['account_id'], 'Symbol': item['symbol'],
+            'Verkauf': item['date'], 'Stück': float(item['quantity']),
+            'Währung': item['currency'],
+            'Status': 'Zuordnung oder Kurs prüfen' if item['entered'] else 'Kosten fehlen',
+        } for item in basis['missing']], hide_index=True)
+    if basis.get('adjustments'):
+        with st.expander('Verkäufe mit ergänzten Anschaffungskosten'):
+            st.dataframe([{
+                'Konto': item['account_id'], 'Symbol': item['symbol'],
+                'Verkauf': item['date'], 'Währung': item['currency'],
+                'Anschaffungskosten': item['adjusted_cost'],
+                'Veräußerungsergebnis': item['adjusted_pnl'],
+            } for item in basis['adjustments']], hide_index=True)
+
+    conversions = [case for case in cases.values() if case.get('converted_from')]
+    if conversions:
+        with st.expander('IBKR-interne Umbuchungen mit Kauftranchen'):
+            st.dataframe([{
+                'Von': f"{case['converted_from']['symbol']} ({case['converted_from']['currency']})",
+                'Nach': f"{case['symbol']} ({case['currency']})",
+                'Datum': case['date'], 'Stück': float(case['quantity']),
+                'Kauftranchen laut IBKR': len(case['broker_lots']),
+            } for case in conversions], hide_index=True)
+
+    open_sales = {item['id'] for item in basis.get('missing', [])}
+    editable = [key for key, case in cases.items()
+                if key in entries or key in open_sales or (
+                    case['kind'] == 'transfer' and not case.get('converted_from'))]
+    if not editable:
+        return
+
+    key = st.selectbox('Depotübertrag oder verkaufte Tranche', editable,
+                       format_func=lambda value: _basis_case_label(cases[value]),
+                       index=None, key=f'_ui_basis_case_{_dataset_id}')
+    if key is None:
+        return
+    case = cases[key]
+    try:
+        _edit_acquisition_lots(case, entries.get(key, case['broker_lots']))
+    except ValueError as exc:
+        st.error(str(exc))
+    if key in entries and st.button('Erfasste Kauftranchen entfernen'):
+        del _dom['acquisition_entries'][key]
+        st.rerun()
+
+
 def render_prueffaelle():
     st.markdown('<p class="page-title">Prüffälle</p>', unsafe_allow_html=True)
     n = vm['notice_counts']['prueffaelle']
@@ -3825,6 +4027,7 @@ def render_prueffaelle():
         ]
         render_notices(ordered, show_target=True)
 
+    _render_acquisition_editor()
     _render_partnership_details()
     _render_so_override_picker()
 
@@ -4870,8 +5073,10 @@ def _build_excel(trade_details, trades_by_topf, export_context):
 
     f = export_context['final']
     fx_note = export_context.get('fx_review_note', '')
-    partial_note = 'Vorläufig: FX-Sektion betroffener Konten fehlt' if f.get('fx_incomplete') else ''
-    if partial_note:
+    basis_note = export_context.get('acquisition_review_note', '')
+    partial_notes = []
+    if f.get('fx_incomplete'):
+        partial_notes.append('Vorläufig: FX-Sektion betroffener Konten fehlt')
         ws_fx = wb.create_sheet('FX-Prüfhinweis', 0)
         ws_fx.column_dimensions['A'].width = 115
         for i, paragraph in enumerate(fx_note.split('\n\n'), 1):
@@ -4881,6 +5086,15 @@ def _build_excel(trade_details, trades_by_topf, export_context):
             cell.fill = loss_fill if i == 1 else korr_fill
             ws_fx.row_dimensions[i].height = max(45, 15 * (len(paragraph) // 100 + 2))
         wb.active = 0
+    if basis_note:
+        partial_notes.append('Vorläufig: Anschaffungskosten ungeklärt')
+        ws_basis = wb.create_sheet('Anschaffungskosten', 0)
+        ws_basis.column_dimensions['A'].width = 110
+        ws_basis['A1'] = basis_note
+        ws_basis['A1'].alignment = Alignment(wrap_text=True, vertical='top')
+        ws_basis.row_dimensions[1].height = 70
+        wb.active = 0
+    partial_note = ' · '.join(partial_notes)
     has_etf = export_context['has_etf_data'] and export_context['invstg_aktiv']
     kap_inv_form_export = export_context.get('kap_inv_form', {})
     has_so = export_context['has_so_data']
@@ -5555,6 +5769,7 @@ def _build_text_report():
 Erstellt: {created_at}
 Basiswährung: {d.get('base_currency', 'USD')}
 {fx_review_text}
+{acquisition_review_text}
 {multi_acct_export}
 {classification_review_export}
 {partnership_export}
@@ -5665,6 +5880,7 @@ def _build_exports():
     export_context = {
         'final': final,
         'fx_review_note': fx_review_text,
+        'acquisition_review_note': acquisition_review_text,
         'base_currency': d.get('base_currency', 'USD'),
         'created_at': created_at,
         'has_etf_data': has_etf_data,
@@ -5757,15 +5973,18 @@ def render_export():
         "Satz Formularwerte."
     )
 
+    provisional_suffix = ('_vorlaeufig_anschaffungskosten_offen'
+                          if final['acquisition_incomplete'] else
+                          '_vorlaeufig_fx_offen' if final['fx_incomplete'] else '')
     section_title("Excel-Steuerreport")
     if exports['xlsx_error']:
         st.warning(exports['xlsx_error'])
     elif exports['xlsx'] is not None:
         st.download_button(
-            label=(f"{'Vorläufigen Teilbericht' if final['fx_incomplete'] else 'Steuerbericht'} als Excel herunterladen "
+            label=(f"{'Vorläufigen Teilbericht' if provisional_suffix else 'Steuerbericht'} als Excel herunterladen "
                    f"({exports['n_details']} Detailpositionen)"),
             data=exports['xlsx'],
-            file_name=f"steuerbericht_{steuerjahr}{'_vorlaeufig_fx_offen' if final['fx_incomplete'] else ''}.xlsx",
+            file_name=f"steuerbericht_{steuerjahr}{provisional_suffix}.xlsx",
             mime=("application/vnd.openxmlformats-officedocument."
                   "spreadsheetml.sheet"),
             use_container_width=True,
@@ -5773,9 +5992,9 @@ def render_export():
 
     section_title("Textreport")
     st.download_button(
-        label='Vorläufigen Textreport herunterladen' if final['fx_incomplete'] else 'Textreport herunterladen',
+        label='Vorläufigen Textreport herunterladen' if provisional_suffix else 'Textreport herunterladen',
         data=exports['txt'],
-        file_name=f"steuerbericht_{steuerjahr}{'_vorlaeufig_fx_offen' if final['fx_incomplete'] else ''}.txt",
+        file_name=f"steuerbericht_{steuerjahr}{provisional_suffix}.txt",
         mime="text/plain",
         use_container_width=True,
     )
@@ -5805,6 +6024,13 @@ if final['fx_incomplete']:
                  'bedeutet nicht null. Details und nächste Schritte stehen in der '
                  'FX-Sektion unter Anlage KAP sowie in den Prüffällen und Exporten.'),
         'target': 'kap',
+    }), unsafe_allow_html=True)
+
+if final['acquisition_incomplete']:
+    st.markdown(notice_html({
+        'class': 'prueffall', 'severity': 'kritisch',
+        'title': 'Vorläufige Teilberechnung – Anschaffungskosten ungeklärt',
+        'body': acquisition_review_text, 'target': 'prueffaelle',
     }), unsafe_allow_html=True)
 
 _PAGE_RENDERERS[_nav_current]()

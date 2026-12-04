@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timedelta
 from collections import Counter, defaultdict, deque
 
+import acquisition_costs
 from ibkr_dates import (
     covers_year_start,
     normalize_ibkr_datetime,
@@ -5683,14 +5684,61 @@ def _collect_transaction_tax_adjustments(
     return dict(adjustments), resolved_oids, audit
 
 
+def _acquisition_rates(directory, trades, transfers, entries, base_currency, usd_rates):
+    """Use evidenced acquisition-day rates without the older-lot approximation."""
+    years = {int(lot.day[:4]) for lots in entries.values() for lot in lots}
+    years.update(date.year for row in transfers
+                 if (date := parse_date(row.get('openDateTime'))))
+    usd_to_eur = {day.isoformat(): rate for day, rate in usd_rates.items()}
+    for year in years:
+        for day, rate in (fetch_ecb_rates(year) or {}).items():
+            usd_to_eur.setdefault(day.isoformat(), rate)
+    rates = {('USD', day): rate for day, rate in usd_to_eur.items()}
+    exact_trade_rates = defaultdict(set)
+    for trade in trades:
+        day = acquisition_costs.day(trade.get('tradeDate'))
+        currency = trade.get('currency')
+        rate = acquisition_costs.number(trade.get('fxRateToBase'))
+        if (day and currency and rate and rate > 0
+                and trade.get('assetCategory') != 'CASH'
+                and trade.get('transactionType') == 'ExchTrade'):
+            exact_trade_rates[currency, day].add(float(rate))
+    for (currency, day), values in exact_trade_rates.items():
+        fx = 1 if base_currency == 'EUR' else usd_to_eur.get(day, 0)
+        if fx and len(values) == 1:
+            rates[currency, day] = values.pop() * fx
+    direct_rates = defaultdict(set)
+    cross_rates = defaultdict(set)
+    for row in load_csv(os.path.join(directory, 'conversion_rates.csv')):
+        day = acquisition_costs.day(row.get('reportDate'))
+        currency = row.get('fromCurrency')
+        rate = acquisition_costs.number(row.get('rate'))
+        to_currency = row.get('toCurrency')
+        if not day or not currency or not rate or rate <= 0:
+            continue
+        if to_currency == 'EUR':
+            direct_rates[currency, day].add(float(rate))
+        elif to_currency == 'USD':
+            fx = usd_to_eur.get(day)
+            if fx:
+                cross_rates[currency, day].add(float(rate) * fx)
+    for key, values in {**cross_rates, **direct_rates}.items():
+        if len(values) == 1:
+            rates[key] = values.pop()
+        else:
+            rates.pop(key, None)
+    return rates
+
+
 def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrides=None,
                   fx_margin_correction_enabled=True,
-                  dba_wht_beta_enabled=False):
+                  dba_wht_beta_enabled=False, acquisition_entries=None):
     # 0. Detect base currency and tax year from account_info.csv
     base_currency = 'EUR'  # default — most IBKR accounts for German tax filers are EUR-based
     account_id = ''
     statement_coverage_from = ''  # unbekannt: Exportbeginn nicht belegt
     corporate_actions_section = ''  # unbekannt (direkte Aufrufer, Tests)
+    transfers_section_missing = False
     xml_has_fx_data = False
     acct_path = os.path.join(ib_tax_dir, 'account_info.csv')
     if os.path.exists(acct_path):
@@ -5702,6 +5750,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'statement_coverage_from', '')
             corporate_actions_section = acct_rows[0].get(
                 'corporate_actions_section', '')
+            transfers_section_missing = acct_rows[0].get('transfers_section') == 'missing'
             fx_count = int(acct_rows[0].get('fx_transactions_count', '-1'))
             xml_has_fx_data = fx_count > 0
             if tax_year is None:
@@ -5828,6 +5877,17 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     stock_split_index = _build_stock_split_index(
         load_csv(os.path.join(ib_tax_dir, 'corporate_actions.csv')))
     _annotate_lot_split_factors(_alias_closed_lots, stock_split_index)
+    transfers = load_csv(os.path.join(ib_tax_dir, 'position_transfers.csv'))
+    acquisition_entries = acquisition_entries or {}
+    acquisition_rates = (_acquisition_rates(ib_tax_dir, trades, transfers,
+                                            acquisition_entries, base_currency,
+                                            usd_to_eur_rates)
+                         if transfers or acquisition_entries else {})
+    _alias_closed_lots, acquisition_audit = acquisition_costs.apply_basis(
+        trades, _alias_closed_lots, transfers, acquisition_entries, account_id,
+        tax_year, acquisition_rates)
+    acquisition_audit['transfers_section_missing'] = (
+        [{'account_id': account_id}] if transfers_section_missing else [])
     # C;O-Options-Ausführungen: geschlossene Menge aus ihren Lots.
     _annotate_close_open_lot_quantities(trades, _alias_closed_lots)
     # Transparenz: jede Andienungskorrektur, die über einen Split umgerechnet
@@ -6679,7 +6739,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         closed_lots_for_put_basis = []
         _cl_basis_path = os.path.join(ib_tax_dir, 'closed_lots.csv')
         if os.path.exists(_cl_basis_path):
-            closed_lots_for_put_basis = load_csv(_cl_basis_path)
+            closed_lots_for_put_basis = [dict(lot) for lot in _alias_closed_lots]
             _annotate_lot_split_factors(
                 closed_lots_for_put_basis, stock_split_index)
 
@@ -9232,7 +9292,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     if os.path.exists(closed_lots_path):
         import bisect
 
-        closed_lots = load_csv(closed_lots_path)
+        closed_lots = [dict(lot) for lot in _alias_closed_lots]
 
         # Every lot is denominated in its instrument currency, not necessarily
         # the account's base currency. Keep independent currency -> EUR maps.
@@ -9369,6 +9429,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             closed_lots, _tageskurs_ttax_exact, by_instrument=True)
 
         for lot in closed_lots:
+            if lot.get('_acquisition_basis_missing'):
+                continue
             currency = lot.get('currency', '')
             if not currency or currency == 'EUR':
                 continue
@@ -9401,7 +9463,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 if lot_pnl < 0.01 and not exchange_close:
                     continue
 
-            cost_raw = safe_float(lot.get('cost'), 0)
+            cost_raw = float(lot['cost'])
             cost_basis_adjustment_raw = 0.0
             invstg_basis_adjustment_raw = 0.0
 
@@ -9423,9 +9485,13 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 fx_close = lookup_fx(currency, close_dt)
 
             open_dt = lot.get('openDateTime', '')
-            open_fx_day = lot_trade_day(lot, open_dt,
-                                        lot.get('transactionID', ''))
-            fx_open = lookup_fx(currency, open_fx_day)
+            if lot.get('_acquisition_rate'):
+                open_fx_day = open_dt[:10]
+                fx_open = lot['_acquisition_rate']
+            else:
+                open_fx_day = lot_trade_day(lot, open_dt,
+                                            lot.get('transactionID', ''))
+                fx_open = lookup_fx(currency, open_fx_day)
 
             if fx_close <= 0 or fx_open <= 0:
                 continue
@@ -9691,7 +9757,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Try CLOSED_LOT data first (has openDateTime for exact holding period)
         closed_lots_for_so = []
         if os.path.exists(os.path.join(ib_tax_dir, 'closed_lots.csv')):
-            all_closed = load_csv(os.path.join(ib_tax_dir, 'closed_lots.csv'))
+            all_closed = [dict(lot) for lot in _alias_closed_lots]
             so_isins = {t['isin'] for t in anlage_so_trades}
             closed_lots_for_so = [
                 lot for lot in all_closed
@@ -10088,6 +10154,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # CLOSED_LOT-Abdeckung: lot_rows=0 bei closing_trades>0 heisst
             # Flex Query ohne "Closed Lots" (Notice closed_lots_missing).
             "closed_lot_coverage": closed_lot_coverage,
+            "acquisition_costs": acquisition_audit,
             # Fehlt die Sektion CorporateActions, sind Splits zwischen
             # Andienung und Verkauf nicht erkennbar (Notice
             # corporate_actions_missing).
