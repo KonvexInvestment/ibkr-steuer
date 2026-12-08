@@ -252,6 +252,42 @@ def test_paid_short_distributions_are_excluded_from_form_lines():
     assert any("gezahlte" in w.lower() for w in form["warnings"])
 
 
+def test_reversed_distributions_are_not_treated_as_paid():
+    # IBKR storniert Ausschuettungen ("... - Reversal") und bucht sie
+    # korrigiert neu. Der Storno mindert die zugeflossene Ausschuettung und
+    # ist keine gezahlte Ausschuettung (Short); sonst doppelte Erfassung.
+    common = {
+        "currency": "EUR",
+        "subCategory": "ETF",
+        "isin": "US78462F1030",
+        "symbol": "SPY",
+        "reportDate": "2025-03-15",
+        "date": "2025-03-15",
+    }
+    desc = "SPY(US78462F1030) Cash Dividend EUR 0.10 per Share"
+    rd = calculate_for_funds([
+        {**common, "activityCode": "DIV", "amount": "100",
+         "activityDescription": desc},
+        {**common, "activityCode": "DIV", "amount": "-100",
+         "activityDescription": desc + " - Reversal"},
+        {**common, "activityCode": "DIV", "amount": "101",
+         "activityDescription": desc},
+        {**common, "activityCode": "PIL", "amount": "1",
+         "activityDescription": "SPY Payment in Lieu of Dividend"},
+        {**common, "activityCode": "PIL", "amount": "-1",
+         "activityDescription": "SPY Payment in Lieu of Dividend - Reversal"},
+    ])
+    spy = rd["kap_inv"]["etf_by_isin"]["US78462F1030"]
+    assert round(spy["div"], 2) == 101.00
+    assert round(spy["div_received"], 2) == 101.00
+    assert round(spy.get("div_paid", 0.0), 2) == 0.00
+    form = rd["kap_inv_form"]
+    lines = {line["line"]: line for line in form["lines"]}
+    assert round(lines[4]["amount_raw_eur"], 2) == 101.00
+    assert not form["negative_distribution_details"]
+    assert form["status"] != "paid_distribution_review_required"
+
+
 def test_prior_year_refund_is_kept_out_of_line_41():
     # F5: Erstattung fuer eine Vorjahres-Ausschuettung (date=2024), gebucht
     # im Steuerjahr (reportDate=2025), ohne Dividende im Steuerjahr. Sie
@@ -726,6 +762,7 @@ if __name__ == "__main__":
     test_multi_account_sums_finished_credits_without_global_recap()
     test_verified_us_funds_have_treaty_rate()
     test_paid_short_distributions_are_excluded_from_form_lines()
+    test_reversed_distributions_are_not_treated_as_paid()
     test_prior_year_refund_is_kept_out_of_line_41()
     test_prior_year_corrections_of_stocks_leave_current_year_tax_intact()
     test_year_boundary_withholding_stays_with_its_dividend()
