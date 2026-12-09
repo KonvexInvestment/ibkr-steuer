@@ -658,6 +658,7 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
         entry['taxable_control_eur'] += taxable_control
 
     negative_distribution_details = []
+    reversal_without_distribution_details = []
 
     for isin, data in sorted((etf_by_isin or {}).items()):
         classification = data.get('classification')
@@ -674,6 +675,19 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
         else:
             raw_distribution = max(raw_distribution_net, 0.0)
             paid_distribution = min(raw_distribution_net, 0.0)
+        # Stornos (IBKR "... - Reversal") mindern die zugeflossene
+        # Ausschuettung. Bleibt dabei ein negativer Rest, fehlt die
+        # zugehoerige Ausschuettung im Steuerjahr (z.B. Ausschuettung am
+        # 31.12., Storno im Januar gebucht). Die Ausschuettungszeile wird
+        # dann nicht negativ; der Rest ist Prueffall statt stiller Saldierung.
+        if raw_distribution < -0.005:
+            reversal_without_distribution_details.append({
+                'isin': isin,
+                'ticker': data.get('ticker', isin[:12]),
+                'classification': classification,
+                'reversal_remainder_eur': raw_distribution,
+            })
+        raw_distribution = max(raw_distribution, 0.0)
         raw_fx_delta = (
             safe_float((fx_by_isin.get(isin) or {}).get('raw_delta'))
             if include_tageskurs else 0.0
@@ -767,11 +781,29 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
             'Ausschüttungszeilen eingerechnet. Die steuerliche Behandlung '
             'gezahlter Ersatzzahlungen ist manuell zu prüfen.'
         )
+    if reversal_without_distribution_details:
+        reversal_total = sum(
+            d['reversal_remainder_eur']
+            for d in reversal_without_distribution_details
+        )
+        reversal_isins = ', '.join(
+            f"{d['ticker']} ({d['reversal_remainder_eur']:.2f} EUR)"
+            for d in reversal_without_distribution_details
+        )
+        warnings.append(
+            'Stornierte Ausschüttungen ohne zugehörige Ausschüttung im '
+            f'Steuerjahr ({reversal_total:.2f} EUR gesamt: {reversal_isins}) '
+            'wurden NICHT von den Ausschüttungszeilen abgezogen. Die '
+            'ursprüngliche Ausschüttung liegt vermutlich in einem anderen '
+            'Steuerjahr; die Zuordnung ist manuell zu prüfen.'
+        )
 
     if blocked_isins:
         status = 'classification_review_required'
     elif negative_distribution_details:
         status = 'paid_distribution_review_required'
+    elif reversal_without_distribution_details:
+        status = 'distribution_reversal_review_required'
     elif has_sale_activity:
         status = 'advance_lump_sum_review_required'
     else:
@@ -783,6 +815,8 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
         'blocked_isins': blocked_isins,
         'blocked_details': blocked_details,
         'negative_distribution_details': negative_distribution_details,
+        'reversal_without_distribution_details': (
+            reversal_without_distribution_details),
         'status': status,
         'warnings': warnings,
         'includes_tageskurs': bool(include_tageskurs),

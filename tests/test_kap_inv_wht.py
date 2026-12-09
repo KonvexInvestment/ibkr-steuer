@@ -288,6 +288,37 @@ def test_reversed_distributions_are_not_treated_as_paid():
     assert form["status"] != "paid_distribution_review_required"
 
 
+def test_reversal_without_distribution_in_tax_year_is_a_review_case():
+    # Ausschuettung am 31.12. des Vorjahres, Storno und Neubuchung erst im
+    # Januar gebucht: Der Storno hat im Steuerjahr kein Gegenstueck. Die
+    # Ausschuettungszeile darf nicht still negativ werden, der Rest ist
+    # Prueffall.
+    common = {
+        "currency": "EUR",
+        "subCategory": "ETF",
+        "isin": "US78462F1030",
+        "symbol": "SPY",
+        "date": "2024-12-31",
+        "reportDate": "2025-01-02",
+    }
+    desc = "SPY(US78462F1030) Cash Dividend EUR 0.10 per Share"
+    rd = calculate_for_funds([
+        {**common, "activityCode": "DIV", "amount": "-100",
+         "activityDescription": desc + " - Reversal"},
+        {**common, "activityCode": "DIV", "amount": "90",
+         "activityDescription": desc},
+    ])
+    form = rd["kap_inv_form"]
+    lines = {line["line"]: line for line in form["lines"]}
+    assert round(lines.get(4, {}).get("amount_raw_eur", 0.0), 2) == 0.00
+    details = form["reversal_without_distribution_details"]
+    assert [d["isin"] for d in details] == ["US78462F1030"]
+    assert round(details[0]["reversal_remainder_eur"], 2) == -10.00
+    assert form["status"] == "distribution_reversal_review_required"
+    assert any("Stornierte Ausschüttungen" in w for w in form["warnings"])
+    assert not form["negative_distribution_details"]
+
+
 def test_prior_year_refund_is_kept_out_of_line_41():
     # F5: Erstattung fuer eine Vorjahres-Ausschuettung (date=2024), gebucht
     # im Steuerjahr (reportDate=2025), ohne Dividende im Steuerjahr. Sie
@@ -763,6 +794,7 @@ if __name__ == "__main__":
     test_verified_us_funds_have_treaty_rate()
     test_paid_short_distributions_are_excluded_from_form_lines()
     test_reversed_distributions_are_not_treated_as_paid()
+    test_reversal_without_distribution_in_tax_year_is_a_review_case()
     test_prior_year_refund_is_kept_out_of_line_41()
     test_prior_year_corrections_of_stocks_leave_current_year_tax_intact()
     test_year_boundary_withholding_stays_with_its_dividend()
