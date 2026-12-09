@@ -30,7 +30,7 @@ import calculate_tax_report
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 13  # USO/UNG pragmatisch in Topf 2 mit K-1/K-3-Prüfhinweis.
+SCHEMA_VERSION = 14  # Storno einer Fondsausschüttung mindert die erhaltene Ausschüttung.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 2
 

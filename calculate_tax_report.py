@@ -658,6 +658,7 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
         entry['taxable_control_eur'] += taxable_control
 
     negative_distribution_details = []
+    reversal_without_distribution_details = []
 
     for isin, data in sorted((etf_by_isin or {}).items()):
         classification = data.get('classification')
@@ -674,6 +675,19 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
         else:
             raw_distribution = max(raw_distribution_net, 0.0)
             paid_distribution = min(raw_distribution_net, 0.0)
+        # Stornos (IBKR "... - Reversal") mindern die zugeflossene
+        # Ausschuettung. Bleibt dabei ein negativer Rest, fehlt die
+        # zugehoerige Ausschuettung im Steuerjahr (z.B. Ausschuettung am
+        # 31.12., Storno im Januar gebucht). Die Ausschuettungszeile wird
+        # dann nicht negativ; der Rest ist Prueffall statt stiller Saldierung.
+        if raw_distribution < -0.005:
+            reversal_without_distribution_details.append({
+                'isin': isin,
+                'ticker': data.get('ticker', isin[:12]),
+                'classification': classification,
+                'reversal_remainder_eur': raw_distribution,
+            })
+        raw_distribution = max(raw_distribution, 0.0)
         raw_fx_delta = (
             safe_float((fx_by_isin.get(isin) or {}).get('raw_delta'))
             if include_tageskurs else 0.0
@@ -767,11 +781,29 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
             'Ausschüttungszeilen eingerechnet. Die steuerliche Behandlung '
             'gezahlter Ersatzzahlungen ist manuell zu prüfen.'
         )
+    if reversal_without_distribution_details:
+        reversal_total = sum(
+            d['reversal_remainder_eur']
+            for d in reversal_without_distribution_details
+        )
+        reversal_isins = ', '.join(
+            f"{d['ticker']} ({d['reversal_remainder_eur']:.2f} EUR)"
+            for d in reversal_without_distribution_details
+        )
+        warnings.append(
+            'Stornierte Ausschüttungen ohne zugehörige Ausschüttung im '
+            f'Steuerjahr ({reversal_total:.2f} EUR gesamt: {reversal_isins}) '
+            'wurden NICHT von den Ausschüttungszeilen abgezogen. Die '
+            'ursprüngliche Ausschüttung liegt vermutlich in einem anderen '
+            'Steuerjahr; die Zuordnung ist manuell zu prüfen.'
+        )
 
     if blocked_isins:
         status = 'classification_review_required'
     elif negative_distribution_details:
         status = 'paid_distribution_review_required'
+    elif reversal_without_distribution_details:
+        status = 'distribution_reversal_review_required'
     elif has_sale_activity:
         status = 'advance_lump_sum_review_required'
     else:
@@ -783,6 +815,8 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
         'blocked_isins': blocked_isins,
         'blocked_details': blocked_details,
         'negative_distribution_details': negative_distribution_details,
+        'reversal_without_distribution_details': (
+            reversal_without_distribution_details),
         'status': status,
         'warnings': warnings,
         'includes_tageskurs': bool(include_tageskurs),
@@ -6002,12 +6036,17 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 )
         return etf_by_isin[isin]
 
-    def add_etf_distribution(entry, amount_eur):
+    def add_etf_distribution(entry, amount_eur, reversal=False):
         # Zugeflossene und gezahlte Betraege getrennt fuehren: gezahlte
         # Dividenden/Ersatzzahlungen auf Short-Positionen sind keine
         # (negativen) Ausschuettungen i.S.d. Anlage KAP-INV.
+        # Stornos (IBKR "... - Reversal") mindern dagegen die zugeflossene
+        # Ausschuettung: IBKR storniert und bucht neu, ohne Netting waere die
+        # Ausschuettung doppelt erfasst.
         entry['div'] += amount_eur
-        if amount_eur >= 0:
+        if reversal and amount_eur < 0:
+            entry['div_received'] = entry.get('div_received', 0.0) + amount_eur
+        elif amount_eur >= 0:
             entry['div_received'] = entry.get('div_received', 0.0) + amount_eur
         else:
             entry['div_paid'] = entry.get('div_paid', 0.0) + amount_eur
@@ -8217,13 +8256,15 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Auslaendische Personengesellschaften (z.B. USO/UNG): kein InvStG
         # (§1 Abs. 3 Nr. 2), pragmatisch wie Topf 2 (§20 EStG) verrechnet und
         # parallel je ISIN fuer den K-1/K-3-Pruefhinweis protokolliert.
+        is_reversal = 'reversal' in (f.get('activityDescription') or '').lower()
         if code == 'DIV':
             if is_etf_fund:
                 etf_dividends_eur += amount_eur
                 entry = ensure_etf_fund_entry(fund_isin, fund_cls)
-                add_etf_distribution(entry, amount_eur)
+                add_etf_distribution(entry, amount_eur, is_reversal)
                 event = get_etf_wht_event(fund_isin, date, curr)
-                event['gross_distribution_eur'] += max(amount_eur, 0.0)
+                event['gross_distribution_eur'] += (
+                    amount_eur if is_reversal else max(amount_eur, 0.0))
                 add_etf_wht_source(event, f, report_date)
             elif is_de_isin(f) and funds_match_key(f) in german_dividend_tax_keys:
                 domestic_taxed_dividends_eur += amount_eur
@@ -8242,9 +8283,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             if is_etf_fund:
                 etf_dividends_eur += amount_eur
                 entry = ensure_etf_fund_entry(fund_isin, fund_cls)
-                add_etf_distribution(entry, amount_eur)
+                add_etf_distribution(entry, amount_eur, is_reversal)
                 event = get_etf_wht_event(fund_isin, date, curr)
-                event['gross_distribution_eur'] += max(amount_eur, 0.0)
+                event['gross_distribution_eur'] += (
+                    amount_eur if is_reversal else max(amount_eur, 0.0))
                 add_etf_wht_source(event, f, report_date)
             elif is_de_isin(f) and funds_match_key(f) in german_dividend_tax_keys:
                 domestic_taxed_dividends_eur += amount_eur
