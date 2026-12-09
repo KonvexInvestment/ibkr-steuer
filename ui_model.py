@@ -30,9 +30,9 @@ import calculate_tax_report
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 14  # Storno einer Fondsausschüttung mindert die erhaltene Ausschüttung.
+SCHEMA_VERSION = 15  # T-Bill-Fälligkeit aus CorporateActions, Tageskurs je Kauf-Tranche.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 2
+VIEW_SCHEMA_VERSION = 3  # Prüffall tageskurs_kaufkurs_ersatz, Prüffälle im TXT-Export.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -800,7 +800,7 @@ def collect_notices(report, context=None):
     {'multi_stmt_files': [...], 'accounts_skipped': [...],
      'dropped_duplicates': [...], 'csv_disabled_multi_account': bool,
      'kap_inv_form': {...} or None, 'wht_review_items': [...],
-     'dba_beta_enabled': bool, 'invstg_on': bool,
+     'dba_beta_enabled': bool, 'invstg_on': bool, 'tageskurs_on': bool,
      'plausibility_mismatch': bool}
 
     Classes: 'prueffall' (action needed, severity 'kritisch'|'normal'),
@@ -970,6 +970,41 @@ def collect_notices(report, context=None):
             "kann abweichen. Lösung: in der Flex Query unter Trades das Feld "
             "Transaction ID auswählen und neu exportieren.",
             'prueffaelle', unlinked_lots, [dict(lot_coverage)],
+        ))
+
+    # Kauf vor Beginn der Kursreihe (Vorjahres-XML fehlt): Der Kaufkurs ist
+    # nur der frueheste verfuegbare Kurs. Aus den Tageskurs-Details
+    # abgeleitet, die der Multi-Account-Merge aneinanderhaengt; nur relevant,
+    # solange die Tageskurs-Methode aktiv ist.
+    substituted = [
+        lot for lot in report.get('fx_correction_details', []) or []
+        if lot.get('fx_open_substitute_date')
+    ]
+    if substituted and ctx.get('tageskurs_on', True):
+        earliest = min((lot.get('fx_open_date') or '')[:10]
+                       for lot in substituted)
+        rate_days = sorted({lot['fx_open_substitute_date']
+                            for lot in substituted})
+        rate_text = (f"vom {rate_days[0]}" if len(rate_days) == 1
+                     else f"je nach Position vom {rate_days[0]} bis "
+                          f"{rate_days[-1]}")
+        notices.append(_notice(
+            'tageskurs_kaufkurs_ersatz', 'prueffall', 'normal',
+            'Eröffnungskurs nur geschätzt',
+            f"Für {len(substituted)} geschlossene oder zurückgezahlte "
+            "Position(en) enthalten die hochgeladenen Exporte keinen "
+            f"Tageskurs des Eröffnungstags (früheste Eröffnung am "
+            f"{earliest}), meist weil das XML des Eröffnungsjahres fehlt. "
+            "Die Tageskurs-Methode setzt ersatzweise einen anderen "
+            f"verfügbaren Kurs an ({rate_text}). Das kann das Ergebnis "
+            "dieser Positionen deutlich verschieben, bei starken "
+            "Kursbewegungen bis zum Wechsel von Gewinn zu Verlust. Lösung: "
+            "das XML des Jahres der Eröffnung zusätzlich hochladen.",
+            'prueffaelle', len(substituted),
+            [{'symbol': lot.get('symbol', ''), 'isin': lot.get('isin', ''),
+              'eroeffnung': (lot.get('fx_open_date') or '')[:10],
+              'ersatzkurs_vom': lot['fx_open_substitute_date'],
+              'topf': lot.get('topf', '')} for lot in substituted],
         ))
 
     # Flex Query ohne CorporateActions: Ein Aktiensplit zwischen Andienung
@@ -1624,6 +1659,7 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
         'wht_review_items': wht_review_items,
         'dba_beta_enabled': dba_beta,
         'invstg_on': toggles['invstg'],
+        'tageskurs_on': toggles['tageskurs'],
         'unconfirmed_unknown_isins': ov['unconfirmed_unknown_isins'],
     })
     notices = collect_notices(d, ctx)

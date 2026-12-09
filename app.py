@@ -4585,9 +4585,9 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 |---|---|---|
 | `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid` und bei Optionen `underlyingSymbol`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur und Zuordnung von Put-Andienungen zu späteren Verkäufen) |
 | `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Bei einer einzelnen XML-Datei vollständig übernommen; Split-/Quartals-XMLs werden bereits beim Merge dedupliziert. Die Berechnung dedupliziert anschließend nochmals defensiv (Schritt 2) |
-| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `totalRealizedPnl` | Fallback für fehlende Trades (z.B. T-Bill Maturity) |
+| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
 | `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION` |
-| `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis |
+| `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |
 | `<AccountInformation>` | Basiswährung (`currency`), Kontotyp | Einzelner Eintrag; fehlt die Sektion, wird die Basiswährung aus den Kontostandszeilen der Buchungen abgeleitet, sonst bricht die Verarbeitung mit einer Fehlermeldung ab |
 | `<FlexStatement>` | Berichtszeitraum → Steuerjahr aus `toDate` | Automatisch erkannt, auch ohne `<AccountInformation>` |
 
@@ -4617,7 +4617,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 
 **IBKR-Methode (Ausgangswert):** Rechnet den Netto-PnL komplett zum Kurs der Schlussbuchung um (`fxRateToBase`, IBKRs Tageskurs des Buchungstags `reportDate`).
 
-**Tageskurs-Methode (§20 Abs. 4 S. 1 EStG, standardmäßig aktiv, in der Sidebar abschaltbar):** *"Bei nicht in Euro getätigten Geschäften sind die Einnahmen im Zeitpunkt der Veräußerung und die Anschaffungskosten im Zeitpunkt der Anschaffung in Euro umzurechnen."* Verwendet die CLOSED_LOT-Zeilen der Flex Query (Trades, Levels of Detail: Closed Lots). Korrigiert werden alle Lots in einer Fremdwährung (USD, CHF, GBP, JPY, HKD usw.), jede Währung mit ihrer eigenen Kursreihe. Futures und CFDs werden ausgeschlossen (Kostenbasis = Nominalwert, bei der Eröffnung fließt kein Nominal), ebenso angediente oder ausgeübte Optionen (die Prämie ist bereits zum Kurs des Verkaufstags erfasst). Korrektur: `AK × (FX_Schlusskurs − FX_Kaufkurs)` pro Lot; AK ist vorzeichenbehaftet (Long positiv, Short negativ), dadurch kehrt sich die Richtung bei Short-Positionen automatisch um. Bei EUR-Basiskonten kommt ein zweiter Teil hinzu: IBKR rechnet das Ergebnis zum Kurs seines Buchungstags um, und bei Verfall und Andienung liegt der Buchungstag teils nach dem Handelstag (Verfall am Freitag, Buchung am Montag). Das Tool korrigiert deshalb zusätzlich `Ergebnis × (FX_Schlusskurs − FX_Buchungskurs)`, wobei Ergebnis das realisierte Ergebnis in Handelswährung ist (nach Herausrechnen einer Stillhalterprämie). Bei Börsen-Trades fallen Handels- und Buchungstag zusammen, der zweite Teil ist dann null. Bei USD-Basiskonten wird der zweite Teil derzeit nicht berechnet. Kursquelle bei EUR-Basiskonten: IBKRs Tageskurs der jeweiligen Währung (`ConversionRate`). Fehlt er für einen Tag, dient das Tagesmittel der `fxRateToBase`-Kurse der Trades dieses Tages als Ersatz (ohne stornierte Trades und Devisentausch). Börsen-Trades haben dabei Vorrang; Verfall- und Andienungsbuchungen zählen nur an Tagen ohne Börsen-Trade, weil IBKR sie zum Kurs ihres Buchungstags umrechnet. Bei USD-Basiskonten: Kurs der Währung zu USD × USD/EUR-Tageskurs. Stichtag ist jeweils der Handelstag von Kauf und Verkauf (IBKR `tradeDate`, als Näherung an den Zeitpunkt des Geschäftsabschlusses, den BMF 14.05.2025 Rn. 85 für die Währungsumrechnung vorgibt), nicht der Buchungstag und nicht das Kalenderdatum des IBKR-Zeitstempels in US-Ostküstenzeit: Käufe an asiatischen Börsen und im US-Nachthandel fallen dort auf den Vorabend. Liegt der Kauf vor dem Zeitraum des Exports, wird der früheste verfügbare Kurs verwendet; für exakte Werte das XML des Vorjahres mit hochladen.
+**Tageskurs-Methode (§20 Abs. 4 S. 1 EStG, standardmäßig aktiv, in der Sidebar abschaltbar):** *"Bei nicht in Euro getätigten Geschäften sind die Einnahmen im Zeitpunkt der Veräußerung und die Anschaffungskosten im Zeitpunkt der Anschaffung in Euro umzurechnen."* Verwendet die CLOSED_LOT-Zeilen der Flex Query (Trades, Levels of Detail: Closed Lots). Korrigiert werden alle Lots in einer Fremdwährung (USD, CHF, GBP, JPY, HKD usw.), jede Währung mit ihrer eigenen Kursreihe. Futures und CFDs werden ausgeschlossen (Kostenbasis = Nominalwert, bei der Eröffnung fließt kein Nominal), ebenso angediente oder ausgeübte Optionen (die Prämie ist bereits zum Kurs des Verkaufstags erfasst). Korrektur: `AK × (FX_Schlusskurs − FX_Kaufkurs)` pro Lot; AK ist vorzeichenbehaftet (Long positiv, Short negativ), dadurch kehrt sich die Richtung bei Short-Positionen automatisch um. Bei EUR-Basiskonten kommt ein zweiter Teil hinzu: IBKR rechnet das Ergebnis zum Kurs seines Buchungstags um, und bei Verfall und Andienung liegt der Buchungstag teils nach dem Handelstag (Verfall am Freitag, Buchung am Montag). Das Tool korrigiert deshalb zusätzlich `Ergebnis × (FX_Schlusskurs − FX_Buchungskurs)`, wobei Ergebnis das realisierte Ergebnis in Handelswährung ist (nach Herausrechnen einer Stillhalterprämie). Bei Börsen-Trades fallen Handels- und Buchungstag zusammen, der zweite Teil ist dann null. Bei USD-Basiskonten wird der zweite Teil derzeit nicht berechnet. Kursquelle bei EUR-Basiskonten: IBKRs Tageskurs der jeweiligen Währung (`ConversionRate`). Fehlt er für einen Tag, dient das Tagesmittel der `fxRateToBase`-Kurse der Trades dieses Tages als Ersatz (ohne stornierte Trades und Devisentausch). Börsen-Trades haben dabei Vorrang; Verfall- und Andienungsbuchungen zählen nur an Tagen ohne Börsen-Trade, weil IBKR sie zum Kurs ihres Buchungstags umrechnet. Bei USD-Basiskonten: Kurs der Währung zu USD × USD/EUR-Tageskurs. Stichtag ist jeweils der Handelstag von Kauf und Verkauf (IBKR `tradeDate`, als Näherung an den Zeitpunkt des Geschäftsabschlusses, den BMF 14.05.2025 Rn. 85 für die Währungsumrechnung vorgibt), nicht der Buchungstag und nicht das Kalenderdatum des IBKR-Zeitstempels in US-Ostküstenzeit: Käufe an asiatischen Börsen und im US-Nachthandel fallen dort auf den Vorabend. Bis zur Fälligkeit gehaltene T-Bills haben keine Verkaufszeile: Die Einlösung gilt als Veräußerung (§20 Abs. 2 S. 2 EStG), die Kauf-Tranchen kommen aus den Kapitalmaßnahmen (Typ TM) und werden wie ein Verkauf am Fälligkeitstag korrigiert. Den Fälligkeitstag als Stichtag der Rückzahlung zu nehmen ist eine Auslegung: BMF 14.05.2025 Rn. 85 knüpft an das zugrunde liegende Geschäft an, und bei der Einlösung gibt es kein eigenes. Liegt die Eröffnung vor dem Zeitraum des Exports, wird der nächstliegende verfügbare Kurs verwendet und die Position als Prüffall gemeldet; für exakte Werte das XML des Eröffnungsjahres mit hochladen.
 
 | Feld | Bedeutung |
 |---|---|
@@ -4709,7 +4709,7 @@ Aus `statement_of_funds.csv` werden Cash-Positionen nach `activityCode` zugeordn
 | `BUY` / `SELL` / `ADJ` / `ASSIGN` / `EXE` | Trade- und Settlement-Buchungen | Übersprungen; das realisierte Ergebnis kommt aus den Trade-Daten |
 | `DEP` / `WITH` | Ein- und Auszahlungen | Übersprungen; kein eigener Kapitalertrag |
 | `FOREX` | Devisenumsatz | Übersprungen; das Ergebnis kommt aus der separaten FX-Rechnung |
-| `CORP` | Kapitalmaßnahme | Wird derzeit übersprungen. Bei T-Bill-Maturities kommt das Ergebnis aus dem BILL-Fallback; Return-of-Capital-Buchungen sind noch nicht automatisch verarbeitet und müssen geprüft werden |
+| `CORP` | Kapitalmaßnahme | Wird derzeit übersprungen. Bei T-Bill-Fälligkeiten kommt das Ergebnis aus den Kapitalmaßnahmen (Typ TM); Return-of-Capital-Buchungen sind noch nicht automatisch verarbeitet und müssen geprüft werden |
 
 Buchungscodes außerhalb dieser Tabelle werden nicht stillschweigend übergangen, sondern als Prüffall gemeldet.
 
@@ -5153,6 +5153,7 @@ def _build_excel(trade_details, trades_by_topf, export_context):
                 commission = r.get('ibCommission', 0) or 0
                 anmerkung = ''
                 if source == 'pnl_summary': anmerkung = 'Aus IBKR PnL-Summary'
+                elif source == 'tbill_maturity': anmerkung = 'Rückzahlung bei Fälligkeit (IBKR-Ergebnis vor Tageskurs)'
                 elif source == 'stillhalter_korrektur': anmerkung = r.get('description', 'Korrektur')
                 elif source == 'zufluss': anmerkung = r.get('description', 'Zufluss §11 EStG')
                 elif source == 'zufluss_korrektur': anmerkung = r.get('description', 'Vorjahres-Korrektur')
@@ -5551,10 +5552,15 @@ def _build_text_report():
                 f"QSt beobachtet (nicht in Z. 41) {fmt_de(info['wht_reported'])} EUR\n"
             )
 
+    # Alle Prüffälle der Oberfläche; der FX-Prüfhinweis steht schon oben.
+    prueffall_export = ''.join(
+        f"\nPRÜFFALL: {n['title']}\n  {n['body']}\n"
+        for n in prueffall_notices if n['id'] != 'fx_currency_unresolved'
+    )
     report_text = f"""ANLAGE KAP {steuerjahr} - Steuerbericht
 Erstellt: {created_at}
 Basiswährung: {d.get('base_currency', 'USD')}
-{fx_review_text}
+{fx_review_text}{prueffall_export}
 {multi_acct_export}
 {classification_review_export}
 {partnership_export}
@@ -5593,10 +5599,14 @@ def _build_export_trade_details():
     trade_details = list(d.get('trade_details', []))
     if trade_details and tageskurs_aktiv:
         for lot in d.get('fx_correction_details', []):
-            if abs(lot.get('delta_eur', 0)) < 0.005:
+            # Zeilen mit geschätztem Eröffnungskurs bleiben auch bei Delta 0
+            # sichtbar: Erst der echte Kurs zeigt, ob es eine Korrektur gibt.
+            if (abs(lot.get('delta_eur', 0)) < 0.005
+                    and not lot.get('fx_open_substitute_date')):
                 continue
-            underlying = (lot.get('underlyingSymbol', '')
-                          or lot.get('symbol', '') or '').split()[0]
+            underlying_parts = (lot.get('underlyingSymbol', '')
+                                or lot.get('symbol', '') or '').split()
+            underlying = underlying_parts[0] if underlying_parts else ''
             open_dt = (lot.get('fx_open_date')
                        or (lot.get('openDateTime', '') or '')[:10])
             close_dt = lot.get('reportDate', '')
@@ -5604,9 +5614,15 @@ def _build_export_trade_details():
             # .6g statt .5f: JPY-, TWD- oder KRW-Kurse liegen weit unter 0,01
             # und waeren mit fuenf Nachkommastellen nicht nachrechenbar.
             sale_dt = lot.get('fx_close_date') or close_dt
-            note = (f'Tageskurs-Korrektur (Kauf {open_dt}, Verkauf '
+            close_label = ('Rückzahlung' if lot.get('tbill_maturity')
+                           else 'Verkauf')
+            note = (f'Tageskurs-Korrektur (Kauf {open_dt}, {close_label} '
                     f'{sale_dt}, Kurs {lot["fx_open"]:.6g} → '
                     f'{lot["fx_close"]:.6g})')
+            if lot.get('fx_open_substitute_date'):
+                note += (f' · kein Tageskurs zur Eröffnung im Export: '
+                         f'Ersatzkurs vom {lot["fx_open_substitute_date"]}, '
+                         f'XML des Eröffnungsjahres hochladen')
             booking_delta = lot.get('booking_rate_delta_eur') or 0
             if abs(booking_delta) >= 0.005 and lot.get('fx_booked'):
                 note += (f' · IBKR-Buchungskurs {lot["fx_booked"]:.6g}, '
