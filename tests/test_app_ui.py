@@ -884,6 +884,8 @@ def test_stock_split_assignment_is_transparent_in_ui():
     txt = at.session_state['export_cache']['txt']
     assert "PRÜFFALL: 1 Stillhalter-Korrektur(en) nicht zuordenbar" in txt
     assert "HXY 2024-06-21" in txt
+    # Alle Prüffälle der Oberfläche stehen auch im TXT-Export.
+    assert "PRÜFFALL: Stillhalter-Korrektur nicht zuordenbar" in txt
 
 
 if __name__ == '__main__':

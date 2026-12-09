@@ -68,6 +68,7 @@ SYNTHETIC_TESTS = [
     ("Options-Event-Sammlung", "tests/test_option_event_collection.py"),
     ("Options-Eroeffnung-Schliessung", "tests/test_option_open_close_indicator.py"),
     ("Tageskurs-Korrektur-Maps", "tests/test_tageskurs_adjustment_maps.py"),
+    ("T-Bill-Faelligkeit-Tageskurs", "tests/test_tbill_maturity.py"),
     ("Underlying-Symbol-Aliasse", "tests/test_underlying_symbol_matching.py"),
     ("Instrumentenkategorie-Routing", "tests/test_asset_category_routing.py"),
     ("Transaktionssteuern-TTAX", "tests/test_transaction_tax.py"),
@@ -127,12 +128,46 @@ def tageskurs_rate_mismatches(rd, out_dir):
     from calculate_tax_report import load_csv, safe_float
 
     details = rd.get('fx_correction_details', []) or []
-    if rd.get('base_currency') != 'EUR' or not details:
+    if rd.get('base_currency') != 'EUR':
         return [], 0
+    # Jede T-Bill-Tranche des Steuerjahrs (CorporateAction TM) braucht genau
+    # ein Tageskurs-Detail; geprüft vor jedem frühen Rücksprung, damit ein
+    # Ausfall des TM-Pfads nicht als "nichts zu prüfen" durchgeht.
+    from collections import Counter
+    ca_path = os.path.join(out_dir, 'corporate_actions.csv')
+    tm_rows = [
+        row for row in (load_csv(ca_path) if os.path.exists(ca_path) else [])
+        if row.get('type') == 'TM' and row.get('assetCategory') == 'BILL'
+        and row.get('levelOfDetail') == 'CLOSED_LOT'
+    ]
+
+    def tm_key(symbol, open_dt, maturity_day, quantity):
+        return (symbol or '', open_dt or '', (maturity_day or '')[:10],
+                quantity or '')
+
+    tm_expected = Counter(
+        tm_key(row.get('symbol'), row.get('dateTime'), row.get('reportDate'),
+               row.get('quantity'))
+        for row in tm_rows
+        if (row.get('reportDate') or '')[:4] == str(rd.get('tax_year', '')))
+    tm_found = Counter(
+        tm_key(d.get('symbol'), d.get('openDateTime'), d.get('reportDate'),
+               d.get('quantity'))
+        for d in details if d.get('tbill_maturity'))
+    tm_problems = []
+    if tm_expected != tm_found:
+        tm_problems.append(
+            "T-Bill-Faelligkeiten: Tranchen in corporate_actions.csv "
+            f"({sum(tm_expected.values())}) und Tageskurs-Details "
+            f"({sum(tm_found.values())}) passen nicht zusammen: "
+            f"fehlend {dict(tm_expected - tm_found)}, "
+            f"zusaetzlich {dict(tm_found - tm_expected)}")
+    if not details:
+        return tm_problems, 0
     trades_path = os.path.join(out_dir, 'trades.csv')
     lots_path = os.path.join(out_dir, 'closed_lots.csv')
     if not (os.path.exists(trades_path) and os.path.exists(lots_path)):
-        return [], 0
+        return tm_problems, 0
     conversion = {}
     rates_path = os.path.join(out_dir, 'conversion_rates.csv')
     if os.path.exists(rates_path):
@@ -159,7 +194,18 @@ def tageskurs_rate_mismatches(rd, out_dir):
             fills.get((conid, lot.get('openDateTime', ''))),
             fills.get((conid, lot.get('dateTime', ''))),
         ))
-    problems = []
+    # T-Bill-Fälligkeiten (CorporateAction TM): Kaufseite wie oben über den
+    # Kauf-Fill, Rückzahlungsseite = ConversionRate des Fälligkeitstags
+    # (reportDate), nicht der ET-Zeitstempel der DETAIL-Zeile.
+    # Ohne ConversionRate des Fälligkeitstags gilt IBKRs Kurs der TM-Zeile.
+    for row in tm_rows:
+        key = tm_key(row.get('symbol'), row.get('dateTime'),
+                     row.get('reportDate'), row.get('quantity'))
+        expected.setdefault(key, []).append((
+            fills.get((row.get('conid', ''), row.get('dateTime', ''))),
+            ('Faelligkeit', key[2], safe_float(row.get('fxRateToBase'), 0)),
+        ))
+    problems = list(tm_problems)
     compared = 0
     for detail in details:
         key = (detail.get('symbol', ''), detail.get('openDateTime', ''),
@@ -176,6 +222,8 @@ def tageskurs_rate_mismatches(rd, out_dir):
                 kind, trade_day, fill_rate = fill
                 ibkr = (fill_rate if kind == 'ExchTrade'
                         else conversion.get((currency, trade_day)))
+                if not ibkr and kind == 'Faelligkeit':
+                    ibkr = fill_rate
                 compared += 1
                 if used_day and trade_day and used_day != trade_day:
                     problems.append(

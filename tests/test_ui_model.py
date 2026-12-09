@@ -500,6 +500,10 @@ def full_trigger_report():
         fx_option_a_meta={'open_rows_with_pnl': [{'date': '2025-01-02'}]},
         kap_inv=make_kap_inv_with_unknown(),
         fx_correction_kap_inv_by_isin={},
+        fx_correction_details=[
+            {'symbol': '912797RZ2', 'isin': 'US912797RZ29',
+             'fx_open_date': '2024-11-14',
+             'fx_open_substitute_date': '2025-01-02', 'topf': 'Topf2'}],
         audit={
             'stillhalter_details': [
                 {'is_cross_year': True, 'premium_eur': 40.0}],
@@ -591,7 +595,7 @@ NOTICE_REGISTRY = {
     'stillhalter_corrections_dropped', 'stillhalter_open_short',
     'future_assignment_corrections', 'closed_lots_missing',
     'closing_execution_unlinked', 'corporate_actions_missing',
-    'prior_year_withholding', 'withholding_refund_surplus',
+    'tageskurs_kaufkurs_ersatz', 'prior_year_withholding', 'withholding_refund_surplus',
     'withholding_year_unresolved',
 }
 

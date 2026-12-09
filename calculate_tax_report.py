@@ -3708,6 +3708,88 @@ def _closing_quantity_by_execution(closed_lots):
     return dict(totals)
 
 
+def _tbill_maturity_lots(corporate_actions, tax_year):
+    """Kauf-Tranchen der im Steuerjahr fälligen T-Bills als CLOSED_LOTs.
+
+    Ein bis zur Fälligkeit gehaltenes T-Bill hat keine schließende
+    Trade-Zeile. IBKR bucht die Rückzahlung als Kapitalmaßnahme vom Typ TM:
+    eine DETAIL-Zeile (Rückzahlungsbetrag) und je Kauf-Tranche eine
+    CLOSED_LOT-Zeile mit Kaufzeitpunkt (dateTime), costBasis und
+    fifoPnlRealized. Die Einlösung gilt als Veräußerung (§20 Abs. 2 S. 2
+    EStG); Anschaffungskosten und Rückzahlung werden je zum Kurs ihres
+    Tages umgerechnet (§20 Abs. 4 S. 1 EStG). Die Tranchen stehen deshalb
+    im Schema von closed_lots.csv und laufen durch dieselbe
+    Tageskurs-Korrektur wie vor Fälligkeit verkaufte T-Bills.
+
+    Kurstag der Rückzahlung ist der Fälligkeitstag (reportDate): der
+    Zeitstempel der DETAIL-Zeile liegt am ET-Abend davor, fxRateToBase ist
+    in allen echten Exporten die ConversionRate des reportDate. Schließende
+    Ausführung ist die DETAIL-Zeile mit gleicher actionID und conid.
+    Fälligkeiten anderer Kategorien (BOND) kommen in keinem echten Export
+    vor und bleiben im Differenzpfad des PnL-Summary-Fallbacks, ebenso
+    Rückzahlungen, bei denen einer Tranche costBasis, fifoPnlRealized,
+    fxRateToBase oder dateTime fehlt.
+    """
+    def is_tbill_maturity(row, level):
+        return (row.get('type') == 'TM'
+                and row.get('assetCategory') == 'BILL'
+                and row.get('levelOfDetail') == level)
+
+    def key(row):
+        return ((row.get('actionID') or '').strip(),
+                (row.get('conid') or '').strip())
+
+    details = {}
+    incomplete = set()
+    for row in corporate_actions or []:
+        if is_tbill_maturity(row, 'DETAIL'):
+            details.setdefault(key(row), row)
+        elif is_tbill_maturity(row, 'CLOSED_LOT') and not all(
+                (row.get(field) or '').strip() for field in
+                ('costBasis', 'fifoPnlRealized', 'fxRateToBase', 'dateTime')):
+            # Fehlt einer Tranche ein Rechenfeld, bleibt die ganze
+            # Rückzahlung im pnl_summary-Differenzpfad (wie vorher); eine
+            # halb übernommene Rückzahlung verteilte sich auf zwei
+            # Pool-Zeilen und verfälschte Zeile 22.
+            incomplete.add(key(row))
+    lots = []
+    for row in corporate_actions or []:
+        if not is_tbill_maturity(row, 'CLOSED_LOT') or key(row) in incomplete:
+            continue
+        maturity_day = (row.get('reportDate') or '')[:10]
+        maturity = parse_date(maturity_day)
+        if maturity is None or maturity.year != tax_year:
+            continue
+        action = (row.get('actionID') or '').strip()
+        conid = (row.get('conid') or '').strip()
+        detail = details.get((action, conid), {})
+        closing_tx = ((detail.get('transactionID') or '').strip()
+                      or f'TM:{action}:{conid}')
+        lots.append({
+            'assetCategory': 'BILL',
+            'subCategory': row.get('subCategory', ''),
+            'symbol': row.get('symbol', ''),
+            'description': row.get('description', ''),
+            'isin': row.get('isin', ''),
+            'conid': conid,
+            'currency': row.get('currency', ''),
+            'underlyingSymbol': row.get('underlyingSymbol', ''),
+            'quantity': row.get('quantity', ''),
+            'buySell': 'SELL',
+            'cost': row.get('costBasis', ''),
+            'fifoPnlRealized': row.get('fifoPnlRealized', ''),
+            'fxRateToBase': row.get('fxRateToBase', ''),
+            'openDateTime': row.get('dateTime', ''),
+            'transactionID': row.get('transactionID', ''),
+            'dateTime': detail.get('dateTime') or maturity_day,
+            'tradeDate': maturity_day,
+            'reportDate': maturity_day,
+            'closingTransactionID': closing_tx,
+            'tbill_maturity': True,
+        })
+    return lots
+
+
 def _build_tageskurs_pnl_adjustment_maps(debug_rows, alias_map=None,
                                         field='stillhalter_adjustment_raw',
                                         closing_quantities=None):
@@ -5859,8 +5941,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         _alias_closed_lots = load_csv(_alias_cl_path)
     # Split zwischen Andienung und Verkauf (Issue #98): Lots stehen danach in
     # Stückzahlen nach dem Split, Andienungen in Stückzahlen davor.
-    stock_split_index = _build_stock_split_index(
-        load_csv(os.path.join(ib_tax_dir, 'corporate_actions.csv')))
+    corporate_action_rows = load_csv(
+        os.path.join(ib_tax_dir, 'corporate_actions.csv'))
+    stock_split_index = _build_stock_split_index(corporate_action_rows)
+    tbill_maturity_lots = _tbill_maturity_lots(corporate_action_rows, tax_year)
     _annotate_lot_split_factors(_alias_closed_lots, stock_split_index)
     # C;O-Options-Ausführungen: geschlossene Menge aus ihren Lots.
     _annotate_close_open_lot_quantities(trades, _alias_closed_lots)
@@ -8433,6 +8517,75 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         if domestic_withholding_tax_eur else 0.0
     )
             
+    # --- T-Bill-Rückzahlungen (CorporateAction TM, _tbill_maturity_lots) ---
+    # Ertrag je Fälligkeit aus den Kauf-Tranchen statt aus IBKRs
+    # Ergebnisübersicht: nur so erreicht die Tageskurs-Korrektur die
+    # Tranchen, und der Ertrag fehlt auch ohne FIFOPerformanceSummaryInBase
+    # nicht. Eine Pool-Zeile je Rückzahlung (schließende Ausführung), wie
+    # bei einem Verkauf. tbill_maturity_pnl_base_by_isin (Basiswährung) geht
+    # unten in pnl_by_isin, damit der BILL-Differenzpfad nicht doppelt bucht.
+    tbill_maturity_pnl_base_by_isin = defaultdict(float)
+    tbill_maturity_events = {}
+    for lot in tbill_maturity_lots:
+        event = tbill_maturity_events.setdefault(lot['closingTransactionID'], {
+            'lot': lot, 'quantity': 0.0, 'cost': 0.0, 'pnl_raw': 0.0,
+            'pnl_base': 0.0,
+        })
+        lot_pnl_raw = safe_float(lot.get('fifoPnlRealized'), 0.0)
+        event['quantity'] += abs(safe_float(lot.get('quantity'), 0.0))
+        event['cost'] += safe_float(lot.get('cost'), 0.0)
+        event['pnl_raw'] += lot_pnl_raw
+        # Je Tranche mit ihrem eigenen Kurs, wie die Bruttozuordnung.
+        event['pnl_base'] += lot_pnl_raw * safe_float(
+            lot.get('fxRateToBase'), 1.0)
+    for event in tbill_maturity_events.values():
+        lot = event['lot']
+        pnl_base = event['pnl_base']
+        fx_to_base = (pnl_base / event['pnl_raw'] if event['pnl_raw']
+                      else safe_float(lot.get('fxRateToBase'), 1.0))
+        if base_currency == 'EUR':
+            pnl_eur = pnl_base
+        else:
+            pnl_eur = pnl_base * get_rate_for_date(
+                parse_date(lot['reportDate']), usd_to_eur_rates)
+        isin = (lot.get('isin') or '').strip()
+        if isin:
+            tbill_maturity_pnl_base_by_isin[isin] += pnl_base
+        if pnl_eur > 0:
+            options_gain += pnl_eur
+        else:
+            options_loss += pnl_eur
+        add_topf2_detail(TOPF2_CAT_LABELS['BILL'], pnl_eur)
+        debug_rows.append({
+            # Fälligkeitstag; der DETAIL-Zeitstempel liegt am ET-Vorabend.
+            'dateTime': lot.get('reportDate', ''),
+            'reportDate': lot.get('reportDate', ''),
+            'symbol': lot.get('symbol', ''),
+            'description': lot.get('description', ''),
+            'isin': isin,
+            'assetCategory': 'BILL',
+            'subCategory': lot.get('subCategory', ''),
+            'buySell': 'SELL', 'openClose': 'C',
+            'quantity': -event['quantity'],
+            'transactionType': '',
+            'currency': lot.get('currency', ''),
+            'tradePrice': 0,
+            'cost': -event['cost'],
+            'proceeds': event['cost'] + event['pnl_raw'],
+            'fifoPnlRealized': event['pnl_raw'],
+            'fxRateToBase': fx_to_base,
+            'ibCommission': 0.0,
+            'transaction_tax_eur': 0.0,
+            'pnl_eur': round(pnl_eur, 5),
+            'topf': 'Topf2',
+            'strike': '', 'expiry': '', 'putCall': '', 'multiplier': '',
+            'underlyingSymbol': lot.get('underlyingSymbol', ''),
+            'source': 'tbill_maturity',
+        })
+    if tbill_maturity_events:
+        print(f"T-Bill-Rückzahlungen: {len(tbill_maturity_events)} Fälligkeit(en) "
+              f"mit {len(tbill_maturity_lots)} Kauf-Tranche(n) aus CorporateActions.")
+
     # --- Fallback: Realized PnL from Summary ---
     # Use ISIN to identify already-processed instruments (trades.csv lacks 'symbol')
     # Only add summary PnL if trades.csv had ZERO PnL for that ISIN
@@ -8460,6 +8613,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             pnl_raw = safe_float(t.get('fifoPnlRealized'), 0)
             fx = safe_float(t.get('fxRateToBase'), 1.0)
             pnl_base = pnl_raw * fx
+            pnl_by_isin[isin] = pnl_by_isin.get(isin, 0) + pnl_base
+        # T-Bill-Rückzahlungen sind oben schon gebucht.
+        for isin, pnl_base in tbill_maturity_pnl_base_by_isin.items():
             pnl_by_isin[isin] = pnl_by_isin.get(isin, 0) + pnl_base
 
         # Build set of stock symbols/ISINs received via put assignment
@@ -9271,7 +9427,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         'Topf1': 0.0, 'Topf2': 0.0, 'KAP-INV': 0.0,
     }
     closed_lots_path = os.path.join(ib_tax_dir, 'closed_lots.csv')
-    if os.path.exists(closed_lots_path):
+    if os.path.exists(closed_lots_path) or tbill_maturity_lots:
         import bisect
 
         closed_lots = load_csv(closed_lots_path)
@@ -9410,7 +9566,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         _tageskurs_ttax_claims = _claim_exact_tageskurs_adjustments(
             closed_lots, _tageskurs_ttax_exact, by_instrument=True)
 
-        for lot in closed_lots:
+        # T-Bill-Rückzahlungen stehen nicht in closed_lots.csv, sondern als
+        # Kapitalmaßnahme (_tbill_maturity_lots); ihre Tranchen werden wie
+        # ein Verkauf am Fälligkeitstag korrigiert.
+        for lot in closed_lots + tbill_maturity_lots:
             currency = lot.get('currency', '')
             if not currency or currency == 'EUR':
                 continue
@@ -9463,6 +9622,14 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             else:
                 # ConversionRate (EUR-base) or usd_to_eur_rates+ConversionRate (USD-base)
                 fx_close = lookup_fx(currency, close_dt)
+                # Eine Rückzahlung hat keinen Fill, der den Fälligkeitstag in
+                # die Reihe bringt. Fehlt seine ConversionRate, gilt der Kurs
+                # der TM-Zeile (IBKRs Kurs dieses Tages), nicht ein älterer.
+                if (lot.get('tbill_maturity') and base_currency == 'EUR'
+                        and close_dt not in conv_rates_by_currency.get(
+                            currency, {})):
+                    fx_close = (safe_float(lot.get('fxRateToBase'), 0)
+                                or fx_close)
 
             open_dt = lot.get('openDateTime', '')
             open_fx_day = lot_trade_day(lot, open_dt,
@@ -9471,6 +9638,22 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
             if fx_close <= 0 or fx_open <= 0:
                 continue
+            # Kein Kurs vom Kauftag oder aus der Woche davor (Kaufjahr-XML
+            # fehlt): lookup_fx liefert den frühesten bzw. letzten früheren
+            # verfügbaren Kurs. Das bleibt die Näherung, wird aber als
+            # Prüffall sichtbar (Notice tageskurs_kaufkurs_ersatz). Sieben
+            # Tage decken Wochenenden und Feiertage ab.
+            open_rate_substitute_day = ''
+            _open_series = fx_dates_by_currency.get(currency) or []
+            _open_day = open_fx_day[:10]
+            if _open_series and _open_day not in fx_maps.get(currency, {}):
+                _idx = bisect.bisect_left(_open_series, _open_day)
+                _used_day = _open_series[max(_idx - 1, 0)]
+                _gap_from = parse_date(_used_day)
+                _gap_to = parse_date(_open_day)
+                if (_idx == 0 or _gap_from is None or _gap_to is None
+                        or (_gap_to - _gap_from).days > 7):
+                    open_rate_substitute_day = _used_day
 
             # For STK lots from put assignments, restore the same exact basis
             # adjustment already applied to the tax trade.  That is normally the
@@ -9628,6 +9811,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'fx_open': fx_open,
                 'fx_close': fx_close,
                 'fx_open_date': open_fx_day,
+                'fx_open_substitute_date': open_rate_substitute_day,
                 'fx_close_date': close_dt,
                 'fx_booked': fx_booked if fx_booked > 0 else None,
                 'booking_rate_delta_eur': round(booking_rate_delta, 5),
@@ -9649,6 +9833,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 detail['invstg_basis_adjustment_raw'] = round(
                     invstg_basis_adjustment_raw, 5
                 )
+            if lot.get('tbill_maturity'):
+                detail['tbill_maturity'] = True
             fx_correction_details.append(detail)
 
             # Gain/loss shift per closing trade for consistent Zeilen 20/22/23
