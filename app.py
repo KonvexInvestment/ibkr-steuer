@@ -4772,6 +4772,8 @@ Zeile 41 = Quellensteuer außerhalb der Fonds
             Korrekturen für Vorjahres-Ausschüttungen gehören ins Ausschüttungsjahr)
 ```
 
+**Zeile 22 bei Stillhaltergeschäften:** Wird eine verkaufte Option zurückgekauft oder mit Barausgleich ausgeübt, verrechnet das Tool den Rückkaufpreis oder Barausgleich mit der Prämie; in Zeile 22 steht nur ein verbleibender Nettoverlust. Das BMF-Schreiben vom 14.05.2025 trennt beides: Die Prämie ist Einnahme nach §20 Abs. 1 Nr. 11 EStG, die beim Rückkauf gezahlte Prämie ist zum Zeitpunkt der Zahlung negativer Kapitalertrag (Rn. 25, 33), ein Barausgleich ist Verlust aus einem Termingeschäft (Rn. 26, 34). Bei getrenntem Ausweis, wie ihn manche Brokerberichte verwenden, fällt Zeile 22 deshalb höher aus. Zeile 19 ist in beiden Darstellungen gleich. Das Formular legt nicht fest, wie fein Verluste aufzuteilen sind. Nach unserer Auslegung ändert die Darstellung die Steuer nicht, weil die Verlustverrechnungsbeschränkung für Termingeschäfte aufgehoben ist und Zeile 22 nur ausweist, welche Verluste in Zeile 19 enthalten sind.
+
 **Anlage KAP-INV (wenn InvStG aktiviert):**
 
 ```
