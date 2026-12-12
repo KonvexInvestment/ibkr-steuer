@@ -36,7 +36,15 @@ def get_statement_period(stmt):
             'Nicht unterstütztes IBKR-Datumsformat in '
             + ', '.join(invalid)
         )
-    return normalize_ibkr_date(raw_from), normalize_ibkr_date(raw_to)
+    start, end = normalize_ibkr_date(raw_from), normalize_ibkr_date(raw_to)
+    if start and end and start[:4] != end[:4]:
+        # A FIFO performance summary has no booking dates to filter by year.
+        raise FlexExportError(
+            f"Der Bericht vom {start} bis {end} umfasst mehrere Kalenderjahre. "
+            "Bitte pro Kalenderjahr eine eigene XML exportieren und die "
+            "Dateien gemeinsam hochladen. Jahressummen sind sonst nicht trennbar."
+        )
+    return start, end
 
 
 class FlexExportError(ValueError):
@@ -182,6 +190,7 @@ def extract_open_options(stmt):
         normalize_ibkr_row({field: row.get(field, '') for field in fields})
         for row in section.findall('OpenPosition')
         if row.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+        or (not row.get('assetCategory') and row.get('putCall') in ('P', 'C'))
     ]
 
 

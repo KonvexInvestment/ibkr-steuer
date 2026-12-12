@@ -1307,6 +1307,8 @@ def merge_report_data(reports):
         'zufluss_count': sum(r.get('audit', {}).get('zufluss_count', 0) for r in reports),
         'zufluss_details': [],
         'open_short_lots': [],
+        'preview_distributions': [],
+        'long_option_bases': [],
         'prior_zufluss_correction_eur': sum(r.get('audit', {}).get('prior_zufluss_correction_eur', 0) for r in reports),
         'prior_zufluss_details': [],
         'zufluss_unmatched': [],
@@ -1415,6 +1417,8 @@ def merge_report_data(reports):
         )
         merged_audit['zufluss_details'].extend(a.get('zufluss_details', []))
         merged_audit['open_short_lots'].extend(a.get('open_short_lots', []))
+        merged_audit['preview_distributions'].extend(a.get('preview_distributions', []))
+        merged_audit['long_option_bases'].extend(a.get('long_option_bases', []))
         merged_audit['prior_zufluss_details'].extend(a.get('prior_zufluss_details', []))
         merged_audit['zufluss_unmatched'].extend(a.get('zufluss_unmatched', []))
         merged_audit['option_close_open_unresolved'].extend(
@@ -2162,7 +2166,7 @@ if not _cache_hit:
             _computed = _run_compute(
                 _dataset, _csv_entry, _dom, _requested_key, _generation,
             )
-    except (UploadValidationError, calculate_tax_report.FxCurrencyError,
+    except (UploadValidationError, calculate_tax_report.IncompleteReportError,
             extract_ibkr_data.FlexExportError) as exc:
         st.markdown(notice_html({
             'class': 'fehler', 'severity': 'kritisch',
@@ -2661,10 +2665,16 @@ def _preview_balance():
         f"Verlustvorträge Aktien {fmt(settings.get('stock_loss', 0))}, "
         f"Sonstige {fmt(settings.get('other_loss', 0))}. "
         "Ohne Kirchensteuer, Günstigerprüfung und Anlage SO. "
-        "Quellensteuer näherungsweise angerechnet."
+        "Quellensteuer je Ertrag begrenzt. Mögliche Erstattungsansprüche prüfen."
     )
     if base['balance'] < 0:
         st.caption("Negative Reststeuer bedeutet eine mögliche Erstattung.")
+    if base['unverified_credit'] > 0:
+        st.caption(
+            f"Für bis zu {fmt(base['unverified_credit'])} der geschätzten Anrechnung "
+            "fehlt ein bestätigter DBA-Satz. Bei einem Ermäßigungsanspruch im "
+            "Ausland kann die deutsche Reststeuer höher ausfallen."
+        )
     if preview['pending'] and preview['baseline']:
         st.info(
             f"**Index-Boxen mit Verfall bis 31.12. · {len(preview['pending'])}**  \n"
@@ -2707,11 +2717,14 @@ def _preview_assumptions():
             "Aktienverluste mindern nur Aktiengewinne. Dazu kommen Topf 2, Zeile 7 "
             "und steuerpflichtige Fondserträge nach Teilfreistellung. Nach Abzug "
             "weiterer Verluste und des Pauschbetrags gelten 25 % Einkommensteuer. "
-            "Zeile 41 wird höchstens bis zu dieser Steuer angerechnet. Auf den Rest "
+            "Für die Vorschau gilt je zugeordneter Ausschüttung höchstens 25 % des "
+            "steuerpflichtigen Ertrags, ggf. weniger bei hinterlegtem DBA-Satz. "
+            "Unklare Zuordnungen bleiben ohne Gutschrift. Die Anrechnung ist insgesamt "
+            "auf die Einkommensteuer begrenzt. Auf den Rest "
             "fallen 5,5 % Soli an. Bereits einbehaltene Beträge mindern den Saldo."
         )
         st.markdown(
-            kap_row("Z. 41", "Angerechnete Quellensteuer", base['credit'])
+            kap_row("QSt", "Geschätzte Anrechnung", base['credit'])
             + kap_row("ESt", "Einkommensteuer nach Anrechnung", base['tax'])
             + kap_row("Soli", "Solidaritätszuschlag", base['soli'])
             + kap_row("Z. 37/38", "Bereits einbehalten", base['withheld']),
@@ -2841,8 +2854,8 @@ def render_preview():
         if scenario and scenario['difference'] == 0:
             st.caption("Diese Auswahl ändert die geschätzte Reststeuer dieses Jahres nicht.")
     st.caption(
-        "Simulation zum IBKR-Marktwert und Wechselkurs am Stichtag, auch für die "
-        "Kostenbasis der Long-Optionen. Ohne Geld-Brief-Spanne, Gebühren und "
+        "Simulation zum IBKR-Marktwert und Wechselkurs am Stichtag. Für Long-Optionen "
+        "gelten die historischen Kaufkurse. Ohne Geld-Brief-Spanne, neue Gebühren und "
         "zusätzliche FX-Ergebnisse. Die Steuerlast kann sich ins Folgejahr "
         "verschieben. Neue Short-Prämien erhöhen den Zufluss erneut. "
         "Einzelne Legs zu schließen verändert das Risiko. "

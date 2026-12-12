@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 16  # Teiljahreszeiträume und letzte Optionsbestände je Konto.
+SCHEMA_VERSION = 17  # Anschaffungskurse, belegte Prämien und Quellensteuer je Ertrag.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 4  # Vorläufige Teilberichte in TXT und XLSX.
 
@@ -1662,8 +1662,10 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
     if ctx.get('preview'):
         blockers = [n['title'] for n in notices if n['class'] == 'prueffall'
                     and n['severity'] == 'kritisch']
+        estimate_values = tax_preview.withholding_for_estimate(
+            final, d, etf_by_isin if toggles['invstg'] else {})
         preview = tax_preview.compare(
-            final, ctx['preview'], domain.get('preview', {}), blockers,
+            estimate_values, ctx['preview'], domain.get('preview', {}), blockers,
         )
     pages = visible_pages(has_kap_inv_page, has_so_page, bool(preview))
 

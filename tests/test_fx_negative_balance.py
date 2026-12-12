@@ -548,7 +548,9 @@ def tc21_option_b_opt_out_uses_csv_raw_despite_negative_balance():
     """Opt-out darf den aggregierten IBKR-CSV-Rohwert trotz negativem Saldo nutzen."""
     with tempfile.TemporaryDirectory() as tmp:
         write_csv(os.path.join(tmp, "account_info.csv"), [
-            {"currency": "EUR", "tax_year": str(TAX_YEAR), "fx_transactions_count": "0"}
+            {"currency": "EUR", "tax_year": str(TAX_YEAR), "fx_transactions_count": "0",
+             "accountId": "DEMO", "statement_coverage_from": "2025-01-01",
+             "statement_coverage_to": "2025-12-31"}
         ])
         write_csv(os.path.join(tmp, "fx_transactions.csv"), [
             starting_balance_tx("2025-01-01", -5000.0, 1.08),
@@ -557,6 +559,8 @@ def tc21_option_b_opt_out_uses_csv_raw_despite_negative_balance():
         ])
         csv_path = os.path.join(tmp, "ibkr_report.csv")
         with open(csv_path, "w", encoding="utf-8") as f:
+            f.write("Kontoinformationen,Data,Konto,DEMO\n")
+            f.write('Kontoauszug,Data,Zeitraum,"1. Januar 2025 - 31. Dezember 2025"\n')
             f.write("Übersicht  zur realisierten und unrealisierten Performance,Data,Devisen,USD,,999,0,0,0,999\n")
 
         with contextlib.redirect_stdout(io.StringIO()):

@@ -49,6 +49,7 @@ FIELDS = ['zeile_19', 'zeile_20', 'zeile_22', 'zeile_23', 'zeile_41',
 
 SYNTHETIC_TESTS = [
     ("Teiljahr-und-Optionsvergleich", "tests/test_tax_preview.py"),
+    ("Teiljahr-Gegenbuchungen", "tests/test_preview_regressions.py"),
     ("Tageskurs-alle-Fremdwaehrungen", "tests/test_nonusd_tageskurs.py"),
     ("Kontoinformation-Fallback", "tests/test_account_info_fallback.py"),
     ("Pflichtfelder-Trades", "tests/test_required_trade_fields.py"),

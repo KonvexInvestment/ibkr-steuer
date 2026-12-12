@@ -1,6 +1,7 @@
 
 import csv
 import io
+import math
 import os
 import re
 import sys
@@ -16,7 +17,11 @@ from ibkr_dates import (
 )
 
 
-class FxCurrencyError(ValueError):
+class IncompleteReportError(ValueError):
+    """Missing evidence would change booked tax amounts."""
+
+
+class FxCurrencyError(IncompleteReportError):
     """FX-Ergebnisse haben keine fuer diesen Rechenpfad belegte Einheit."""
 
 
@@ -1035,14 +1040,51 @@ def get_rate_for_date(target_date, rates_map):
     if target_date in rates_map:
         return rates_map[target_date]
 
-    sorted_dates = sorted(rates_map.keys())
+    # Allow weekends and holidays, never future rates or unbounded gaps.
+    if target_date:
+        for days in range(1, 8):
+            prior = target_date - timedelta(days=days)
+            if prior in rates_map:
+                return rates_map[prior]
+    raise FxCurrencyError(
+        f"Kein USD/EUR-Kurs für {target_date} oder die sieben Tage davor. "
+        "Bitte die täglichen Conversion Rates für den gesamten Zeitraum "
+        "und ggf. die XML des Eröffnungsjahres ergänzen."
+    )
 
-    # Use most recent prior date (financial convention)
-    prior_dates = [d for d in sorted_dates if d <= target_date]
-    if prior_dates:
-        return rates_map[prior_dates[-1]]
-    # If target is before all data, use earliest available
-    return rates_map[sorted_dates[0]]
+def _csv_report_day(text):
+    """IBKR statement headers can use German or English month names."""
+    text = text.strip().lower()
+    day = parse_ibkr_date(text)
+    if day:
+        return day
+    months = ('january januar', 'february februar', 'march märz maerz',
+              'april', 'may mai', 'june juni', 'july juli', 'august',
+              'september', 'october oktober', 'november', 'december dezember')
+    parts = re.split(r'[\s.,/]+', text)
+    if len(parts) != 3:
+        return None
+    if parts[0].isalpha():
+        parts[0], parts[1] = parts[1], parts[0]
+    d, m, y = parts
+    if not m.isdigit():
+        m = next((str(i) for i, labels in enumerate(months, 1)
+                  if m in labels.split()), '')
+    return parse_ibkr_date(f"{y}-{m.zfill(2)}-{d.zfill(2)}")
+
+
+def _validate_csv_fx_scope(data, account_id, start, end):
+    # FX totals are indivisible. A missing account or date is not a match.
+    period = (parse_date(start), end)
+    if (not account_id or data.get('accounts') != {account_id}
+            or None in period or data.get('periods') != {period}):
+        raise IncompleteReportError(
+            "Der CSV-Bericht enthält aggregierte Devisenergebnisse. Konto und "
+            "Zeitraum sind nicht eindeutig mit der XML identisch. Bitte eine "
+            "passende CSV mit Kontoinformationen und Zeitraum hochladen "
+            "oder die CSV entfernen."
+        )
+
 
 def parse_ibkr_csv_report(csv_path):
     """
@@ -1065,10 +1107,18 @@ def parse_ibkr_csv_report(csv_path):
     income_totals = {}  # {dividends_eur, interest_eur, withholding_tax_eur}
 
     last_category = None
+    accounts, periods = set(), set()
 
     with open(csv_path, 'r', encoding='utf-8-sig') as f:
         for line in f:
-            parts = list(csv_module.reader(io.StringIO(line)))[0]
+            parts = next(csv_module.reader(io.StringIO(line)), [])
+            if len(parts) >= 4 and parts[1] == 'Data':
+                field = parts[2].strip().lower()
+                if field in ('zeitraum', 'period'):
+                    dates = re.split(r'\s+[-–]\s+', parts[3].strip())
+                    periods.add(tuple(_csv_report_day(s) for s in dates))
+                elif field in ('konto', 'kontonummer', 'account', 'account id'):
+                    accounts.add(parts[3].strip())
 
             # Dividenden/Zinsen/Quellensteuer EUR totals
             # Multi-Currency-CSVs haben eine explizite "Gesamt X in EUR"-Zeile (echte Summe
@@ -1146,6 +1196,7 @@ def parse_ibkr_csv_report(csv_path):
         'fx_total_loss': fx_total_loss,
         'category_totals': category_totals,
         'income_totals': income_totals,
+        'accounts': accounts, 'periods': periods,
     }
 
 
@@ -1722,7 +1773,7 @@ def _premium_components_for_consumed_sell(orig, consume, mult, base_currency='EU
     if base_currency == 'EUR':
         premium_eur = net_raw * fx
     else:
-        sd = parse_date(orig.get('dateTime') or orig.get('tradeDate'))
+        sd = parse_date(orig.get('tradeDate') or orig.get('dateTime') or orig.get('reportDate'))
         r_eur = get_rate_for_date(sd, usd_to_eur_rates) if usd_to_eur_rates else 1.0
         premium_eur = net_raw * fx * r_eur
     return {
@@ -3470,6 +3521,84 @@ def _option_opening_closing_quantities(t):
     if abs(safe_float(t.get('fifoPnlRealized'))) >= 0.01:
         return 0.0, qty
     return qty, 0.0
+
+
+def _daily_conversion_rates(rows, base):
+    """Exact daily rates to base, including inverse quotes."""
+    rates = {}
+    for row in rows:
+        src, dst = row.get('fromCurrency'), row.get('toCurrency')
+        value = safe_float(row.get('rate'))
+        if (not src or not dst or not row.get('reportDate') or src == dst
+                or not math.isfinite(value) or value <= 0 or base not in (src, dst)):
+            continue
+        currency = src if dst == base else dst
+        key = (currency, row.get('reportDate'))
+        if dst == base:
+            rates[key] = value
+        else:
+            rates.setdefault(key, 1 / value)
+    return rates
+
+
+def _option_day(t):
+    return (t.get('tradeDate') or t.get('dateTime') or t.get('reportDate') or '')[:10]
+
+
+def _open_long_option_bases(trades, base, usd_rates, eur_rates):
+    """Reconstruct remaining FIFO purchases. The snapshot must confirm both
+    quantity and original-currency cost before a basis can be used.
+    """
+    inventory = defaultdict(deque)
+    options = (t for t in trades if t.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+               and t.get('currency') != 'EUR' and t.get('conid')
+               and t.get('transactionType') in ('ExchTrade', 'BookTrade'))
+    for t in sorted(options, key=lambda t: (_option_day(t), t.get('dateTime') or '')):
+        key = (t['assetCategory'], t['conid'], t.get('currency'))
+        lots = inventory[key]
+        opening, closing = _option_opening_closing_quantities(t)
+        if t.get('buySell') == 'SELL':
+            if t.get('transactionType') == 'BookTrade':
+                closing = abs(safe_float(t.get('quantity')))
+            while lots and closing > 0:
+                used = min(lots[0][0], closing)
+                lots[0][0] -= used
+                closing -= used
+                if not lots[0][0]:
+                    lots.popleft()
+        elif (t.get('buySell') == 'BUY' and opening > 0
+              and t.get('transactionType') == 'ExchTrade'):
+            lots.append([opening, t])
+
+    bases = []
+    for (category, conid, currency), lots in inventory.items():
+        if not lots:
+            continue
+        cost = cost_eur = quantity = 0.0
+        last_day = ''
+        for remaining, t in lots:
+            day = _option_day(t)
+            rate = eur_rates.get((currency, day))
+            if rate is None:
+                rate = safe_float(t.get('fxRateToBase'))
+                if base == 'USD':
+                    rate *= usd_rates.get(parse_date(day), 0)
+            size = abs(safe_float(t.get('quantity')))
+            # IBKR cost on C;O describes the closed part only.
+            basis = safe_float(t.get('cost')) if _open_close_parts(t) != {'C', 'O'} else 0
+            if not basis:
+                basis = (safe_float(t.get('tradePrice')) * safe_float(t.get('multiplier'))
+                         * size - safe_float(t.get('ibCommission')))
+            if not day or not size or basis <= 0 or rate <= 0 or not math.isfinite(basis * rate):
+                break
+            quantity += remaining
+            cost += remaining * basis / size
+            cost_eur += remaining * basis / size * rate
+            last_day = max(last_day, day)
+        else:
+            bases.append(dict(category=category, conid=conid, currency=currency,
+                              quantity=quantity, cost=cost, cost_eur=cost_eur, date=last_day))
+    return bases
 
 
 def _option_opens(t):
@@ -5867,6 +5996,20 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                   "Es werden nur Dividenden, Zinsen und Quellensteuern ausgewertet.")
 
     trades, duplicates_count = _dedupe_trades(all_trades)
+    conversion_rows = load_csv(os.path.join(ib_tax_dir, 'conversion_rates.csv'))
+    to_eur = _daily_conversion_rates(conversion_rows, 'EUR')
+    to_base = (to_eur if base_currency == 'EUR' else
+               _daily_conversion_rates(conversion_rows, base_currency))
+    for t in trades:
+        if t.get('assetCategory') not in ('OPT', 'FOP', 'FSFOP'):
+            continue
+        currency = t.get('currency')
+        fx = safe_float(t.get('fxRateToBase'))
+        if fx <= 0 or not math.isfinite(fx):
+            rate = (1.0 if currency == base_currency
+                    else to_base.get((currency, _option_day(t))))
+            if rate:
+                t['fxRateToBase'] = str(rate)
     print(f"Loaded {len(all_trades)} trade rows. Removed {duplicates_count} duplicates. Unique trades: {len(trades)}")
 
     # Detect extended Flex Query (has tradePrice for accurate Stillhalter premium calc)
@@ -5909,11 +6052,19 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     ecb_filled += 1
             ecb_rates_used = ecb_filled > 0
             print(f"EZB-Referenzkurse:  {len(ecb_rates)} Tageskurse (statisch/offline), {ecb_filled} Lücken gefüllt.")
-        else:
-            # Current years have no offline ECB file yet. An all-USD
-            # portfolio may have no EUR trades but daily IBKR rates.
-            rows = load_csv(os.path.join(ib_tax_dir, 'conversion_rates.csv'))
-            for day, rate in usd_conversion_rates(rows, tax_year).items():
+        # Include historical rates for openings carried into the tax year.
+        rate_years = {tax_year} | {
+            day.year for t in trades
+            if (day := parse_date(t.get('tradeDate') or t.get('dateTime')))
+            and day.year < tax_year
+        }
+        for year in rate_years:
+            if year != tax_year:
+                for day, rate in fetch_ecb_rates(year).items():
+                    usd_to_eur_rates.setdefault(day, rate)
+            for day, rate in usd_conversion_rates(conversion_rows, year).items():
+                if statement_end and day > statement_end:
+                    continue
                 usd_to_eur_rates.setdefault(day, rate)
 
         print(f"Wechselkurse gesamt: {len(usd_to_eur_rates)} Tageskurse.")
@@ -7379,12 +7530,25 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         })
 
     def _add_current_zufluss(key, sell, open_qty):
+        fx = safe_float(sell.get('fxRateToBase'))
+        if not math.isfinite(fx) or fx <= 0:
+            raise FxCurrencyError(
+                f"Eröffnungsverkauf {sell.get('symbol')} am {_option_day(sell)} "
+                "ohne Wechselkurs. Bitte fxRateToBase oder Conversion Rates ergänzen."
+            )
+        price = safe_float(sell.get('tradePrice'))
+        if price <= 0 or not math.isfinite(price):
+            raise IncompleteReportError(
+                f"Eröffnungsverkauf {sell.get('symbol')} am {_option_day(sell)} "
+                "ohne Ausführungspreis. Bitte Trades mit tradePrice exportieren, "
+                "damit die Stillhalterprämien vollständig berechnet werden können."
+            )
         components = _premium_components_for_consumed_sell(
             sell, open_qty, int(safe_float(sell.get('multiplier'), 100)),
             base_currency, usd_to_eur_rates
         )
         if components is None:
-            return
+            raise IncompleteReportError("Offene Stillhalterprämie nicht berechenbar.")
         _record_open_short(key, sell, open_qty, components['premium_eur'])
         acc = current_zufluss_by_key.setdefault(key, {
             'first_sell': sell,
@@ -8293,6 +8457,25 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
     prior_year_withholding = []
     withholding_year_unresolved = []
+    preview_distributions = {}
+
+    def record_distribution(row, isin, day, amount, is_tax):
+        # Keep each account separate through matching. Without an actionID,
+        # an ISIN and entitlement date must identify a single distribution.
+        action = (row.get('actionID') or '').strip()
+        if not action and not (isin and day):
+            return
+        key = (isin, action, None if action else day)
+        event = preview_distributions.setdefault(key, {
+            'isin': isin, 'gross': 0.0, 'withheld': 0.0, 'refunded': 0.0,
+            'unidentified_payments': 0,
+        })
+        if is_tax:
+            event['withheld' if amount < 0 else 'refunded'] += abs(amount)
+        else:
+            event['gross'] += amount
+            if not action and amount > 0:
+                event['unidentified_payments'] += 1
 
     funds_processed = 0
     funds_skipped_year = 0
@@ -8391,6 +8574,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # (§1 Abs. 3 Nr. 2), pragmatisch wie Topf 2 (§20 EStG) verrechnet und
         # parallel je ISIN fuer den K-1/K-3-Pruefhinweis protokolliert.
         is_reversal = 'reversal' in (f.get('activityDescription') or '').lower()
+        if (code in _distribution_codes and not is_partnership
+                and funds_match_key(f) not in german_dividend_tax_keys):
+            record_distribution(f, _fund_isin_raw, date, amount_eur, False)
         if code == 'DIV':
             if is_etf_fund:
                 etf_dividends_eur += amount_eur
@@ -8494,6 +8680,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     'uncredited_partnership': is_partnership,
                     'coverage_from': statement_coverage_from,
                 })
+            if not is_german_dividend_tax_row(f) and not is_partnership:
+                record_distribution(f, _fund_isin_raw, date, amount_eur, True)
             if is_german_dividend_tax_row(f) and not is_etf_fund:
                 domestic_withholding_tax_eur += amount_eur
             elif is_german_dividend_tax_row(f) and is_etf_fund:
@@ -9263,6 +9451,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             print(f"FX: IBKR-CSV-Bericht übersprungen — negativer Währungssaldo im Steuerjahr erkannt, "
                   f"Fallback auf FIFO mit Saldo-Korrektur (Issue #59).")
         else:
+            if csv_data['fx_results']:
+                _validate_csv_fx_scope(csv_data, account_id, statement_coverage_from,
+                                       statement_end)
             fx_results = csv_data['fx_results']
             for curr, data in fx_results.items():
                 data.setdefault('raw_gain', data.get('gain', 0.0))
@@ -9485,14 +9676,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Every lot is denominated in its instrument currency, not necessarily
         # the account's base currency. Keep independent currency -> EUR maps.
         conv_rates_by_currency = defaultdict(dict)
-        cr_path = os.path.join(ib_tax_dir, 'conversion_rates.csv')
-        if os.path.exists(cr_path):
-            for cr in load_csv(cr_path):
-                currency = cr.get('fromCurrency', '')
-                if currency and cr.get('toCurrency') == 'EUR':
-                    rate = safe_float(cr.get('rate'), 0)
-                    if rate > 0:
-                        conv_rates_by_currency[currency][cr['reportDate']] = rate
+        for (currency, day), rate in to_eur.items():
+            conv_rates_by_currency[currency][day] = rate
 
         # Rate day = IBKR's tradeDate, not the calendar day of the ET
         # timestamp: Asian listings and US overnight fills on an ET evening
@@ -10404,6 +10589,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "zufluss_count": zufluss_count,
             "zufluss_details": zufluss_details,
             "open_short_lots": open_short_lots,
+            "preview_distributions": [
+                event for event in preview_distributions.values()
+                if event['withheld'] or event['refunded']
+            ],
+            "long_option_bases": _open_long_option_bases(
+                trades, base_currency, usd_to_eur_rates, to_eur),
             "prior_zufluss_correction_eur": prior_zufluss_correction_eur,
             "prior_zufluss_details": prior_zufluss_details,
             "zufluss_unmatched": zufluss_unmatched,

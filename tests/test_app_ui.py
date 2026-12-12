@@ -239,7 +239,8 @@ def test_preview_usd_without_bundled_ecb_rates():
     assert_no_exception(at, 'USD mit IBKR-Kursen im laufenden Jahr')
     payload = at.session_state['snapshot']['payload']
     assert payload['merged']['audit']['zufluss_premium_eur'] == 8160
-    assert payload['preview']['groups'][0]['delta'] == -9225
+    # Liquidation today at 0.9, remaining long basis at purchase at 0.8.
+    assert payload['preview']['groups'][0]['delta'] == -9900 * .9 - 350 * .8
 
 
 def test_preview_only_after_fund_confirmation():
