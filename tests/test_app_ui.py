@@ -140,6 +140,134 @@ def test_stlite_bundle_includes_date_normalizer():
     with open(INDEX_PATH, encoding='utf-8') as handle:
         index_html = handle.read()
     assert '"ibkr_dates.py": { url: "./ibkr_dates.py" }' in index_html
+    assert '"tax_preview.py": { url: "./tax_preview.py" }' in index_html
+
+
+def test_preview_comparison_navigation_and_provisional_exports():
+    import io
+    from openpyxl import load_workbook
+    from tests.test_tax_preview import box, butterfly, sample_xml
+
+    xml = sample_xml(box() + butterfly())
+    dataset = make_dataset([('teiljahr.xml', xml)])
+    at = run_app(dataset)
+    assert_no_exception(at, 'Teiljahr')
+    rendered = all_markdown(at)
+    assert 'Teiljahr · 30.11.2026' in rendered
+    assert 'Die Formularwerte zum Übertragen' not in rendered
+    assert '11.500,00 €' in rendered and '3.033,12 €' in rendered
+    generation = at.session_state['compute_generation']
+    at.button(key='_ui_show_preview').click().run()
+    assert_no_exception(at, 'Steuervorschau')
+    assert 'Größte rechnerische Minderung' in all_markdown(at)
+    assert 'Box-Spread' in at.multiselect[0].options[0]
+    assert 'Butterfly' in at.multiselect[0].options[1]
+    assert len(at.multiselect[1].options) == 3  # keine einzelnen Box-Legs
+    at.multiselect[0].select(0).run()
+    assert '329,68 €' in all_markdown(at)
+    at.number_input[0].set_value(1000.0).run()
+    assert '65,93 €' in all_markdown(at)
+    at.session_state['nav'] = 'export'
+    at.run()
+    assert_no_exception(at, 'Teiljahr Export')
+    exports = at.session_state['export_cache']
+    assert 'Teiljahr · 30.11.2026' in exports['txt']
+    assert '11.500,00 EUR' in exports['txt']
+    assert '65,93 EUR' not in exports['txt']
+    wb = load_workbook(io.BytesIO(exports['xlsx']))
+    assert 'nicht zur Abgabe' in wb['Zusammenfassung']['A1'].value
+    assert '30.11.2026' in wb['Trade-Details 2026']['A2'].value
+    z19 = next(row for row in wb['Zusammenfassung'].values
+               if row[1] == 'Zeile 19 - ausländische Kapitalerträge netto')
+    assert z19[2] == 11500
+    at.session_state['nav'] = 'preview'
+    at.run()
+    assert at.multiselect[0].value == [0] and at.number_input[0].value == 1000
+    assert at.session_state['compute_generation'] == generation
+    at.session_state['dataset'] = make_dataset([
+        ('teiljahr.xml', xml), ('dez.xml', sample_xml(
+            [], start='2026-12-01', end='2026-12-31')),
+    ])
+    at.run()
+    assert_no_exception(at, 'Gesamtes Jahr')
+    assert at.session_state['nav'] == 'overview'
+    assert 'Eintragungsübersicht 2026' in all_markdown(at)
+    assert 'Teiljahr ·' not in all_markdown(at)
+
+
+def test_preview_history_account_separation_and_missing_fx():
+    from tests.test_tax_preview import box, sample_xml
+    previous = sample_xml(box(), start='2025-11-03', end='2025-12-31')
+    current = sample_xml(box(), trades=False)
+    other = sample_xml(box(), account='B', trades=False)
+    fx = '''<FxTransactions><FxTransaction reportDate="2026-11-30"
+        functionalCurrency="USD" fxCurrency="EUR" quantity="300"
+        realizedPL="100" levelOfDetail="TRANSACTION"/></FxTransactions>'''
+    other = other.replace('</FlexStatement>', fx + '</FlexStatement>')
+    at = run_app(make_dataset([
+        ('prior.xml', previous), ('ytd.xml', current), ('other.xml', other),
+    ]), nav='preview')
+    assert_no_exception(at, 'Kontogrenzen')
+    snapshot = at.session_state['snapshot']['payload']
+    assert snapshot['merged']['audit']['zufluss_premium_eur'] == 0
+    assert len(snapshot['merged']['audit']['open_short_lots']) == 2
+    assert len(snapshot['preview']['groups']) == 1
+    assert snapshot['preview']['groups'][0]['account'] == 'DEMO'
+    assert 'Eröffnungsverkauf nicht belegt' in all_markdown(at)
+    assert 'Vorläufige Teilberechnung' in all_markdown(at)
+    assert 'Reststeuer am Stichtag' not in all_markdown(at)
+    at.session_state['nav'] = 'export'
+    at.run()
+    assert_no_exception(at, 'Teiljahr mit FX-Lücke')
+    txt = at.session_state['export_cache']['txt']
+    assert 'Teiljahr' in txt and 'Vorläufige Teilberechnung' in txt
+
+
+def test_preview_usd_without_bundled_ecb_rates():
+    from tests.test_tax_preview import box, sample_xml
+    xml = sample_xml(box()).replace('currency="EUR"', 'currency="USD"')
+    at = run_app(make_dataset([('missing.xml', xml)]))
+    assert_no_exception(at, 'Keine USD-Kurse')
+    assert 'Conversion Rates' in all_markdown(at)
+    assert 'snapshot' not in at.session_state
+    rates = '''<ConversionRates>
+        <ConversionRate reportDate="20260101" fromCurrency="EUR" toCurrency="USD" rate="1.25" />
+        <ConversionRate reportDate="20261130" fromCurrency="USD" toCurrency="EUR" rate="0.9" />
+    </ConversionRates>'''
+    xml = xml.replace('</FlexStatement>', rates + '</FlexStatement>')
+    at = run_app(make_dataset([('usd.xml', xml)]))
+    assert_no_exception(at, 'USD mit IBKR-Kursen im laufenden Jahr')
+    payload = at.session_state['snapshot']['payload']
+    assert payload['merged']['audit']['zufluss_premium_eur'] == 8160
+    assert payload['preview']['groups'][0]['delta'] == -9225
+
+
+def test_preview_only_after_fund_confirmation():
+    dataset = make_dataset([('fund.xml', make_xml(to_date='2025-11-28'))])
+    at = run_app(dataset, nav='preview')
+    assert_no_exception(at, 'Teiljahr mit ungeklärter Fondsart')
+    assert 'Reststeuer derzeit nicht verlässlich schätzbar' in all_markdown(at)
+    assert 'Fondsart bestätigen' in all_markdown(at)
+    at.session_state['nav'] = 'kap_inv'
+    at.run()
+    at.checkbox(key=f"_ui_etf_conf_{dataset['dataset_id'][:12]}_XX0000000001").check().run()
+    at.session_state['nav'] = 'preview'
+    at.run()
+    assert_no_exception(at, 'Teiljahr nach Fondsbestätigung')
+    assert 'Reststeuer am Stichtag' in all_markdown(at)
+
+
+def test_preview_invalid_periods_and_untrusted_values():
+    for start, end in [('', '2026-11-30'), ('2026-12-01', '2026-11-30'),
+                       ('2026-01-01', '')]:
+        at = run_app(make_dataset([('bad.xml', make_xml('', start, end))]))
+        assert 'snapshot' not in at.session_state
+        assert 'Berechnung nicht möglich' in all_markdown(at)
+    at = run_app(make_dataset([('teil.xml', make_xml(
+        '', '2026-05-01', '2026-11-30', '&lt;img src=x&gt;'))]), nav='preview')
+    assert '01.01.2026 bis 30.04.2026' in all_markdown(at)
+    assert '&lt;img src=x&gt;' in all_markdown(at)
+    assert '<img src=x>' not in all_markdown(at)
 
 
 def test_all_pages_render_and_nav_normalizes():
@@ -892,6 +1020,11 @@ if __name__ == '__main__':
     tests = [
         test_start_screen_without_dataset,
         test_stlite_bundle_includes_date_normalizer,
+        test_preview_comparison_navigation_and_provisional_exports,
+        test_preview_history_account_separation_and_missing_fx,
+        test_preview_usd_without_bundled_ecb_rates,
+        test_preview_only_after_fund_confirmation,
+        test_preview_invalid_periods_and_untrusted_values,
         test_all_pages_render_and_nav_normalizes,
         test_compact_dates_and_optional_csv_preserve_expected_values,
         test_widget_persistence_fund_confirmation_survives_navigation,

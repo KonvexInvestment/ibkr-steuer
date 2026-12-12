@@ -244,6 +244,9 @@ def test_find_period_overlaps():
         ('2025-01-01', '2025-06-30'), ('2025-04-01', '2025-12-31'),
     ))
     assert len(overlaps) == 1 and overlaps[0]['account_id'] == 'U1'
+    assert ui_model.find_period_overlaps(acct(
+        ('2024-12-01', '2025-02-01'), ('2025-01-01', '2025-05-01'),
+    ))
     # Verschiedene Jahre (History-Modus): nie ein Fehler
     assert ui_model.find_period_overlaps(acct(
         ('2024-01-01', '2024-12-31'), ('2025-01-01', '2025-12-31'),
@@ -942,6 +945,42 @@ def test_unresolved_wht_notice_distinguishes_uncredited_partnership_rows():
         'withholding_year_unresolved']['body']
     assert '1 Buchung(en) (netto +5.00 EUR) sind in Zeile 41' in mixed_body
     assert '1 Buchung(en) auf US-Personengesellschaften (netto +4.00 EUR) wurden' in mixed_body
+
+
+def test_preview_uses_adjusted_pools_once_and_preserves_export():
+    context = {'preview': {'pending': [], 'groups': []}}
+    report = make_report()
+    before = copy.deepcopy(report)
+    vm = ui_model.build_view_model(report, [], {}, context)
+    final = vm['final']
+    estimate = vm['preview']['booked']
+    assert 'preview' in vm['visible_pages']
+    assert abs(estimate['taxable'] - (final['topf_1'] + final['topf_2']
+               + final['etf_net_taxable'] + final['zeile_7'])) < 1e-8
+    settings = {'preview': {'stock_loss': 100000, 'other_loss': 100, 'allowance': 50}}
+    adjusted = ui_model.build_view_model(report, [], settings, context)
+    assert adjusted['final'] == final
+    assert adjusted['view_key'] == vm['view_key']
+    assert adjusted['preview']['baseline']['taxable'] == (
+        final['topf_2'] + final['zeile_7'] + final['etf_net_taxable'] - 150)
+    assert report == before
+
+
+def test_estimate_loss_restriction_withholding_and_incomplete_fx():
+    import tax_preview
+    final = ui_model.build_final_values({
+        'topf_1_aktien_netto': -2000, 'topf_2_sonstiges_netto': 900,
+        'zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur': 100,
+        'zeile_37_kapitalertragsteuer_eur': 25,
+        'zeile_38_solidaritaetszuschlag_eur': 1.38,
+        'zeile_41_withholding_tax_eur': 50,
+    }, {})
+    assert tax_preview.estimate(final, {})['balance'] == 184.62
+    assert tax_preview.estimate(final, {}, -950)['balance'] == -26.38
+    final.update(topf_1=1500, topf_2=-600, quellensteuer=0)
+    assert tax_preview.estimate(final, {})['taxable'] == 1000
+    final.update(fx_incomplete=True)
+    assert tax_preview.estimate(final, {}) is None
 
 
 if __name__ == '__main__':

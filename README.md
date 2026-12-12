@@ -6,6 +6,7 @@ Automatische Berechnung von Anlage KAP, KAP-INV und SO aus Interactive Brokers F
 
 ## Features
 
+- **Steuervorschau im laufenden Jahr** mit geschätzter Reststeuer und Vergleich für offene Optionen, vertikale Spreads, Butterflies und Box-Spreads
 - **Zwei-Töpfe-Berechnung** (Aktien vs. Sonstiges) gemäß §20 Abs. 6 EStG mit Aufschlüsselung nach Gattungen
 - **EUR- und USD-Basiswährung**: USD-Konten werden über EZB-Referenzkurse (offline) in EUR umgerechnet
 - **InvStG ETF-Klassifizierung**: Teilfreistellung (30 %, 15 %, 60 %, 80 %, 0 %) und Anlage KAP-INV mit den ELSTER-Rohwerten vor Teilfreistellung; ein durchsuchbarer Transparenzkatalog zeigt Zuordnung, Begründung, Nachweisstatus und Quellen und lässt sich als CSV exportieren
@@ -35,6 +36,23 @@ Video-Anleitung (3:44) zu den Schritten 1 bis 3 im IBKR-Kundenportal: [XML-Datei
 Das Steuerjahr wird aus dem Berichtszeitraum der XML automatisch erkannt. Für genauere Ergebnisse können zusätzlich Vorjahres-XMLs hochgeladen werden: sie liefern das Stillhalter-Matching über den Jahreswechsel und eine vollständigere Lot-Historie für die FX-Berechnung.
 
 Die technischen XML-Felder sind grundsätzlich unabhängig von der Portalsprache. Am besten getestet ist derzeit eine englische Flex Query; einzelne von IBKR gelieferte Beschreibungstexte können sprachabhängig sein.
+
+## Steuervorschau und Jahreswechsel
+
+1. Pro Konto eine Flex Query vom Jahresanfang bis zum gewünschten Stichtag exportieren. Getrennte, überschneidungsfreie Zeiträume funktionieren ebenfalls. Für Optionen zusätzlich **Open Positions → Summary** mit allen Feldern und die XMLs der Eröffnungsjahre laden. USD-Basiskonten sollten die täglichen **Conversion Rates** für EUR/USD enthalten. Eine optionale CSV muss denselben Zeitraum wie der Bericht abdecken.
+2. Die Übersicht zeigt für ein Teiljahr automatisch die geschätzte Reststeuer der geladenen Buchungen. Unter **Steuervorschau** lassen sich der noch freie Sparer-Pauschbetrag und vorhandene Verlustvorträge für alle geladenen Konten zusammen eintragen. Alle drei Eingaben starten bei null. Bei kritischen Prüffällen bleibt die Schätzung offen.
+3. Die Tabelle zeigt je Optionsgruppe, was eine Glattstellung im Steuerjahr gegenüber dem Halten ändern würde. Zusammengehörige Gruppen gemeinsam auswählen, da sich die einzelnen Steuereffekte nicht einfach addieren lassen. Außerhalb erkannter Boxen sind auch einzelne Legs auswählbar. Jede Auswahl umfasst die volle Stückzahl des jeweiligen Kontrakts. Die Gruppierung beruht auf dem Bestand und kann unabhängige Geschäfte zusammenfassen. Vor einer Entscheidung alle Legs und das verbleibende Risiko prüfen.
+
+**Beispiel mit synthetischen Daten.** Eine Box weist nur 45,50 € unrealisierten Verlust aus. Aus ihren offenen Short-Optionen sind im laufenden Jahr schon 9.282 € Prämien erfasst. Der Rückkauf mindert Topf 2 um den vollen Rückkaufpreis. Bei den Long-Optionen zählt das Verkaufsergebnis. Zusammen sinkt Topf 2 im Beispiel um 9.327,50 €. Die geschätzte Reststeuer sinkt von 2.791,00 € auf 330,87 €. Die Belastung kann sich ins Folgejahr verschieben. [BMF zur Behandlung von Optionen, Rn. 20 bis 35](https://stberh.bundesfinanzministerium.de/esth/2025/B-Anhaenge/Anhang-19/II/anhang-19-II.html)
+
+![Steuervorschau mit einer synthetischen Box und einem Butterfly](assets/steuervorschau.png)
+
+**Annahmen und Grenzen**
+
+- Die Schätzung umfasst KAP und den steuerpflichtigen Teil der Fondserträge. Aktienverluste mindern nur Aktiengewinne. Auf verbleibende Erträge nach Verlustverrechnung und Pauschbetrag setzt die Vorschau 25 % an. Sie berücksichtigt die Quellensteuer aus Zeile 41 höchstens bis zur Höhe dieser Steuer, danach 5,5 % Soli sowie den bereits einbehaltenen Betrag aus Zeilen 37 und 38. Kirchensteuer, Günstigerprüfung, Anlage SO und weitere Depots bleiben außen vor. Die Quellensteueranrechnung ist eine Näherung. [§ 20 EStG](https://ao.bundesfinanzministerium.de/lsth/2026/A-Einkommensteuergesetz/II-Einkommen-2-24b/8-Die-einzelnen-Einkunftsarten-13-24b/e-Kapitalvermoegen-20/Paragraf-20/paragraf-20.html) · [§ 32d EStG](https://ao.bundesfinanzministerium.de/lsth/2026/A-Einkommensteuergesetz/IV-Tarif-31-34b/Paragraf-32d/paragraf-32d.html) · [§ 4 SolzG](https://www.gesetze-im-internet.de/solzg_1995/__4.html)
+- Offene Optionen werden zu IBKR-Marktwerten und Stichtagskursen geschätzt, auch für die Kostenbasis der Long-Optionen. Ausführungskurse, Gebühren, Geld-Brief-Spannen und gesonderte FX-Ergebnisse können abweichen. Fehlende Eröffnungsverkäufe, widersprüchliche Bewertungen oder fehlende Wechselkurse schließen betroffene Gruppen vom Vergleich aus.
+- Für erkannte Index-Boxen auf SPX, DAX, ESTX50 und SMI mit Verfall im Steuerjahr berücksichtigt der Vergleich separat einen Barausgleich in diesem Jahr zur Strike-Differenz bei unverändertem Wechselkurs. Den tatsächlichen Buchungstag insbesondere Ende Dezember prüfen. Sonstige Verfälle, Ausübungen, Andienungen und künftige Buchungen werden nicht vorhergesagt.
+- Der Rechner nennt Lücken je Konto. Wochenenden und Neujahr zählen bei der Abdeckungsprüfung als handelsfrei, andere Feiertage können Hinweise auslösen. TXT und XLSX kennzeichnen Teiljahre und enthalten ausschließlich den gebuchten Zwischenstand. Für die Abgabe den vollständigen Jahresbericht laden.
 
 ## Datenschutz
 

@@ -167,6 +167,24 @@ def validate_trade_fields(root, source_name=''):
         )
 
 
+def extract_open_options(stmt):
+    """Keep the position snapshot separate from the additive trade history."""
+    section = stmt.find('.//OpenPositions')
+    if section is None:
+        return None
+    fields = (
+        'assetCategory', 'conid', 'symbol', 'underlyingSymbol', 'underlyingConid',
+        'expiry', 'putCall', 'strike', 'reportDate', 'position', 'positionValue',
+        'side', 'currency', 'fxRateToBase', 'costBasisMoney', 'fifoPnlUnrealized',
+        'levelOfDetail', 'multiplier', 'markPrice',
+    )
+    return [
+        normalize_ibkr_row({field: row.get(field, '') for field in fields})
+        for row in section.findall('OpenPosition')
+        if row.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+    ]
+
+
 def extract_conversion_rates(root):
     """Extract ConversionRate elements (official IBKR daily rates) from XML."""
     rows = []
@@ -906,6 +924,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
         # distribution is missing from the export proves no year.
         acct_data['statement_coverage_from'] = coverage_start(
             statement_periods)
+        acct_data['statement_coverage_to'] = max(end for _, end in statement_periods)
         acct_data['corporate_actions_section'] = (
             'missing' if ca_section_missing else 'present')
         acct_data['fx_transactions_count'] = str(fx_trans_count)
@@ -1168,6 +1187,7 @@ def parse_ibkr_xml(xml_file_path, output_dir):
     acct_data['fx_transactions_count'] = str(fx_trans_count)
     if tax_year_detected:
         acct_data['tax_year'] = tax_year_detected
+        acct_data['statement_coverage_to'] = to_date
     acct_data['statement_coverage_from'] = coverage_from
     acct_data['corporate_actions_section'] = corporate_actions_section(root)
     acct_path = os.path.join(output_dir, 'account_info.csv')

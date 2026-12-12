@@ -158,3 +158,23 @@ def covers_year_start(coverage_from, year):
         return False
     return (start <= date(year, 1, 1)
             or _no_trading_day_between(date(year - 1, 12, 31), start))
+
+
+def statement_gaps(periods, year, opened=None):
+    """Uncovered intervals through the last statement, and missing year-end.
+
+    The opening date only affects the display. The evidence standard for
+    withholding tax in covers_year_start stays unchanged.
+    """
+    first = date(year, 1, 1)
+    spans = sorted((parse_ibkr_date(f), parse_ibkr_date(t)) for f, t in periods)
+    opened = parse_ibkr_date(opened)
+    if opened and first < opened <= spans[0][0]:
+        first = opened
+    last = first - timedelta(days=1)
+    gaps = []
+    for start, end in spans:
+        if not _no_trading_day_between(last, start):
+            gaps.append((last + timedelta(days=1), start - timedelta(days=1)))
+        last = max(last, end)
+    return gaps, not _no_trading_day_between(last, date(year + 1, 1, 1))

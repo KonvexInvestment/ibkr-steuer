@@ -1,0 +1,232 @@
+"""Teiljahr, Positionsabgleich und Jahreswechsel. Nur synthetische Daten."""
+
+import os
+import sys
+import unittest
+import xml.etree.ElementTree as ET
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import calculate_tax_report as core
+import extract_ibkr_data as extract
+import tax_preview
+import ui_model
+
+
+END = '2026-11-30'
+EXPIRY = '2027-03-19'
+
+
+def option(conid, strike, pc, qty, price, cost, root='SPX', expiry=EXPIRY):
+    value = qty * price * 100
+    return dict(
+        assetCategory='OPT', levelOfDetail='SUMMARY', reportDate=END,
+        currency='EUR', fxRateToBase='1', expiry=expiry,
+        conid=str(conid), symbol=f'{root} {expiry} {pc}{strike}',
+        underlyingSymbol=root, underlyingConid='100', strike=str(strike),
+        putCall=pc, multiplier='100', position=str(qty), markPrice=str(price),
+        positionValue=str(value), costBasisMoney=str(cost),
+        fifoPnlUnrealized=str(value - cost), side='Short' if qty < 0 else 'Long',
+    )
+
+
+def box(expiry=EXPIRY):
+    # Short box. Cash -9,900, pnl -50, premiums 10,200, close effect -10,250.
+    return [
+        option(1, 100, 'C', -1, 51, -5200, expiry=expiry),
+        option(2, 100, 'P', 1, 2, 200, expiry=expiry),
+        option(3, 200, 'C', 1, 1, 150, expiry=expiry),
+        option(4, 200, 'P', -1, 51, -5000, expiry=expiry),
+    ]
+
+
+def butterfly():
+    return [
+        option(5, 90, 'C', 1, 12, 1250, 'ABC'),
+        option(6, 100, 'C', -2, 6, -1300, 'ABC'),
+        option(7, 110, 'C', 1, 2, 250, 'ABC'),
+    ]
+
+
+def sample_xml(rows, account='DEMO', start='2026-01-01', end=END, trades=True):
+    response = ET.Element('FlexQueryResponse')
+    statement = ET.SubElement(ET.SubElement(response, 'FlexStatements'), 'FlexStatement',
+                              accountId=account, fromDate=start, toDate=end)
+    ET.SubElement(statement, 'AccountInformation', accountId=account, currency='EUR')
+    executions = ET.SubElement(statement, 'Trades')
+    positions = ET.SubElement(statement, 'OpenPositions')
+    for row in rows:
+        ET.SubElement(positions, 'OpenPosition', row)
+        if not trades or row['levelOfDetail'] != 'SUMMARY':
+            continue
+        qty = float(row['position'])
+        attrs = {k: row[k] for k in (
+            'assetCategory', 'conid', 'symbol', 'underlyingSymbol', 'strike', 'putCall',
+            'expiry', 'multiplier', 'currency', 'fxRateToBase',
+        )}
+        ET.SubElement(
+            executions, 'Trade', attrs, accountId=account, levelOfDetail='EXECUTION',
+            tradeID=row['conid'], openCloseIndicator='O', transactionType='ExchTrade',
+            quantity=str(qty), buySell='BUY' if qty > 0 else 'SELL',
+            tradePrice=str(float(row['costBasisMoney']) / qty / 100),
+            fifoPnlRealized='0', ibCommission='0', tradeDate=start, reportDate=start,
+            dateTime=start + ' 12:00:00',
+        )
+    return ET.tostring(response, encoding='unicode')
+
+
+def period(rows, start='2026-01-01', end=END):
+    return {'open_options': rows, 'from_date': start, 'to_date': end, 'currency': 'EUR'}
+
+
+def audit(rows):
+    return {'audit': {'open_short_lots': [
+        dict(category='OPT', conid=r['conid'], currency=r['currency'],
+             date='2026-01-02', quantity=-float(r['position']),
+             premium_eur=-float(r['costBasisMoney']))
+        for r in rows if float(r['position']) < 0 and r['levelOfDetail'] == 'SUMMARY'
+    ]}}
+
+
+def context(rows, report=None):
+    return tax_preview.build_context({'A': [period(rows)]}, [report or audit(rows)])
+
+
+def final(amount):
+    return ui_model.build_final_values({'topf_2_sonstiges_netto': amount}, {})
+
+
+class PreviewTests(unittest.TestCase):
+    def test_box_and_butterfly(self):
+        rows = box() + butterfly()
+        rows.append(dict(rows[0], levelOfDetail='LOT'))
+        ctx = context(rows)
+        self.assertEqual(ctx['issues'], [])
+        self.assertEqual([g['pattern'] for g in ctx['groups']], ['Box-Spread', 'Butterfly'])
+        group, fly = ctx['groups']
+        self.assertEqual(group['cash'], -9900)
+        self.assertEqual(group['pnl'], -50)
+        self.assertEqual(group['premium'], 10200)
+        self.assertEqual(group['delta'], -10250)
+        self.assertEqual(fly['delta'], -1300)
+        self.assertEqual(fly['pnl'], 0)
+        # No partial box, no duplicated leg in the combined scenario.
+        sim = tax_preview.compare(final(11000), ctx, {'groups': [1], 'legs': [0, 5]})
+        self.assertEqual(len(sim['chosen']), 3)
+        self.assertEqual(sim['delta'], -1300)
+        sim = tax_preview.compare(final(11000), ctx, {'groups': [0, 1]})
+        self.assertEqual(sim['scenario']['balance'], 0)
+        self.assertEqual(sim['scenario']['offset'], 11000)
+        self.assertEqual(sim['scenario']['excess'], 550)
+        self.assertEqual(sim['scenario']['difference'], -2901.25)
+
+    def test_pending_box_settles_only_once(self):
+        ctx = context(box('2026-12-18') + butterfly())
+        self.assertEqual(len(ctx['groups']), 1)
+        self.assertEqual(ctx['pending'][0]['settlement'], -10350)
+        result = tax_preview.compare(final(11000), ctx, {'groups': [0]})
+        self.assertEqual(result['booked']['taxable'], 11000)
+        self.assertEqual(result['baseline']['taxable'], 650)
+        self.assertEqual(result['scenario']['offset'], 650)
+        self.assertEqual(result['scenario']['excess'], 650)
+
+    def test_incomplete_pending_box_keeps_only_booked_estimate(self):
+        rows = box('2026-12-18') + butterfly()
+        rows[1]['markPrice'] = ''
+        result = tax_preview.compare(final(11000), context(rows), {'groups': [0]})
+        self.assertTrue(result['settlement_unknown'])
+        self.assertEqual(result['booked']['taxable'], 11000)
+        self.assertIsNone(result['scenario'])
+        self.assertIsNone(result['impact'])
+
+    def test_other_strikes_and_trading_classes(self):
+        extra = option(8, 205, 'C', 1, 1, 100)
+        rows = box() + [extra]
+        self.assertEqual([g['pattern'] for g in context(rows)['groups']], ['Box-Spread', 'Long'])
+        rows[0]['symbol'] = 'SPXW 270319C100'
+        self.assertFalse(any(g['is_box'] for g in context(rows)['groups']))
+        rows = box()
+        rows[0].update(position='-2', markPrice='25.5')
+        self.assertIn("nicht eindeutig", context(rows)['issues'][0])
+        self.assertFalse(context(rows)['groups'])
+
+    def test_incomplete_group_never_becomes_a_suggestion(self):
+        for changes in (dict(fifoPnlUnrealized='800'), dict(markPrice='NaN'),
+                        dict(costBasisMoney=''), dict(positionValue='0'),
+                        dict(currency=''), dict(multiplier=''),
+                        dict(currency='USD', fxRateToBase=''), dict(reportDate='2026-09-10'),
+                        dict(levelOfDetail='LOT'), dict(conid='')):
+            rows = box()
+            rows[0].update(**changes)
+            ctx = context(rows, audit(box()))
+            self.assertTrue(ctx['issues'], changes)
+            self.assertFalse(ctx['groups'], changes)
+        self.assertFalse(context(box() * 2)['groups'])
+        self.assertIn("Eröffnungsverkauf", context(box(), audit([]))['issues'][0])
+        rows = box()
+        report = audit(rows)
+        report['audit']['open_short_lots'][0]['quantity'] = 2
+        self.assertFalse(context(rows, report)['groups'])
+
+    def test_fx_and_prior_short(self):
+        row = dict(box()[0], currency='USD', fxRateToBase='0.8')
+        report = audit([row])
+        report['audit']['open_short_lots'][0].update(date='2025-11-25', premium_eur=0)
+        group = context([row], report)['groups'][0]
+        self.assertEqual(group['delta'], -4080)
+        self.assertEqual(group['pnl'], 80)
+        self.assertEqual(group['premium'], 0)
+        for src, dst, rate in [('USD', 'EUR', '0.8'), ('EUR', 'USD', '1.25')]:
+            latest = dict(period([row]), currency='USD', rates=[
+                dict(reportDate=END, fromCurrency=src, toCurrency=dst, rate=rate),
+            ])
+            ctx = tax_preview.build_context({'A': [latest]}, [report])
+            self.assertEqual(ctx['groups'][0]['delta'], -4080)
+        self.assertEqual(core.usd_conversion_rates([dict(
+            reportDate=END, fromCurrency='EUR', toCurrency='USD', rate='nan')], 2026), {})
+
+    def test_coverage_and_no_stale_positions(self):
+        history = period(box(), '2025-01-01', '2025-12-31')
+        q1 = period(box(), '2026-01-02', '2026-03-31')
+        rest = period([], '2026-04-01', '2026-12-31')
+        accounts = {'A': [history, q1, rest]}
+        self.assertIsNone(tax_preview.build_context(accounts, [audit([])]))
+        rest.update(from_date='2026-05-01', open_options=None)
+        ctx = tax_preview.build_context(accounts, [audit([])])
+        self.assertTrue(ctx['warnings'])
+        self.assertIn('01.04.2026 bis 30.04.2026', ctx['warnings'][0])
+        self.assertFalse(ctx['groups'])
+        self.assertTrue(ctx['issues'])
+        accounts['B'] = [period(box())]
+        ctx = tax_preview.build_context(accounts, [audit([]), audit(box())])
+        self.assertEqual(len(ctx['warnings']), 2)
+        self.assertEqual([g['account'] for g in ctx['groups']], ['B'])
+
+    def test_account_opening_and_year_end_weekend(self):
+        opened = dict(period([], '2023-04-03', '2023-12-29'), opened='20230403')
+        self.assertIsNone(tax_preview.build_context({'A': [opened]}, [audit([])]))
+        opened.update(to_date='2023-11-30')
+        ctx = tax_preview.build_context({'A': [opened]}, [audit([])])
+        self.assertFalse(ctx['warnings'])
+
+    def test_no_tax_effect_when_income_already_offset(self):
+        ctx = context(box())
+        sim = tax_preview.compare(final(0), ctx, {'groups': [0]})
+        self.assertIsNone(sim['impact'])
+        self.assertEqual(sim['scenario']['difference'], 0)
+        self.assertEqual(sim['scenario']['excess'], 10250)
+        self.assertEqual(tax_preview.compare(final(12000), ctx, {})['impact'], 0)
+        blocked = tax_preview.compare(final(12000), ctx, {}, ['Fondsart bestätigen'])
+        self.assertIsNone(blocked['booked'])
+        self.assertIsNone(blocked['groups'][0]['scenario'])
+
+    def test_compact_xml(self):
+        xml = sample_xml(box()).replace(END, '20261130').replace(EXPIRY, '20270319')
+        rows = extract.extract_open_options(ET.fromstring(xml))
+        self.assertEqual(rows[0]['expiry'], EXPIRY)
+        self.assertEqual(rows[0]['reportDate'], END)
+        self.assertEqual(context(rows)['groups'][0]['pattern'], 'Box-Spread')
+
+
+if __name__ == '__main__':
+    unittest.main()
