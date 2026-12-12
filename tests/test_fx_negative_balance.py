@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from calculate_tax_report import (
     _init_fx_state,
+    _negative_days_from_balance_timeline,
     _process_fx_event,
     calculate_tax,
     calculate_fx_gains,
@@ -945,6 +946,16 @@ def tc33_usd_fx_section_is_excluded_but_other_income_survives():
     print('TC33 OK — restliche Rechnung bleibt nutzbar, FX explizit ungeklärt')
 
 
+def tc34_partial_year_stops_at_statement_end():
+    end = date(2025, 6, 30)
+    tx = make_tx('2025-06-29', -100, 0.9, 'BUY')
+    fx, _, _, _ = calculate_fx_gains([], [tx], TAX_YEAR, statement_end=end)
+    assert fx['USD']['days_negative'] == 2
+    days = _negative_days_from_balance_timeline(
+        [('2025-06-29', 't', -100, 0, -100)], '', 0, TAX_YEAR, end)
+    assert days == {'2025-06-29', '2025-06-30'}
+
+
 def run_all():
     tests = [tc1_margin_tilgung, tc2_dauerhaft_margin_via_aktienkauf,
              tc3_voll_im_plus, tc4_negative_starting_balance,
@@ -972,7 +983,8 @@ def run_all():
              tc30_incompatible_fx_currency_stops_computation,
              tc31_fx_currency_gate_only_checks_tax_year,
              tc32_usd_functional_currency_keeps_existing_conversion,
-             tc33_usd_fx_section_is_excluded_but_other_income_survives]
+             tc33_usd_fx_section_is_excluded_but_other_income_survives,
+             tc34_partial_year_stops_at_statement_end]
     failed = 0
     for tc in tests:
         try:

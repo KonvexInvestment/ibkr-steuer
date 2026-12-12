@@ -989,6 +989,28 @@ def get_exchange_rates(trades, funds):
 
     return rates, parse_failures
 
+
+def usd_conversion_rates(rows, year):
+    """IBKR ConversionRates for years without bundled ECB data."""
+    rates = {}
+    for row in rows:
+        pair = row.get('fromCurrency'), row.get('toCurrency')
+        if pair not in (('EUR', 'USD'), ('USD', 'EUR')):
+            continue
+        day = parse_date(row.get('reportDate'))
+        if not day or day.year != year:
+            continue
+        try:
+            rate = float(row.get('rate'))
+        except (ValueError, TypeError):
+            continue
+        if rate > 0:
+            eur_per_usd = rate if pair[0] == 'USD' else 1 / rate
+            if 0.70 < eur_per_usd < 1.30:
+                rates[day] = eur_per_usd
+    return rates
+
+
 def fetch_ecb_rates(tax_year):
     """Statische EZB-Referenzkurse USD→EUR für das Steuerjahr laden.
 
@@ -1219,7 +1241,8 @@ def _add_fx_negative_days(day_set, start_date, end_date, tax_year):
         start += timedelta(days=1)
 
 
-def _negative_days_from_balance_timeline(timeline_rows, starting_date_str, starting_balance, tax_year):
+def _negative_days_from_balance_timeline(timeline_rows, starting_date_str, starting_balance,
+                                         tax_year, statement_end=None):
     """Calendar days in tax_year where a balance was negative at any point."""
     days = set()
     last_date = parse_date(starting_date_str)
@@ -1236,7 +1259,8 @@ def _negative_days_from_balance_timeline(timeline_rows, starting_date_str, start
         prev_balance = after
 
     if prev_balance < -0.01 and last_date:
-        _add_fx_negative_days(days, last_date, datetime(tax_year, 12, 31).date(), tax_year)
+        end = statement_end or datetime(tax_year, 12, 31).date()
+        _add_fx_negative_days(days, last_date, end, tax_year)
 
     return days
 
@@ -1352,14 +1376,16 @@ def _process_fx_event(state, date_str, amount, fx, activity_code, tax_year):
                 state['lots_corrected'][0][1] = lot_qty
 
 
-def _finalize_fx_state(state, tax_year):
-    """Extend negative-balance day count through tax-year end if still negative."""
+def _finalize_fx_state(state, tax_year, statement_end=None):
+    """Only count days covered by the statement when still negative."""
     last_date = state.get('last_balance_date')
     if state['balance'] < -0.01 and last_date:
-        _add_fx_negative_days(state['days_negative'], last_date, datetime(tax_year, 12, 31).date(), tax_year)
+        end = statement_end or datetime(tax_year, 12, 31).date()
+        _add_fx_negative_days(state['days_negative'], last_date, end, tax_year)
 
 
-def calculate_fx_gains(trades, fx_transactions, tax_year, base_currency='EUR'):
+def calculate_fx_gains(trades, fx_transactions, tax_year, base_currency='EUR',
+                       statement_end=None):
     """
     Berechnet FIFO-basierte Fremdwährungs-Gewinne/Verluste pro Währung.
 
@@ -1491,7 +1517,7 @@ def calculate_fx_gains(trades, fx_transactions, tax_year, base_currency='EUR'):
 
         for date_str, _txid, amount, fx, code in events:
             _process_fx_event(state, date_str, amount, fx, code, tax_year)
-        _finalize_fx_state(state, tax_year)
+        _finalize_fx_state(state, tax_year, statement_end)
 
         gain = state['gain_corrected']
         loss = state['loss_corrected']
@@ -4080,7 +4106,7 @@ def _consume_tageskurs_pnl_adjustment(lot, adj_exact, adj_date,
 
 
 def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
-                       on_consume=None):
+                       on_consume=None, on_prior_open=None):
     """FIFO ueber die vollstaendige Series-Historie bis zum Steuerjahresende.
 
     Aktuelle Rueckkaeufe verbrauchen zuerst noch offene Vorjahres-Sells; so
@@ -4104,6 +4130,7 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
         Doppelkorrektur)
     Lots, die am Jahresende offen bleiben und im Steuerjahr verkauft wurden,
     melden on_current_open(key, sell_trade, remaining_qty) (Zufluss, §11 EStG).
+    on_prior_open meldet Restbestände aus Vorjahren nur zum Bestandsabgleich.
 
     Effekte laufen ueber die Callbacks. on_consume erhaelt fuer jeden FIFO-
     Verbrauch (SELL, Close, alte und neue Kontraktmenge, Exact-Key-Flag);
@@ -4252,6 +4279,8 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
             sell_date = parse_date(lot['trade'].get('reportDate') or lot['trade'].get('dateTime') or lot['trade'].get('tradeDate'))
             if sell_date and sell_date.year == tax_year:
                 on_current_open(lot['key'], lot['trade'], lot['remaining'])
+            elif sell_date and sell_date.year < tax_year and on_prior_open:
+                on_prior_open(lot['key'], lot['trade'], lot['remaining'])
 
     return occ_rename_matches
 
@@ -5806,6 +5835,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     base_currency = 'EUR'  # default — most IBKR accounts for German tax filers are EUR-based
     account_id = ''
     statement_coverage_from = ''  # unbekannt: Exportbeginn nicht belegt
+    statement_end = None
     corporate_actions_section = ''  # unbekannt (direkte Aufrufer, Tests)
     xml_has_fx_data = False
     acct_path = os.path.join(ib_tax_dir, 'account_info.csv')
@@ -5816,6 +5846,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             account_id = acct_rows[0].get('accountId', '')
             statement_coverage_from = acct_rows[0].get(
                 'statement_coverage_from', '')
+            statement_end = parse_date(acct_rows[0].get('statement_coverage_to'))
             corporate_actions_section = acct_rows[0].get(
                 'corporate_actions_section', '')
             fx_count = int(acct_rows[0].get('fx_transactions_count', '-1'))
@@ -5871,21 +5902,27 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # EZB-Kurse nur für Tage einfügen, an denen kein IBKR-Kurs vorliegt
             ecb_filled = 0
             for d, rate in ecb_rates.items():
+                if statement_end and d > statement_end:
+                    continue
                 if d not in usd_to_eur_rates:
                     usd_to_eur_rates[d] = rate
                     ecb_filled += 1
             ecb_rates_used = ecb_filled > 0
             print(f"EZB-Referenzkurse:  {len(ecb_rates)} Tageskurse (statisch/offline), {ecb_filled} Lücken gefüllt.")
         else:
-            print(f"EZB-Referenzkurse:  nicht verfügbar für Steuerjahr {tax_year} (nur 2024/2025 eingebettet).")
+            # Current years have no offline ECB file yet. An all-USD
+            # portfolio may have no EUR trades but daily IBKR rates.
+            rows = load_csv(os.path.join(ib_tax_dir, 'conversion_rates.csv'))
+            for day, rate in usd_conversion_rates(rows, tax_year).items():
+                usd_to_eur_rates.setdefault(day, rate)
 
         print(f"Wechselkurse gesamt: {len(usd_to_eur_rates)} Tageskurse.")
 
-        if not usd_to_eur_rates:
-            raise RuntimeError(
+        if not any(day.year == tax_year for day in usd_to_eur_rates):
+            raise FxCurrencyError(
                 f"Keine USD/EUR-Wechselkurse verfügbar für Steuerjahr {tax_year}. "
-                f"Weder IBKR-Trade-Daten noch EZB-Referenzkurse (ecb_rates.py) liefern Werte. "
-                f"Bitte EZB-Kursdaten für {tax_year} in ecb_rates.py ergänzen oder Steuerjahr 2024/2025 verwenden."
+                "Bitte in der Flex Query die täglichen Umrechnungskurse "
+                "(Conversion Rates) für EUR/USD aktivieren und neu exportieren."
             )
     else:
         print(f"Base currency is {base_currency} — no USD→EUR rate map needed.")
@@ -7329,6 +7366,17 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     series_events, all_sell_open_keys = _collect_option_series_events(trades, tax_year)
 
     current_zufluss_by_key = {}
+    open_short_lots = []
+
+    def _record_open_short(key, sell, open_qty, premium_eur=0.0):
+        # Evidence for the preview, including prior-year sales. No second
+        # reconstruction from net trades or position cost basis.
+        open_short_lots.append({
+            'account_id': account_id, 'conid': sell.get('conid'),
+            'currency': sell.get('currency'), 'category': key[0],
+            'date': sell.get('reportDate') or sell.get('tradeDate'),
+            'quantity': open_qty, 'premium_eur': premium_eur,
+        })
 
     def _add_current_zufluss(key, sell, open_qty):
         components = _premium_components_for_consumed_sell(
@@ -7337,6 +7385,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         )
         if components is None:
             return
+        _record_open_short(key, sell, open_qty, components['premium_eur'])
         acc = current_zufluss_by_key.setdefault(key, {
             'first_sell': sell,
             'quantity': 0,
@@ -7390,6 +7439,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         series_events, tax_year,
         on_prior_close=_add_prior_zufluss_detail,
         on_current_open=_add_current_zufluss,
+        on_prior_open=_record_open_short,
     )
 
     if occ_rename_matches:
@@ -8965,7 +9015,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     fx_balance_timeline[_curr],
                     _curr_sb_dates.get(_curr, ''),
                     _curr_sbs.get(_curr, 0.0),
-                    tax_year):
+                    tax_year, statement_end):
                 fx_has_negative_balance = True
 
     # Option A: Exact FX from XML FxTransactions (IBKR's own FIFO, per-transaction realizedPL)
@@ -9148,7 +9198,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 fx_balance_timeline.get(curr, []),
                 _curr_sb_dates.get(curr, ''),
                 _curr_sbs.get(curr, 0.0),
-                tax_year
+                tax_year, statement_end
             )
             if curr not in fx_by_curr and neg_days:
                 fx_by_curr[curr] = {'gain': 0, 'loss': 0, 'net': 0,
@@ -9228,7 +9278,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         fx_balance_timeline.get(curr, []),
                         _curr_sb_dates.get(curr, ''),
                         _curr_sbs.get(curr, 0.0),
-                        tax_year
+                        tax_year, statement_end
                     )
                     data['days_negative'] = len(neg_days)
             for curr, timeline in fx_balance_timeline.items():
@@ -9236,7 +9286,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     timeline,
                     _curr_sb_dates.get(curr, ''),
                     _curr_sbs.get(curr, 0.0),
-                    tax_year
+                    tax_year, statement_end
                 )
                 if neg_days and curr not in fx_results:
                     fx_results[curr] = {
@@ -9273,7 +9323,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             and base_currency == 'EUR'):
         fx_transactions = load_csv(fx_path)
         fx_results, fx_total_gain, fx_total_loss, fx_has_prior_data = calculate_fx_gains(
-            trades, fx_transactions, tax_year, base_currency
+            trades, fx_transactions, tax_year, base_currency, statement_end
         )
         for data in fx_results.values():
             data['corrected_gain'] = data.get('gain', 0.0)
@@ -10353,6 +10403,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "zufluss_premium_eur": zufluss_premium_eur,
             "zufluss_count": zufluss_count,
             "zufluss_details": zufluss_details,
+            "open_short_lots": open_short_lots,
             "prior_zufluss_correction_eur": prior_zufluss_correction_eur,
             "prior_zufluss_details": prior_zufluss_details,
             "zufluss_unmatched": zufluss_unmatched,

@@ -30,6 +30,7 @@ import streamlit as st
 
 import extract_ibkr_data
 import calculate_tax_report
+import tax_preview
 import ui_model
 from etf_classification import (
     classification_catalog_to_csv,
@@ -783,13 +784,17 @@ def build_tax_result_summary_html(
         kap_inv_status: str = "",
         kap_inv_status_tone: str = "ok",
         review_items=None,
-        so_rows=None) -> str:
+        so_rows=None,
+        is_preview=False) -> str:
     """Formularzentrierte Eintragungsuebersicht — keine Zeile faellt weg."""
     kap_inv_lines = list(kap_inv_lines or [])
     review_items = list(review_items or [])
     so_rows = list(so_rows or [])
     fx_incomplete = final.get('fx_incomplete', False)
     fx_status = 'vorläufig · FX fehlt' if fx_incomplete else ''
+    if is_preview:
+        kap_status, kap_status_tone = 'Teiljahr', 'warning'
+        kap_inv_status, kap_inv_status_tone = 'Teiljahr', 'warning'
     if fx_incomplete:
         kap_status, kap_status_tone = 'Vorläufig · FX ungeklärt', 'warning'
 
@@ -870,12 +875,16 @@ def build_tax_result_summary_html(
             f'<ul style="margin:0.3rem 0 0 1.1rem;padding:0;">{items}</ul></div>'
         )
 
+    subtitle = ('Vorläufige Teilwerte: Zeile 19 und 22 erst nach Klärung der fehlenden FX-Sektion übernehmen.'
+                if fx_incomplete else 'Die Formularwerte zum Übertragen; Rechenwege und Nachweise stehen in den Bereichen links.')
+    if is_preview:
+        subtitle = 'Nur gebuchte Werte. Für die Abgabe bitte das vollständige Steuerjahr laden.'
     return f"""
     <div class="card">
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.6rem;">
             <div>
-                <div class="card-title">Eintragungsübersicht {steuerjahr}</div>
-                <div class="card-sub">{'Vorläufige Teilwerte: Zeile 19 und 22 erst nach Klärung der fehlenden FX-Sektion übernehmen.' if fx_incomplete else 'Die Formularwerte zum Übertragen; Rechenwege und Nachweise stehen in den Bereichen links.'}</div>
+                <div class="card-title">{'Zwischenstand' if is_preview else 'Eintragungsübersicht'} {steuerjahr}</div>
+                <div class="card-sub">{subtitle}</div>
             </div>
             <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">{status_html}</div>
         </div>
@@ -923,15 +932,21 @@ def classify_xmls(xml_files):
                 field for field, value in (
                     ('fromDate', raw_from_date), ('toDate', raw_to_date)
                 )
-                if value and not is_supported_ibkr_date(value)
+                if not value.strip() or not is_supported_ibkr_date(value)
             ]
             if invalid_period_fields:
                 invalid_files.append({
                     'name': xml_file.name,
                     'reason': (
-                        'nicht unterstütztes Datumsformat in '
+                        'fehlendes oder nicht unterstütztes Datumsformat in '
                         + ', '.join(invalid_period_fields)
                     ),
+                })
+                continue
+            if normalize_ibkr_date(raw_from_date) > normalize_ibkr_date(raw_to_date):
+                invalid_files.append({
+                    'name': xml_file.name,
+                    'reason': 'fromDate liegt nach toDate',
                 })
                 continue
             # Same base currency as the extraction: AccountInformation,
@@ -948,7 +963,11 @@ def classify_xmls(xml_files):
                 'to_date': normalize_ibkr_date(raw_to_date),
                 'name': xml_file.name,
                 'account_name': acct.get('name', '') if acct is not None else '',
+                'opened': acct.get('dateOpened', '') if acct is not None else '',
                 'currency': currency,
+                'open_options': extract_ibkr_data.extract_open_options(stmt),
+                'rates': (extract_ibkr_data.extract_conversion_rates(stmt)
+                          if currency == 'USD' else []),
             }
             accounts.setdefault(account_id, []).append(entry)
         except Exception as exc:
@@ -1287,6 +1306,7 @@ def merge_report_data(reports):
         'zufluss_premium_eur': sum(r.get('audit', {}).get('zufluss_premium_eur', 0) for r in reports),
         'zufluss_count': sum(r.get('audit', {}).get('zufluss_count', 0) for r in reports),
         'zufluss_details': [],
+        'open_short_lots': [],
         'prior_zufluss_correction_eur': sum(r.get('audit', {}).get('prior_zufluss_correction_eur', 0) for r in reports),
         'prior_zufluss_details': [],
         'zufluss_unmatched': [],
@@ -1394,6 +1414,7 @@ def merge_report_data(reports):
             a.get('invstg_put_basis_adjustments', [])
         )
         merged_audit['zufluss_details'].extend(a.get('zufluss_details', []))
+        merged_audit['open_short_lots'].extend(a.get('open_short_lots', []))
         merged_audit['prior_zufluss_details'].extend(a.get('prior_zufluss_details', []))
         merged_audit['zufluss_unmatched'].extend(a.get('zufluss_unmatched', []))
         merged_audit['option_close_open_unresolved'].extend(
@@ -1732,7 +1753,9 @@ def _render_uploaders(scope):
         with st.expander("Flex-Query-XML in IBKR erstellen", expanded=False):
             st.caption(
                 "IBKR → Performance & Berichte → Flex-Abfragen → XML "
-                "exportieren. Bei jahresübergreifenden Optionen zusätzlich "
+                "exportieren. Für die Steuervorschau vom Jahresanfang bis "
+                "zum Stichtag exportieren und Open Positions mit Summary "
+                "und allen Feldern aktivieren. Bei jahresübergreifenden Optionen zusätzlich "
                 "die Vorjahres-XMLs gemeinsam auswählen."
             )
         csv_context = st.expander(
@@ -1864,9 +1887,9 @@ if not _dataset_files:
             st.markdown(
                 '<div class="start-upload-kicker">Schritt 1</div>'
                 '<div class="start-upload-title">Flex Query hochladen</div>'
-                '<div class="start-upload-copy">Erforderlich für die '
-                'Berechnung. Mehrere XMLs können gemeinsam ausgewählt oder '
-                'hierher gezogen werden.</div>',
+                '<div class="start-upload-copy">Mehrere XMLs sind möglich. '
+                'Ein Export vom Jahresanfang bis heute öffnet die Steuervorschau '
+                'mit Vergleich für offene Optionen.</div>',
                 unsafe_allow_html=True,
             )
             _render_uploaders('start')
@@ -1982,7 +2005,7 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                 )
 
             all_to_dates = [x['to_date'] for xs in accounts.values() for x in xs]
-            global_tax_year = max(all_to_dates)[:4] if all_to_dates else '2025'
+            global_tax_year = max(all_to_dates)[:4]
 
             accounts_to_process = {}
             accounts_skipped = []
@@ -2114,6 +2137,7 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
         'duration_s': round(time.time() - started, 2),
         'suppressed_log_lines': logbuf.getvalue().count('\n'),
         'payload': {
+            'preview': tax_preview.build_context(accounts_to_process, reports),
             'reports': reports,
             'account_names': account_names,
             'merged': merged,
@@ -2327,6 +2351,7 @@ plaus = build_plausibility(d, _eff_toggles)
 
 _vm_context = {
     'input_key': _requested_key,
+    'preview': _payload['preview'],
     'multi_stmt_files': _payload['multi_stmt_files'],
     'accounts_skipped': _payload['accounts_skipped'],
     'dropped_duplicates': _dataset.get('dropped_duplicates', []),
@@ -2338,6 +2363,7 @@ _vm_context = {
 vm = ui_model.build_view_model(
     d, per_account_wht_pools,
     {
+        'preview': _dom.setdefault('preview', {}),
         'toggles': _dom['toggles'],
         'etf_overrides': _dom['etf_overrides'],
         'dba_beta_enabled': _dom['toggles'].get('dba_beta', False),
@@ -2345,6 +2371,7 @@ vm = ui_model.build_view_model(
     _vm_context,
 )
 final = vm['final']
+preview = vm['preview']
 per_account_finals = ui_model.build_per_account_finals(
     reports,
     per_account_wht_pools,
@@ -2394,6 +2421,7 @@ def _select_nav(page_id):
 
 _nav_icons = {
     'overview': ':material/grid_view:',
+    'preview': ':material/query_stats:',
     'kap': ':material/description:',
     'kap_inv': ':material/account_balance:',
     'anlage_so': ':material/paid:',
@@ -2613,10 +2641,220 @@ def _inline_marker(page_id):
             )
 
 
+def _preview_balance():
+    base = preview['booked']
+    if base is None:
+        st.markdown(notice_html({
+            'class': 'prueffall', 'title': 'Reststeuer derzeit nicht verlässlich schätzbar',
+            'body': 'Bitte zuerst die kritischen Prüffälle klären. '
+                    + ' · '.join(preview['blockers']),
+        }), unsafe_allow_html=True)
+        return
+    st.markdown(metric_grid(
+        metric_card("Reststeuer am Stichtag · geschätzt", base['balance'], "saldo"),
+        metric_card("Steuerpflichtige Erträge", base['taxable'], "info"),
+        metric_card("Prämien offener Shorts im Jahr", zufluss_premium, "info"),
+    ), unsafe_allow_html=True)
+    settings = _dom['preview']
+    st.caption(
+        f"Freier Pauschbetrag {fmt(settings.get('allowance', 0))} · "
+        f"Verlustvorträge Aktien {fmt(settings.get('stock_loss', 0))}, "
+        f"Sonstige {fmt(settings.get('other_loss', 0))}. "
+        "Ohne Kirchensteuer, Günstigerprüfung und Anlage SO. "
+        "Quellensteuer näherungsweise angerechnet."
+    )
+    if base['balance'] < 0:
+        st.caption("Negative Reststeuer bedeutet eine mögliche Erstattung.")
+    if preview['pending'] and preview['baseline']:
+        st.info(
+            f"**Index-Boxen mit Verfall bis 31.12. · {len(preview['pending'])}**  \n"
+            f"Bei Abrechnung noch im Steuerjahr ändert sich Topf 2 geschätzt um "
+            f"{fmt(preview['settlement'])}. Reststeuer beim Halten dann "
+            f"**{fmt(preview['baseline']['balance'])}**. Diese Boxen sind im "
+            "Vergleich bereits berücksichtigt. Angenommen sind Barausgleich "
+            "zur Strike-Differenz und unveränderte Wechselkurse."
+        )
+
+
+def _preview_widget(field):
+    """Keep inputs across navigation, isolated by dataset like the other toggles."""
+    key = f"_ui_preview_{field}_{_dataset_id[:12]}"
+
+    def sync():
+        _dom['preview'][field] = st.session_state[key]
+
+    return {'key': key, 'on_change': sync}
+
+
+def _preview_assumptions():
+    base = preview['booked']
+    settings = _dom['preview']
+    with st.expander("Pauschbetrag, Verlustvorträge und Rechenweg"):
+        st.caption(
+            "Nur Beträge eingeben, die für diese Konten noch verfügbar sind. "
+            "Voreinstellung jeweils 0 €. Der Pauschbetrag gilt einmal für alle Konten."
+        )
+        columns = st.columns(3)
+        for column, (field, label) in zip(columns, (
+                ('allowance', 'Freier Sparer-Pauschbetrag (€)'),
+                ('stock_loss', 'Verlustvortrag Aktien (€)'),
+                ('other_loss', 'Verlustvortrag Sonstige (€)'))):
+            column.number_input(
+                label, min_value=0.0, max_value=2000.0 if field == 'allowance' else None,
+                value=settings.get(field, 0.0), step=100.0, **_preview_widget(field),
+            )
+        st.caption(
+            "Aktienverluste mindern nur Aktiengewinne. Dazu kommen Topf 2, Zeile 7 "
+            "und steuerpflichtige Fondserträge nach Teilfreistellung. Nach Abzug "
+            "weiterer Verluste und des Pauschbetrags gelten 25 % Einkommensteuer. "
+            "Zeile 41 wird höchstens bis zu dieser Steuer angerechnet. Auf den Rest "
+            "fallen 5,5 % Soli an. Bereits einbehaltene Beträge mindern den Saldo."
+        )
+        st.markdown(
+            kap_row("Z. 41", "Angerechnete Quellensteuer", base['credit'])
+            + kap_row("ESt", "Einkommensteuer nach Anrechnung", base['tax'])
+            + kap_row("Soli", "Solidaritätszuschlag", base['soli'])
+            + kap_row("Z. 37/38", "Bereits einbehalten", base['withheld']),
+            unsafe_allow_html=True,
+        )
+
+
+def _group_label(index):
+    group = preview['groups'][index]
+    return (f"{index + 1} · {group['trading_class']} · {group['pattern']} · "
+            f"{group['expiry']} · {group['account']}")
+
+
+def _leg_label(index):
+    leg = preview['legs'][index]
+    return (f"Gruppe {leg['group'] + 1} · {leg['qty']:+g} × {leg['symbol']} "
+            f"· {leg['pc']} {leg['strike']:g}")
+
+
+def render_preview():
+    st.markdown(f'<p class="page-title">Steuervorschau {esc(steuerjahr)}</p>',
+                unsafe_allow_html=True)
+    _preview_balance()
+    if preview['booked']:
+        _preview_assumptions()
+    with st.expander("Berichtszeiträume und offene Prämien"):
+        for period in preview['periods']:
+            st.text(period)
+        if zufluss_details:
+            st.dataframe([{
+                'Option': item['symbol'], 'Verfall': item['expiry'],
+                'Kontrakte': item['quantity'], 'Zufluss': fmt(item['premium_eur']),
+            } for item in zufluss_details], hide_index=True, use_container_width=True)
+        else:
+            st.caption("Kein offener Prämienzufluss im Bericht erfasst.")
+
+    section_title("Offene Optionen im Vergleich")
+    st.caption(
+        "Ein Rückkauf mindert Topf 2 um den vollen Rückkaufpreis. Die Short-Prämie "
+        "zählt bereits im Zuflussjahr. Beim Verkauf einer Long-Option zählt nur der "
+        "Gewinn oder Verlust."
+    )
+    if preview['issues']:
+        st.markdown(notice_html({
+            'class': 'prueffall', 'title': 'Optionsvergleich unvollständig',
+            'body': ' · '.join(preview['issues']) + '. Bitte im letzten Export je Konto '
+                    'Open Positions mit Summary und allen Feldern aktivieren. '
+                    'Abgelaufene, mehrdeutige oder unbewertbare Gruppen bleiben außen vor.',
+        }), unsafe_allow_html=True)
+    groups = preview['groups']
+    if preview['pending']:
+        st.dataframe([{
+            'Konto': g['account'], 'Index-Box': g['trading_class'],
+            'Verfall': g['expiry'], 'Δ Topf 2 bei Abrechnung': fmt(g['settlement']),
+        } for g in preview['pending']], hide_index=True, use_container_width=True)
+    if not groups:
+        st.caption("Keine weiteren bewertbaren offenen Optionen am Stichtag.")
+        return
+    if any(g['is_box'] and not g['expires_this_year'] for g in groups):
+        st.warning(
+            "Box-Spread über den Jahreswechsel. Prämie und Rückkauf können in "
+            "verschiedene Steuerjahre fallen. Die Simulation schließt Boxen "
+            "nur als Ganzes, weil einzelne Legs ein offenes Marktrisiko erzeugen."
+        )
+    st.dataframe([{
+        'Nr.': i + 1, 'Konto': group['account'], 'Klasse': group['trading_class'],
+        'Verfall': group['expiry'], 'Muster': group['pattern'],
+        'Prämien im Jahr': fmt(group['premium']), 'Unrealisiert': fmt(group['pnl']),
+        'Δ Topf 2': fmt(group['delta']),
+        'Δ Steuer': fmt(group['scenario']['difference']) if group['scenario'] else 'offen',
+    } for i, group in enumerate(groups)], hide_index=True, use_container_width=True)
+    st.caption(
+        "Vergleich je Gruppe mit dem Halten. Ein negatives Δ bedeutet eine Minderung. "
+        "Für den Gesamteffekt Gruppen gemeinsam auswählen und die Legs prüfen."
+    )
+    if preview['impact'] is not None and not preview['chosen']:
+        index = preview['impact']
+        group = groups[index]
+        st.markdown(notice_html({
+            'title': f"Größte rechnerische Minderung bei Verfall im Folgejahr oder später · Gruppe {index + 1}",
+            'body': f"{group['trading_class']} · {group['pattern']} mit Verfall "
+                    f"{group['expiry']}. Bei Glattstellung im Steuerjahr sinkt die "
+                    f"geschätzte Reststeuer um {fmt(abs(group['scenario']['difference']))}. "
+                    "Die Belastung kann sich ins Folgejahr verschieben.",
+        }), unsafe_allow_html=True)
+    settings = _dom['preview']
+    st.multiselect(
+        "Gruppen gemeinsam schließen", range(len(groups)), format_func=_group_label,
+        default=settings.get('groups', []), placeholder="Optionsgruppen auswählen",
+        **_preview_widget('groups'),
+    )
+    with st.expander("Legs prüfen oder einzeln ergänzen"):
+        st.dataframe([{
+            'Gruppe': leg['group'] + 1, 'Option': leg['symbol'],
+            'Kontrakte': leg['qty'], 'Typ': leg['pc'], 'Strike': leg['strike'],
+            'Kursdatum': leg['day'], 'Zahlungsfluss': fmt(leg['cash']),
+            'Δ Topf 2': fmt(leg['delta']),
+        } for leg in preview['legs']], hide_index=True, use_container_width=True)
+        individual = [i for i, leg in enumerate(preview['legs'])
+                      if not groups[leg['group']]['is_box']]
+        if individual:
+            st.multiselect(
+                "Einzelne Legs schließen", individual,
+                format_func=_leg_label, default=settings.get('legs', []),
+                placeholder="Zusätzliche Legs auswählen", **_preview_widget('legs'),
+                help="Vollständige Position je Leg. Doppelte Auswahl zählt nur einmal.",
+            )
+    if preview['chosen']:
+        scenario = preview['scenario']
+        eyebrow(f"Glattstellung · {len(preview['chosen'])} Legs")
+        cards = [
+            metric_card("Zahlungsfluss", preview['cash'], "info"),
+            metric_card("Änderung Topf 2", preview['delta'], "info"),
+        ]
+        if scenario:
+            cards.extend([
+                metric_card("Reststeuer danach", scenario['balance'], "saldo"),
+                metric_card("Änderung Reststeuer", scenario['difference'], "saldo"),
+            ])
+        st.markdown(metric_grid(*cards), unsafe_allow_html=True)
+        if scenario and preview['delta'] < 0:
+            st.caption(
+                f"Mit Erträgen verrechenbar sind {fmt(scenario['offset'])}. "
+                f"Nicht verrechnet bleiben {fmt(scenario['excess'])}. "
+                "Pauschbetrag und Quellensteuer können den Steuereffekt begrenzen."
+            )
+        if scenario and scenario['difference'] == 0:
+            st.caption("Diese Auswahl ändert die geschätzte Reststeuer dieses Jahres nicht.")
+    st.caption(
+        "Simulation zum IBKR-Marktwert und Wechselkurs am Stichtag, auch für die "
+        "Kostenbasis der Long-Optionen. Ohne Geld-Brief-Spanne, Gebühren und "
+        "zusätzliche FX-Ergebnisse. Die Steuerlast kann sich ins Folgejahr "
+        "verschieben. Neue Short-Prämien erhöhen den Zufluss erneut. "
+        "Einzelne Legs zu schließen verändert das Risiko. "
+        "Die Simulation bleibt außerhalb der Formularwerte und Exporte."
+    )
+
+
 # ── Renderer: Übersicht ──────────────────────────────────────────────────────
 
 def render_overview():
-    st.markdown('<p class="page-title">Steuerbericht ' + esc(steuerjahr) +
+    title = "Steuervorschau" if preview else "Steuerbericht"
+    st.markdown(f'<p class="page-title">{title} ' + esc(steuerjahr) +
                 '</p>', unsafe_allow_html=True)
     base_curr = d.get('base_currency', 'EUR')
     curr_hint = (
@@ -2631,10 +2869,15 @@ def render_overview():
         f'<div class="meta-row">'
         f'<span>Konto: <strong>{accounts_label}</strong></span>'
         f'<span>Basiswährung: <strong>{esc(base_curr)}</strong> · {esc(curr_hint)}</span>'
-        f'<span>Stand: <strong>{esc(created_at)}</strong></span>'
+        f'<span>Berechnet: <strong>{esc(created_at)}</strong></span>'
         f'</div>',
         unsafe_allow_html=True,
     )
+
+    if preview:
+        _preview_balance()
+        st.button("Annahmen und offene Optionen prüfen", icon=":material/query_stats:",
+                  on_click=_select_nav, args=('preview',), key="_ui_show_preview")
 
     kap_inv_lines_for_summary = (
         kap_inv_form.get('lines', []) if (has_etf_data and invstg_aktiv) else []
@@ -2687,6 +2930,7 @@ def render_overview():
             kap_inv_status_tone="warning" if kap_inv_has_review else "ok",
             review_items=review_items,
             so_rows=summary_so_rows,
+            is_preview=bool(preview),
         ),
         unsafe_allow_html=True,
     )
@@ -4721,7 +4965,7 @@ Buchungscodes außerhalb dieser Tabelle werden nicht stillschweigend übergangen
 
 ### Schritt 6: Währungsumrechnung
 
-{"**Konto: EUR-Basis.** Alle Beträge in `statement_of_funds` und `fifoPnlRealized × fxRateToBase` sind direkt in EUR. Es wird kein separater Tageskurs-Lookup benötigt." if base_curr == "EUR" else "**Konto: USD-Basis.** Zweistufige Umrechnung: (1) `fifoPnlRealized × fxRateToBase` → USD, (2) USD → EUR über täglichen Wechselkurs. Kurse werden primär aus EUR-Einträgen in Trades/Funds extrahiert; Lücken werden automatisch mit **EZB-Referenzkursen** gefüllt."}
+{"**Konto: EUR-Basis.** Alle Beträge in `statement_of_funds` und `fifoPnlRealized × fxRateToBase` sind direkt in EUR. Es wird kein separater Tageskurs-Lookup benötigt." if base_curr == "EUR" else "**Konto: USD-Basis.** Die App rechnet Beträge zuerst mit `fxRateToBase` in USD um und danach zum Tageskurs in EUR. EUR-Buchungen und Trades liefern die Kurse. Die App ergänzt fehlende Tage aus den eingebetteten EZB-Kursen oder, für Jahre ohne EZB-Daten, aus den Conversion Rates der XML."}
 
 | Szenario | Formel |
 |---|---|
@@ -4871,6 +5115,7 @@ def _build_excel(trade_details, trades_by_topf, export_context):
     num_fmt_eur = '#,##0.00'; num_fmt_4d = '#,##0.0000'
 
     f = export_context['final']
+    period = export_context.get('preview')
     fx_note = export_context.get('fx_review_note', '')
     partial_note = 'Vorläufig: FX-Sektion betroffener Konten fehlt' if f.get('fx_incomplete') else ''
     if partial_note:
@@ -4906,7 +5151,8 @@ def _build_excel(trade_details, trades_by_topf, export_context):
     for i, width in enumerate([22, 44, 16, 60], 1):
         ws.column_dimensions[get_column_letter(i)].width = width
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(summary_cols))
-    cell = ws.cell(row=1, column=1, value=f"ANLAGE KAP {steuerjahr} - Steuerbericht")
+    title = period['status'] if period else 'Steuerbericht'
+    cell = ws.cell(row=1, column=1, value=f"ANLAGE KAP {steuerjahr} - {title}")
     cell.font = hdr_font
     cell.fill = hdr_fill
     cell.alignment = Alignment(horizontal='left')
@@ -4918,9 +5164,19 @@ def _build_excel(trade_details, trades_by_topf, export_context):
     ]
     if partial_note:
         meta_rows.insert(0, ('Status', partial_note + '; Details im Blatt FX-Prüfhinweis'))
+    if period:
+        meta_rows.append(('Umfang', 'Nur Buchungen, ohne simulierte Schließungen'))
+        meta_rows.extend(('Berichtszeitraum', item) for item in period['periods'])
+        meta_rows.extend(('Achtung', item) for item in period['warnings'])
     for label, value in meta_rows:
         ws.cell(row=row_num, column=1, value=label)
-        ws.cell(row=row_num, column=2, value=value)
+        meta = ws.cell(row=row_num, column=2, value=value)
+        if period:
+            meta.data_type = 's'
+            ws.merge_cells(start_row=row_num, start_column=2, end_row=row_num,
+                           end_column=len(summary_cols))
+            meta.alignment = Alignment(wrap_text=True)
+            ws.row_dimensions[row_num].height = 16 * (len(value) // 95 + 1)
         for ci in range(1, len(summary_cols) + 1):
             cell = ws.cell(row=row_num, column=ci)
             cell.font = normal_font
@@ -5115,9 +5371,12 @@ def _build_excel(trade_details, trades_by_topf, export_context):
     notice.font = Font(italic=True, size=9, color="7f6000")
     notice.fill = korr_fill
     row_num = 3
-    if partial_note:
+    if partial_note or period:
         ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(cols))
-        cell = ws.cell(row=2, column=1, value=partial_note + '; siehe FX-Prüfhinweis')
+        notes = [period['status']] if period else []
+        if partial_note:
+            notes.append(partial_note + '; siehe FX-Prüfhinweis')
+        cell = ws.cell(row=2, column=1, value=' · '.join(notes))
         cell.font = Font(bold=True, size=11, color='9c0006')
         cell.fill = loss_fill
     for topf_key in EXPORT_TOPF_ORDER:
@@ -5559,7 +5818,13 @@ def _build_text_report():
         f"\nPRÜFFALL: {n['title']}\n  {n['body']}\n"
         for n in prueffall_notices if n['id'] != 'fx_currency_unresolved'
     )
-    report_text = f"""ANLAGE KAP {steuerjahr} - Steuerbericht
+    title = 'Steuerbericht'
+    if preview:
+        title = '\n'.join([
+            preview['status'], *preview['periods'], *preview['warnings'],
+            'Nur gebuchte Werte, ohne simulierte Schließungen.',
+        ])
+    report_text = f"""ANLAGE KAP {steuerjahr} - {title}
 Erstellt: {created_at}
 Basiswährung: {d.get('base_currency', 'USD')}
 {fx_review_text}{prueffall_export}
@@ -5582,7 +5847,7 @@ TOPF 2: SONSTIGES (inkl. Termingeschäfte){fx_partial_suffix}
   Saldo Sonstiges:       {fmt_de(final['topf_2']):>14} EUR
 {topf2_detail_export}{special_products_export}{fx_export}{sh_export}{ttax_export}{prior_wht_export}{inv_export}
 ═══════════════════════════════════════════════════
-ANLAGE KAP EINTRAGUNGEN
+ANLAGE KAP {"ZWISCHENSTAND" if preview else "EINTRAGUNGEN"}
 {"" if abs(final['zeile_7']) <= 0.01 else f"  Zeile 7 (inländischer Steuerabzug): {fmt_de(final['zeile_7']):>7} EUR" + chr(10) + f"  Zeile 37 (Kapitalertragsteuer): {fmt_de(final['zeile_37']):>10} EUR" + chr(10) + f"  Zeile 38 (Solidaritätszuschlag): {fmt_de(final['zeile_38']):>9} EUR" + chr(10)}
   Zeile 19 (Netto):      {fmt_de(final['zeile_19']):>14} EUR{fx_partial_suffix}
   Zeile 20 (Aktiengewinne): {fmt_de(final['zeile_20']):>11} EUR
@@ -5682,6 +5947,7 @@ def _build_exports():
 
     export_context = {
         'final': final,
+        'preview': preview,
         'fx_review_note': fx_review_text,
         'base_currency': d.get('base_currency', 'USD'),
         'created_at': created_at,
@@ -5727,7 +5993,16 @@ def _build_exports():
 
 def render_export():
     st.markdown('<p class="page-title">Export</p>', unsafe_allow_html=True)
+    provisional = bool(preview or final['fx_incomplete'])
+    filename = f"steuerbericht_{steuerjahr}"
+    if preview:
+        filename += '_teiljahr'
+    if final['fx_incomplete']:
+        filename += '_vorlaeufig_fx_offen'
     st.caption(
+        "Vorläufiger Zwischenstand der Buchungen. Die Steuerschätzung und "
+        "simulierte Glattstellungen sind in den Exporten nicht enthalten."
+        if preview else
         "Excel mit Einzelnachweisen je Topf, Textreport zum Kopieren. Beide "
         "enthalten dieselben finalen Werte wie die Übersicht."
     )
@@ -5737,8 +6012,8 @@ def render_export():
         '<div class="notice transparenz">'
         '<div class="notice-title">Formularwerte und Detailwerte sind zwei '
         'verschiedene Ebenen</div>'
-        '<strong>Nach Klärung offener Prüffälle</strong> gelten die Werte aus der '
-        'Übersicht, dem Excel-Blatt „Zusammenfassung“ und dem Textreport. '
+        'Die Übersicht, das Excel-Blatt „Zusammenfassung“ und der Textreport '
+        'zeigen dieselben Formularwerte. '
         '<strong>Für die Kontrolle</strong> folgen darunter die Summen der '
         'einzelnen Trades, Korrekturen und Zuflüsse. Diese Detail-Summen '
         'dürfen von den Formularwerten abweichen.'
@@ -5780,10 +6055,10 @@ def render_export():
         st.warning(exports['xlsx_error'])
     elif exports['xlsx'] is not None:
         st.download_button(
-            label=(f"{'Vorläufigen Teilbericht' if final['fx_incomplete'] else 'Steuerbericht'} als Excel herunterladen "
+            label=(f"{'Vorläufigen Teilbericht' if provisional else 'Steuerbericht'} als Excel herunterladen "
                    f"({exports['n_details']} Detailpositionen)"),
             data=exports['xlsx'],
-            file_name=f"steuerbericht_{steuerjahr}{'_vorlaeufig_fx_offen' if final['fx_incomplete'] else ''}.xlsx",
+            file_name=filename + '.xlsx',
             mime=("application/vnd.openxmlformats-officedocument."
                   "spreadsheetml.sheet"),
             use_container_width=True,
@@ -5791,9 +6066,9 @@ def render_export():
 
     section_title("Textreport")
     st.download_button(
-        label='Vorläufigen Textreport herunterladen' if final['fx_incomplete'] else 'Textreport herunterladen',
+        label='Vorläufigen Textreport herunterladen' if provisional else 'Textreport herunterladen',
         data=exports['txt'],
-        file_name=f"steuerbericht_{steuerjahr}{'_vorlaeufig_fx_offen' if final['fx_incomplete'] else ''}.txt",
+        file_name=filename + '.txt',
         mime="text/plain",
         use_container_width=True,
     )
@@ -5805,6 +6080,7 @@ def render_export():
 
 _PAGE_RENDERERS = {
     'overview': render_overview,
+    'preview': render_preview,
     'kap': render_kap,
     'kap_inv': render_kap_inv,
     'anlage_so': render_anlage_so,
@@ -5812,6 +6088,14 @@ _PAGE_RENDERERS = {
     'rechenwege': render_rechenwege,
     'export': render_export,
 }
+
+if preview:
+    st.markdown(notice_html({
+        'class': 'prueffall', 'title': preview['status'],
+        'body': ' '.join(preview['warnings'] + [
+            'Nur die geladenen Buchungen zählen. Es erfolgt keine Hochrechnung bis Jahresende.',
+        ]),
+    }), unsafe_allow_html=True)
 
 if final['fx_incomplete']:
     st.markdown(notice_html({

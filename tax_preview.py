@@ -1,0 +1,312 @@
+"""Indicative tax on booked capital income and hypothetical option closes.
+
+An OpenPositions snapshot is a stock, never a stream of income. Only the
+latest statement per account can supply it. Neither estimates nor simulated
+closes are written back to the filing values.
+"""
+
+from collections import Counter, defaultdict
+from datetime import date, timedelta
+from math import floor, isclose, isfinite
+
+import calculate_tax_report as core
+from ibkr_dates import parse_ibkr_date, statement_gaps
+
+_CASH_INDICES = {'SPX', 'DAX', 'ESTX50', 'SMI'}
+
+
+def _date_label(day):
+    return date.fromisoformat(day).strftime('%d.%m.%Y')
+
+
+def _number(row, field):
+    try:
+        value = float(row[field])
+    except (ValueError, KeyError, TypeError):
+        return None
+    return value if isfinite(value) else None
+
+
+def _leg(row, end, base, usd_rates, sales):
+    """Signed EUR liquidation cash and incremental Topf 2, per entire leg."""
+    day = parse_ibkr_date(row.get('reportDate'))
+    expiry = parse_ibkr_date(row.get('expiry'))
+    # A Sunday statement can contain Friday's closing prices.
+    last_weekday = end - timedelta(days=max(0, end.weekday() - 4))
+    if not day or not last_weekday <= day <= end or not expiry or expiry < end:
+        raise ValueError("Kursdatum unpassend oder Option abgelaufen")
+    qty = _number(row, 'position')
+    strike = _number(row, 'strike')
+    pc = row.get('putCall')
+    mult = _number(row, 'multiplier')
+    if (not qty or not qty.is_integer() or strike is None or pc not in ('P', 'C')
+            or not mult or mult <= 0 or not row.get('conid')):
+        raise ValueError("Kontraktdaten fehlen")
+    if row.get('side') and row['side'].lower() != ('short' if qty < 0 else 'long'):
+        raise ValueError("Positionsrichtung widersprüchlich")
+
+    currency = row.get('currency')
+    fx = 1.0 if currency == base else _number(row, 'fxRateToBase')
+    if currency == 'EUR':
+        fx = 1.0
+    elif base == 'USD' and fx:
+        fx *= usd_rates.get(day, 0)
+    if not currency or not fx or fx <= 0 or not isfinite(fx):
+        raise ValueError("kein Kurs nach EUR")
+
+    price = _number(row, 'markPrice')
+    basis = _number(row, 'costBasisMoney')
+    pnl = _number(row, 'fifoPnlUnrealized')
+    if price is None or price < 0 or basis is None or pnl is None:
+        raise ValueError("Marktpreis, Kostenbasis oder Ergebnis fehlt")
+    value = qty * mult * price
+    reported = _number(row, 'positionValue') if row.get('positionValue') else value
+    if (reported is None or not isfinite(value * fx) or not isfinite(pnl * fx)
+            or (qty > 0 and basis < 0)
+            or not isclose(value, reported, abs_tol=0.02)
+            or not isclose(value - basis, pnl, abs_tol=0.02)):
+        raise ValueError("Marktwert, Kostenbasis und Ergebnis widersprechen sich")
+
+    premium = 0.0
+    if qty < 0:
+        lots = sales[(row['assetCategory'], row['conid'], currency)]
+        if (not isclose(sum(lot['quantity'] for lot in lots), -qty)
+                or any(not lot['date'] or lot['date'] > day.isoformat() for lot in lots)):
+            raise ValueError("Eröffnungsverkauf nicht belegt, ggf. Vorjahres-XML ergänzen")
+        premium = sum(lot['premium_eur'] for lot in lots)
+    # The short premium was already taxed on receipt, possibly last year.
+    return {
+        'qty': qty, 'strike': strike, 'pc': pc, 'day': day.isoformat(),
+        'symbol': row.get('symbol') or row['conid'], 'premium': premium,
+        'cash': value * fx, 'pnl': pnl * fx, 'delta': (value if qty < 0 else pnl) * fx,
+        'fx': fx, 'multiplier': mult,
+    }
+
+
+def _pattern(legs):
+    """Describe exact leg ratios, without inferring an order or intent."""
+    if len(legs) == 1:
+        return 'Short' if legs[0]['qty'] < 0 else 'Long'
+    strikes = [leg['strike'] for leg in legs]
+    qty = [leg['qty'] for leg in legs]
+    if len({leg['pc'] for leg in legs}) == 1:
+        if len(legs) == 2 and strikes[0] < strikes[1] and sum(qty) == 0:
+            return 'Vertikaler Spread'
+        if (len(legs) == 3 and strikes[0] < strikes[1] < strikes[2]
+                and isclose(strikes[1] - strikes[0], strikes[2] - strikes[1])
+                and qty == [qty[0], -2 * qty[0], qty[0]]):
+            return 'Butterfly'
+    return 'Optionsgruppe'
+
+
+def _split_box(legs):
+    """Isolate balanced synthetic forwards, leaving unrelated strikes alone."""
+    strikes = defaultdict(dict)
+    for leg in legs:
+        pair = strikes[leg['strike']]
+        if leg['pc'] in pair:
+            raise ValueError("mehrdeutiger Kontrakt am selben Strike")
+        pair[leg['pc']] = leg['qty']
+    pairs = {k: p for k, p in strikes.items() if p.get('C', 0) * p.get('P', 0) < 0}
+    calls = [p['C'] for p in pairs.values()]
+    if not calls or not min(calls) < 0 < max(calls):
+        return [], legs
+    if sum(calls) or any(p['C'] != -p['P'] for p in pairs.values()):
+        raise ValueError("Box wegen abweichender Mengen nicht eindeutig abgrenzbar")
+    return ([leg for leg in legs if leg['strike'] in pairs],
+            [leg for leg in legs if leg['strike'] not in pairs])
+
+
+def _trading_class(row):
+    # SPX and SPXW have different settlement times. Eurex: 'C OESX ...'.
+    words = row['symbol'].split()
+    if words and words[0] in ('C', 'P'):
+        words = words[1:]
+    return words[0] if words else ''
+
+
+def _option_groups(account, latest, lots):
+    rows = latest.get('open_options')
+    if rows is None:
+        return [], ['Open Positions fehlt'], False
+    if not rows:
+        return [], [], False
+    sales = defaultdict(list)
+    for lot in lots:
+        sales[(lot['category'], lot['conid'], lot['currency'])].append(lot)
+    # LOT rows describe the same holdings. Never add them to SUMMARY.
+    summaries = [r for r in rows if r.get('levelOfDetail') == 'SUMMARY']
+    ids = Counter(r['conid'] for r in summaries)
+    missing = {(r['underlyingSymbol'], r['expiry']) for r in rows if r['conid'] not in ids}
+    issues = ['Positionen ohne SUMMARY'] if missing else []
+    # Incomplete grouping fields can otherwise turn three legs of a box
+    # into a spurious set of individually selectable positions.
+    missing.update((r['underlyingSymbol'], r['expiry']) for r in summaries if not r['symbol'])
+    end = date.fromisoformat(latest['to_date'])
+    base = latest['currency']
+    rates = {}
+    if base == 'USD':
+        rates = core.fetch_ecb_rates(end.year)
+        rates.update(core.usd_conversion_rates(latest['rates'], end.year))
+
+    grouped = defaultdict(list)
+    for row in summaries:
+        key = (row['underlyingSymbol'], row['expiry'], row['assetCategory'],
+               _trading_class(row))
+        grouped[key].append(row)
+    groups = []
+    settlement_unknown = False
+    for key, positions in sorted(grouped.items()):
+        underlying, expiry, category, trading_class = key
+        index_due = (category == 'OPT' and underlying in _CASH_INDICES
+                     and expiry[:4] == str(end.year))
+        try:
+            if (not underlying or not trading_class or (underlying, expiry) in missing
+                    or any(ids[r['conid']] != 1 for r in positions)):
+                raise ValueError("Bestand unvollständig oder mehrdeutig")
+            legs = [_leg(r, end, base, rates, sales) for r in positions]
+            if (len({(r['underlyingConid'], r['currency']) for r in positions}) > 1
+                    or len({(leg['day'], leg['fx'], leg['multiplier']) for leg in legs}) > 1):
+                raise ValueError("abweichende Kontraktdaten oder Kurse")
+            legs.sort(key=lambda leg: (leg['strike'], leg['pc']))
+            box, others = _split_box(legs)
+        except ValueError as exc:
+            issues.append(f"{underlying or '?'} {expiry} · {exc}")
+            if (index_due and expiry >= latest['to_date'] and len(positions) >= 4
+                    and {r['putCall'] for r in positions} >= {'P', 'C'}):
+                settlement_unknown = True
+            continue
+        for members in (box, others):
+            if not members:
+                continue
+            is_box = members is box
+            group = {
+                'account': account, 'underlying': underlying, 'expiry': expiry,
+                'trading_class': trading_class,
+                'pattern': 'Box-Spread' if is_box else _pattern(members),
+                'legs': members, 'expires_this_year': expiry[:4] == str(end.year),
+                'is_box': is_box,
+            }
+            for field in ('cash', 'pnl', 'delta', 'premium'):
+                group[field] = sum(leg[field] for leg in members)
+            if is_box and index_due:
+                # Cash-settled index box: sum(q * (S - K)) = -sum(q * K).
+                # Replace today's liquidation value by the fixed payoff.
+                payoff = -sum(leg['qty'] * leg['strike'] for leg in box if leg['pc'] == 'C')
+                group['settlement'] = (payoff * box[0]['multiplier'] * box[0]['fx']
+                                       + group['delta'] - group['cash'])
+            groups.append(group)
+    return groups, issues, settlement_unknown
+
+
+def build_context(accounts, reports):
+    """Sorted, validated statements for the accounts in the computation."""
+    periods = []
+    ends = set()
+    warnings = []
+    partial = False
+    for account, entries in sorted(accounts.items()):
+        end = entries[-1]['to_date']
+        year = int(end[:4])
+        spans = [(e['from_date'], e['to_date']) for e in entries
+                 if e['to_date'][:4] == end[:4]]
+        gaps, before_year_end = statement_gaps(spans, year, entries[-1].get('opened'))
+        partial |= before_year_end or bool(gaps)
+        for start, stop in gaps:
+            warnings.append(f"{account} · Zeitraum {start:%d.%m.%Y} bis {stop:%d.%m.%Y} "
+                            "nicht im Export. Bitte auf fehlende Buchungen prüfen.")
+        ends.add(end)
+        periods.append(f"{account} · " + ', '.join(
+            f"{_date_label(start)} – {_date_label(stop)}" for start, stop in spans
+        ))
+    if not partial:
+        return None
+
+    dates = ', '.join(_date_label(day) for day in sorted(ends))
+    if len(ends) > 1:
+        warnings.append("Die Konten haben unterschiedliche Stichtage.")
+    groups, issues = [], []
+    settlement_unknown = False
+    for (account, entries), report in zip(sorted(accounts.items()), reports):
+        positions, problems, unknown = _option_groups(
+            account, entries[-1], report['audit']['open_short_lots'],
+        )
+        settlement_unknown |= unknown
+        groups.extend(positions)
+        issues.extend(f"{account} · {problem}" for problem in problems)
+    if any(g['expires_this_year'] and 'settlement' not in g for g in groups):
+        warnings.append("Optionen laufen noch im Steuerjahr aus. Verfall, Ausübung "
+                        "und Andienung können die Werte auch ohne Handel ändern.")
+    if settlement_unknown:
+        warnings.append("Mögliche Index-Box mit Verfall im Steuerjahr nicht bewertbar. "
+                        "Der Steuereffekt der Glattstellungen bleibt offen.")
+    return {
+        'dates': dates, 'periods': periods, 'warnings': warnings,
+        'groups': sorted((g for g in groups if 'settlement' not in g),
+                         key=lambda group: group['delta']),
+        'pending': [g for g in groups if 'settlement' in g],
+        'settlement_unknown': settlement_unknown,
+        'issues': issues,
+        'status': f"Teiljahr · {dates} · Vorläufig, nicht zur Abgabe",
+    }
+
+
+def estimate(final, settings, delta=0.0):
+    """Simple §32d estimate, no church tax, no personal-rate income."""
+    if final['fx_incomplete']:
+        return None
+    # Stock losses cannot reduce premiums or other non-stock gains.
+    stocks = max(0, final['topf_1'] - settings.get('stock_loss', 0))
+    other = (final['topf_2'] + final['zeile_7'] + final['etf_net_taxable']
+             + delta - settings.get('other_loss', 0))
+    available = max(0, stocks + other)
+    taxable = max(0, available - settings.get('allowance', 0))
+    gross = taxable * core.GERMAN_KEST_RATE
+    credit = min(gross, max(0, final['quellensteuer']))
+    tax = gross - credit
+    # §4 SolzG: drop fractions of a cent.
+    soli = floor(tax * 5.5 + 1e-9) / 100
+    withheld = final['zeile_37'] + final['zeile_38']
+    return {
+        'available': available, 'taxable': taxable, 'tax': tax, 'soli': soli, 'credit': credit,
+        'withheld': withheld, 'balance': round(tax + soli - withheld, 2),
+    }
+
+
+def compare(final, context, settings, blockers=()):
+    """Compare each group and the combined selection to one common baseline."""
+    settlement = sum(g['settlement'] for g in context['pending'])
+    booked = None if blockers else estimate(final, settings)
+    baseline = (estimate(final, settings, settlement)
+                if booked and not context.get('settlement_unknown') else None)
+
+    def scenario(delta):
+        if baseline is None:
+            return None
+        result = estimate(final, settings, settlement + delta)
+        result['difference'] = round(result['balance'] - baseline['balance'], 2)
+        result['offset'] = min(max(0, -delta), baseline['available'])
+        result['excess'] = max(0, -delta - result['offset'])
+        return result
+
+    selected = set(settings.get('groups', []))
+    chosen_legs = set(settings.get('legs', []))
+    groups, legs = [], []
+    for index, group in enumerate(context['groups']):
+        groups.append(dict(group, scenario=scenario(group['delta'])))
+        legs.extend(dict(leg, group=index) for leg in group['legs'])
+    chosen = [leg for i, leg in enumerate(legs)
+              if leg['group'] in selected or
+              (i in chosen_legs and not groups[leg['group']]['is_box'])]
+    delta = sum(leg['delta'] for leg in chosen)
+    # Groups are sorted by change in Topf 2. Compare only positions which
+    # can actually be held beyond year-end.
+    impact = next((i for i, g in enumerate(groups) if not g['expires_this_year']
+                   and g['scenario'] and g['scenario']['difference'] < 0), None)
+    return {
+        **context, 'groups': groups, 'legs': legs, 'baseline': baseline,
+        'booked': booked, 'settlement': settlement, 'blockers': blockers,
+        'chosen': chosen, 'cash': sum(leg['cash'] for leg in chosen),
+        'delta': delta, 'scenario': scenario(delta),
+        'impact': impact,
+    }
