@@ -32,6 +32,7 @@ import extract_ibkr_data
 import calculate_tax_report
 import ui_model
 from etf_classification import (
+    PRODUCT_CLASSIFICATION_EVIDENCE,
     classification_catalog_to_csv,
     get_classification,
     get_classification_catalog,
@@ -1252,6 +1253,12 @@ def merge_report_data(reports):
         merged_all_etfs.update(r.get('all_traded_etf_isins', []))
     merged['all_traded_etf_isins'] = sorted(merged_all_etfs)
     merged['anlage_so_overrides_applied'] = list(reports[0].get('anlage_so_overrides_applied', []))
+    # Jedes Konto bekommt dieselbe Eingabe; Union statt reports[0], damit ein
+    # Konto ohne den Eintrag die Zuordnung nicht verschluckt.
+    merged['no_invstg_overrides_applied'] = sorted({
+        isin for r in reports
+        for isin in (r.get('no_invstg_overrides_applied') or [])
+    })
     merged_review_items = {}
     for r in reports:
         for item in r.get('classification_review_items', []) or []:
@@ -1550,6 +1557,19 @@ def render_classification_catalog(
             for label, url in selected['product_sources']
         )
         st.markdown(f"**Produktbeleg:** {product_links}")
+    elif selected.get('evidence_status') == 'user_assigned':
+        st.caption(
+            "Manuelle Zuordnung aus dem Bereich Prüffälle; so wird das "
+            "Produkt berechnet. Ein produktindividueller Beleg ist nicht "
+            "hinterlegt."
+        )
+    elif selected.get('evidence_status') == 'user_confirmation_required':
+        st.caption(
+            "Nicht im Katalog klassifiziert. Wie das Produkt berechnet wird, "
+            "hängt von der Bestätigung der Fondsart im Bereich Anlage "
+            "KAP-INV, einer Zuordnung im Bereich Prüffälle oder dem "
+            "Schalter InvStG-Klassifizierung ab."
+        )
     else:
         st.caption(
             "Feste, aktiv berechnete Katalogzuordnung – kein Prüffall und keine "
@@ -1773,6 +1793,7 @@ def _domain(dataset_id):
         'toggles': ui_model.default_toggles(),
         'etf_overrides': {},
         'anlage_so_overrides': [],
+        'no_invstg_overrides': [],
     })
 
 
@@ -1921,6 +1942,7 @@ _requested_key = ui_model.build_input_key(
     _dom['toggles'].get('fx_margin', True),
     _dom['toggles'].get('dba_beta', False),
     _dom.get('anlage_so_overrides', []),
+    _dom.get('no_invstg_overrides', []),
 )
 
 
@@ -2083,6 +2105,8 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                             'fx_margin', True),
                         dba_wht_beta_enabled=dom['toggles'].get(
                             'dba_beta', False),
+                        no_invstg_overrides=dom.get(
+                            'no_invstg_overrides', []),
                     )
                     if reports and d_acct.get('base_currency') != \
                             reports[0].get('base_currency'):
@@ -2446,7 +2470,11 @@ with _toggle_slot:
             "InvStG-Klassifizierung (KAP-INV)",
             "ETFs als Investmentfonds nach InvStG: separate Meldung auf "
             "Anlage KAP-INV mit Teilfreistellung je Fondsart. Deaktivieren "
-            "behandelt alle ETFs wie normale Aktien auf Anlage KAP.",
+            "behandelt alle ETFs wie normale Aktien auf Anlage KAP. Nicht "
+            "für ETCs oder ETNs gedacht: Solche ohne physische Deckung oder "
+            "ohne Lieferanspruch im Bereich Prüffälle als Kein "
+            "Investmentfonds zuordnen (Topf 2), physisch hinterlegte ETCs "
+            "mit Lieferanspruch dort ggf. als Anlage SO.",
             "meldet Fondswerte auf Anlage KAP-INV und berücksichtigt die "
             "hinterlegte Teilfreistellung; ohne die Methode laufen die "
             "Werte über Anlage KAP.",
@@ -3138,8 +3166,10 @@ def _render_kap_sonderprodukte():
         for isin, info in sorted(no_invstg_summary.items(),
                                  key=lambda x: x[1].get('ticker', '')):
             realized = info.get('gain', 0) + info.get('loss', 0)
+            ticker_cell = esc(info.get('ticker', isin)) + (
+                " (manuell)" if info.get('manual') else "")
             special_table += (
-                f"| {info.get('ticker', isin)} | {isin} | "
+                f"| {ticker_cell} | {isin} | "
                 f"{fmt_de(realized)} | {fmt_de(info.get('tageskurs', 0))} | "
                 f"{fmt_de(info.get('div', 0))} | "
                 f"{fmt_de(info.get('wht_reported', 0))} | "
@@ -3251,7 +3281,12 @@ def _render_etf_confirmation_widgets():
             "KAP-INV-Formularzeile. Fondsart wählen und ausdrücklich "
             "bestätigen: Aktienfonds (mind. 51% Aktienquote, 30% TFS), "
             "Mischfonds (mind. 25%, 15% TFS), Immobilienfonds (60% TFS), "
-            "Auslands-Immobilienfonds (80% TFS)."
+            "Auslands-Immobilienfonds (80% TFS). Ist ein Produkt gar kein "
+            "Investmentfonds, etwa ein ETC oder ETN als "
+            "Schuldverschreibung, es nicht hier bestätigen, sondern im "
+            "Bereich Prüffälle zuordnen: ohne physische Deckung oder ohne "
+            "Lieferanspruch als Kein Investmentfonds, physisch hinterlegt "
+            "mit Lieferanspruch ggf. als Anlage SO."
         ),
         'target': None,
     }, show_target=False), unsafe_allow_html=True)
@@ -3689,23 +3724,89 @@ def render_anlage_so():
 
 # ── Renderer: Prüffälle ──────────────────────────────────────────────────────
 
+def _override_product_label(isin):
+    """Anzeigename fuer die manuellen Zuordnungen: Katalog, sonst Symbol und
+    Bezeichnung aus dem Export, sonst die ISIN."""
+    info = get_etf_info(isin)
+    if info:
+        name = info.get('name', '')
+        return (f"{info['ticker']} - {name} ({isin})" if name
+                else f"{info['ticker']} ({isin})")
+    for row in d.get('trade_details', []) or []:
+        # Nur Wertpapierzeilen: Stillhalter-Zeilen tragen die ISIN des
+        # Basiswerts, aber Optionssymbol und Prämientext.
+        if (row.get('assetCategory') == 'STK'
+                and (row.get('isin') or '').strip() == isin
+                and row.get('symbol')):
+            desc = row.get('description', '')
+            return (f"{row['symbol']} - {desc} ({isin})" if desc
+                    else f"{row['symbol']} ({isin})")
+    fb = (etf_by_isin.get(isin) or anlage_so.get('by_isin', {}).get(isin)
+          or no_invstg_summary.get(isin) or {})
+    ticker = fb.get('ticker', isin[:12])
+    name = fb.get('name', '')
+    return f"{ticker} - {name} ({isin})" if name else f"{ticker} ({isin})"
+
+
+def _render_no_invstg_override_picker():
+    """Manuelle Zuordnung "Kein Investmentfonds" fuer nicht katalogisierte
+    Produkte (ETC/ETN als Schuldverschreibung ohne Lieferanspruch). Wirkt im
+    Compute-Schritt wie die Katalogklasse no_invstg: Anlage KAP, Topf 2."""
+    all_traded_etf_isins = d.get('all_traded_etf_isins', [])
+    so_selected = set(_dom.get('anlage_so_overrides', []))
+    selectable = sorted(
+        isin for isin in all_traded_etf_isins
+        if isin
+        # Nur nicht katalogisierte Produkte: belegte Katalogzuordnungen
+        # gehen vor. Eine Anlage-SO-Auswahl schliesst diese aus.
+        and get_classification(isin) is None
+        and isin not in so_selected
+    )
+    cleaned = [i for i in _dom.get('no_invstg_overrides', [])
+               if i in selectable]
+    if cleaned != list(_dom.get('no_invstg_overrides', [])):
+        _dom['no_invstg_overrides'] = cleaned
+    if not selectable:
+        return
+
+    section_title("Kein Investmentfonds · manuelle Zuordnung")
+    st.caption(
+        "Für Produkte, die IBKR als ETF führt, die aber kein "
+        "Investmentfonds sind: ETCs und ETNs, die als Schuldverschreibung "
+        "ausgegeben sind und nicht physisch gedeckt sind oder keinen "
+        "Lieferanspruch verbriefen, etwa swapbasierte Rohstoff-ETCs. "
+        "Ausgewählte Produkte werden aus KAP-INV entfernt und in Anlage "
+        "KAP, Topf 2 berechnet (Ergebnis in Zeile 19, darin enthaltene "
+        "Verluste zusätzlich in Zeile 22, keine Teilfreistellung). Nicht "
+        "für US-Personengesellschaften (LP) verwenden. ETCs, deren "
+        "Emittent das Kapital nahezu vollständig in den hinterlegten "
+        "Rohstoff anlegt und nur Lieferung oder Auszahlung des "
+        "Verkaufserlöses schuldet, gehören ggf. in Anlage SO (Auswahl "
+        "unten). Die Auswahl ändert die Berechnung und löst einen Neulauf "
+        "aus."
+    )
+    nv_key = f"_ui_nv_overrides_{_dataset_id[:12]}"
+
+    def _sync_nv():
+        _dom['no_invstg_overrides'] = list(st.session_state[nv_key])
+
+    st.multiselect(
+        "Produkte als Kein Investmentfonds (Anlage KAP, Topf 2) behandeln",
+        options=selectable,
+        default=cleaned,
+        format_func=_override_product_label,
+        key=nv_key,
+        on_change=_sync_nv,
+        placeholder="Produkte auswählen",
+    )
+
+
 def _render_so_override_picker():
     """Manuelle Anlage-SO-Zuordnung (Issue #51). Lebt bewusst im immer
     sichtbaren Prueffall-Bereich: ohne bestehendes SO-Ergebnis waere der
     Anlage-SO-Bereich sonst nie erreichbar."""
     all_traded_etf_isins = d.get('all_traded_etf_isins', [])
-    so_lookup = anlage_so.get('by_isin', {})
-
-    def _so_label(isin):
-        info = get_etf_info(isin)
-        if info:
-            name = info.get('name', '')
-            return (f"{info['ticker']} - {name} ({isin})" if name
-                    else f"{info['ticker']} ({isin})")
-        fb = etf_by_isin.get(isin) or so_lookup.get(isin) or {}
-        ticker = fb.get('ticker', isin[:12])
-        name = fb.get('name', '')
-        return f"{ticker} - {name} ({isin})" if name else f"{ticker} ({isin})"
+    nv_selected = set(_dom.get('no_invstg_overrides', []))
 
     selectable = sorted(
         isin for isin in all_traded_etf_isins
@@ -3714,6 +3815,10 @@ def _render_so_override_picker():
         # Nur ETCs (no_invstg) und unklassifizierte ETFs: InvStG-Fonds
         # gehoeren nach §20 EStG, nicht §23 EStG.
         and get_classification(isin) in ('no_invstg', None)
+        # Bereits als Kein Investmentfonds (Topf 2) zugeordnet: dort abwaehlen.
+        and isin not in nv_selected
+        # Produktbelegt ohne Lieferanspruch (z.B. BRNT/AIGI): kein SO-Kandidat.
+        and isin not in PRODUCT_CLASSIFICATION_EVIDENCE
     )
     # Overrides bereinigen, deren ISIN im aktuellen Datensatz fehlt.
     cleaned = [i for i in _dom.get('anlage_so_overrides', [])
@@ -3728,8 +3833,12 @@ def _render_so_override_picker():
         "Nur für physische Edelmetall-ETCs mit Lieferanspruch (BFH VIII R "
         "35/14, VIII R 4/15). Ausgewählte Produkte werden aus KAP-INV "
         "entfernt und auf Anlage SO (§23 EStG) mit 1-Jahres-Frist "
-        "berechnet. Die Auswahl ändert die Berechnung und löst einen "
-        "Neulauf aus."
+        "berechnet. Voraussetzung nach BMF-Schreiben vom 14.05.2025 Rn. 57: "
+        "Der Emittent muss das Kapital nahezu vollständig in den Rohstoff "
+        "anlegen und schuldet nur dessen Lieferung oder den Erlös aus "
+        "dessen Verkauf. Swapbasierte oder nicht physisch gedeckte ETCs "
+        "gehören nicht hierher, sondern zu Kein Investmentfonds (oben). "
+        "Die Auswahl ändert die Berechnung und löst einen Neulauf aus."
     )
     so_key = f"_ui_so_overrides_{_dataset_id[:12]}"
 
@@ -3740,7 +3849,7 @@ def _render_so_override_picker():
         "Produkte als Anlage SO (§23 EStG) behandeln",
         options=selectable,
         default=cleaned,
-        format_func=_so_label,
+        format_func=_override_product_label,
         key=so_key,
         on_change=_sync_so,
         placeholder="Produkte auswählen",
@@ -3826,6 +3935,7 @@ def render_prueffaelle():
         render_notices(ordered, show_target=True)
 
     _render_partnership_details()
+    _render_no_invstg_override_picker()
     _render_so_override_picker()
 
 
@@ -4215,7 +4325,19 @@ def _render_catalogs():
     )
     traded_product_isins = d.get('all_traded_etf_isins', []) or []
     if traded_product_isins:
-        report_catalog_rows = get_classification_catalog(traded_product_isins)
+        # Rangfolge wie in der Engine: Anlage SO vor Kein Investmentfonds.
+        manual_classifications = {
+            isin: 'no_invstg'
+            for isin in d.get('no_invstg_overrides_applied', []) or []
+        }
+        manual_classifications.update({
+            isin: 'anlage_so'
+            for isin in d.get('anlage_so_overrides_applied', []) or []
+        })
+        report_catalog_rows = get_classification_catalog(
+            traded_product_isins,
+            manual_classifications=manual_classifications,
+        )
         report_kap_inv_count = sum(
             row.get('tax_route') == 'Anlage KAP-INV'
             for row in report_catalog_rows)
@@ -4228,7 +4350,8 @@ def _render_catalogs():
             f"Davon laufen {report_kap_inv_count} über Anlage KAP-INV "
             f"und {len(report_catalog_rows) - report_kap_inv_count} "
             "über einen anderen Steuerpfad. Unbekannte ISINs bleiben "
-            "ausdrücklich unklassifiziert."
+            "ausdrücklich unklassifiziert, solange sie nicht im Bereich "
+            "Prüffälle manuell zugeordnet sind."
         )
         render_classification_catalog(
             report_catalog_rows,
@@ -4633,7 +4756,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 |---|---|---|---|
 | `STK` | `COMMON` / `REIT` / `ADR` | Aktienveräußerung (§20 Abs. 2 Nr. 1) | **Topf 1** |
 | `STK` | `ETF` (InvStG-Fonds) | Investmentfonds (InvStG §2) | **KAP-INV** (optional) |
-| `STK` | `ETF` (no\\_invstg, z.B. VXX/FNGU-ETNs) | Schuldverschreibung, kein Investmentfonds i.S.d. InvStG | **Topf 2** |
+| `STK` | `ETF` (no\\_invstg, z.B. VXX/FNGU-ETNs, swapbasierte Rohstoff-ETCs wie BRNT/AIGI, oder manuell als Kein Investmentfonds zugeordnet) | Schuldverschreibung, kein Investmentfonds i.S.d. InvStG (§20 Abs. 2 S. 1 Nr. 7 EStG); bei Rohstoff-ETCs ohne physische Deckung oder ohne Lieferanspruch nach BMF-Schreiben vom 14.05.2025 Rn. 48 und 57 | **Topf 2** |
 | `STK` | `ETF` (katalogisierte Personengesellschaft, derzeit USO/UNG) | §1 Abs. 3 Nr. 2 InvStG (kein InvStG); pragmatisch nach realisierten IBKR-Werten (§20 EStG); QSt nicht automatisch in Z. 41 | **Topf 2** (mit K-1/K-3-Prüfhinweis) |
 | `OPT` | | Termingeschäft, Option (§20 Abs. 2 Nr. 3) | Topf 2 |
 | `FUT` | | Termingeschäft, Future (§20 Abs. 2 Nr. 3) | Topf 2 |
@@ -4646,7 +4769,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 
 Kategorien außerhalb dieser Tabelle werden nicht stillschweigend verworfen: Taucht eine unbekannte `assetCategory` mit einem Ergebnis auf, meldet das Tool sie als Prüffall.
 
-**InvStG-Klassifizierung (optional):** ETFs mit `subCategory="ETF"` werden gegen die belegte Produkttabelle geprüft. Maßgeblich ist §1 Abs. 2 InvStG i.V.m. dem Investmentvermögensbegriff des §1 Abs. 1 KAGB; das geltende Recht verlangt keine Risikomischung. Passive Single-Asset-/Grantor-Trusts wie GLD oder IBIT und registrierte Closed-End-Funds werden deshalb nach der hier vertretenen Auffassung als Investmentfonds behandelt; die Einordnung ist nicht höchstrichterlich geklärt (Gegenauffassung: transparente Behandlung als anteiliges Wirtschaftsgut nach §23 EStG). Ohne verbindlich belegte Kapitalbeteiligungsquote gilt 0% Teilfreistellung; eine fortlaufende Quote über 50% führt zum Aktienfonds mit 30%, über 25% zum Mischfonds mit 15% (§2 Abs. 6, 7 InvStG). Produkte ohne bestätigte Fondsart bleiben aus den KAP-INV-Formularzeilen ausgeschlossen, bis die Fondsart im Bereich Anlage KAP-INV ausdrücklich bestätigt wird; bis dahin erscheinen sie dort als Prüffall. Katalogisierte Limited Partnerships (derzeit USO und UNG) sind dagegen nach §1 Abs. 3 Nr. 2 InvStG vom InvStG ausgeschlossen. Damit die Berechnung nicht blockiert, werden ihre realisierten IBKR-Werte (PnL, Tageskurs, Ausschüttungen) pragmatisch in Anlage KAP (Topf 2) einbezogen und separat mit einem K-1/K-3-Prüfhinweis sowie dem exakten Verlustanteil (Z. 22) ausgewiesen (analog BMF-Schreiben zur Abgeltungsteuer Rz. 2–3 für das Steuerabzugsverfahren). Beobachtete US-Quellensteuer auf diese Produkte wird wegen §32d Abs. 5 EStG / möglicher US-PTP-Einbehalte (§1446 IRC) bewusst nicht automatisch auf Zeile 41 angerechnet. Nicht katalogisierte börsennotierte Limited Partnerships (IBKR `subCategory="LTD PART"`) werden derzeit nicht automatisch als Personengesellschaft erkannt. Optionen auf ETFs bleiben in Topf 2.
+**InvStG-Klassifizierung (optional):** ETFs mit `subCategory="ETF"` werden gegen die belegte Produkttabelle geprüft. Maßgeblich ist §1 Abs. 2 InvStG i.V.m. dem Investmentvermögensbegriff des §1 Abs. 1 KAGB; das geltende Recht verlangt keine Risikomischung. Passive Single-Asset-/Grantor-Trusts wie GLD oder IBIT und registrierte Closed-End-Funds werden deshalb nach der hier vertretenen Auffassung als Investmentfonds behandelt; die Einordnung ist nicht höchstrichterlich geklärt (Gegenauffassung: transparente Behandlung als anteiliges Wirtschaftsgut nach §23 EStG). Ohne verbindlich belegte Kapitalbeteiligungsquote gilt 0% Teilfreistellung; eine fortlaufende Quote über 50% führt zum Aktienfonds mit 30%, über 25% zum Mischfonds mit 15% (§2 Abs. 6, 7 InvStG). Produkte ohne bestätigte Fondsart bleiben aus den KAP-INV-Formularzeilen ausgeschlossen, bis die Fondsart im Bereich Anlage KAP-INV ausdrücklich bestätigt wird; bis dahin erscheinen sie dort als Prüffall. Führt IBKR ein Produkt als ETF, das kein Investmentfonds ist (ETC oder ETN als Schuldverschreibung ohne physische Deckung oder ohne Lieferanspruch), lässt es sich im Bereich Prüffälle manuell als Kein Investmentfonds zuordnen; es wird dann wie die katalogisierten ETNs in Anlage KAP, Topf 2 berechnet (Ergebnis in Z. 19, darin enthaltene Verluste zusätzlich in Z. 22, keine Teilfreistellung; eine etwaige Quellensteuer läuft wie bei Aktien in den Pool für Z. 41) und als Prüffall ausgewiesen. Für US-Personengesellschaften (LP) ist diese Zuordnung nicht gedacht. Der Schalter InvStG-Klassifizierung ist dafür nicht geeignet: Ausgeschaltet rechnet er die Gewinne und Verluste aller Fondsprodukte wie Aktien (Z. 20/23). Katalogisierte Limited Partnerships (derzeit USO und UNG) sind dagegen nach §1 Abs. 3 Nr. 2 InvStG vom InvStG ausgeschlossen. Damit die Berechnung nicht blockiert, werden ihre realisierten IBKR-Werte (PnL, Tageskurs, Ausschüttungen) pragmatisch in Anlage KAP (Topf 2) einbezogen und separat mit einem K-1/K-3-Prüfhinweis sowie dem exakten Verlustanteil (Z. 22) ausgewiesen (analog BMF-Schreiben zur Abgeltungsteuer Rz. 2–3 für das Steuerabzugsverfahren). Beobachtete US-Quellensteuer auf diese Produkte wird wegen §32d Abs. 5 EStG / möglicher US-PTP-Einbehalte (§1446 IRC) bewusst nicht automatisch auf Zeile 41 angerechnet. Nicht katalogisierte börsennotierte Limited Partnerships (IBKR `subCategory="LTD PART"`) werden derzeit nicht automatisch als Personengesellschaft erkannt. Optionen auf ETFs bleiben in Topf 2.
 
 **Jahresfilter:** Es wird `reportDate` verwendet, nicht `dateTime`. Grund: Trades am Jahresende (z.B. `dateTime=2024-12-29`, Settlement `reportDate=2025-01-02`) gehören steuerlich zum Settlement-Jahr (Zuflussprinzip §11 EStG).
 
@@ -4988,7 +5111,9 @@ def _build_excel(trade_details, trades_by_topf, export_context):
             "Topf 2 Sonderprodukte",
             f"{info.get('ticker', isin)} ({isin})",
             info.get('total', 0),
-            "no_invstg; realisiertes G/V + Tageskurs + Ausschüttungen; "
+            ("no_invstg (manuelle Zuordnung, Prüffall)"
+             if info.get('manual') else "no_invstg")
+            + "; realisiertes G/V + Tageskurs + Ausschüttungen; "
             f"QSt {fmt_de(info.get('wht_reported', 0))} EUR; negativ = Erstattung",
         ))
     for isin, info in sorted(
@@ -5481,7 +5606,9 @@ def _build_text_report():
                 f"  {info.get('ticker', isin):8s} {isin}  "
                 f"G/V {fmt_de(realized):>10}  TK {fmt_de(info.get('tageskurs', 0)):>10}  "
                 f"Aussch. {fmt_de(info.get('div', 0)):>10}  "
-                f"Summe {fmt_de(info.get('total', 0)):>10} EUR\n"
+                f"Summe {fmt_de(info.get('total', 0)):>10} EUR"
+                + ("  (manuelle Zuordnung)" if info.get('manual') else "")
+                + "\n"
             )
             wht_reported = info.get('wht_reported', 0)
             if abs(wht_reported) > 0.005:
