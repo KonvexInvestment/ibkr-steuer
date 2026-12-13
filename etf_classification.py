@@ -382,6 +382,14 @@ ETF_CLASSIFICATION = {
     # --- Gehebelte/Inverse Rohstoff-ETPs (kein Investmentfonds) ---
     'IE00B6X4BP29': ('3GOS',  'WisdomTree Gold 3x Daily Short',                  'no_invstg'),  # gehebeltes ETP, Schuldverschreibung
 
+    # --- Rohstoff-ETCs ohne physische Deckung (Schuldverschreibung, kein Investmentfonds) ---
+    # Swap-basierte Index-Nachbildung, kein Lieferanspruch: sonstige
+    # Kapitalforderung nach § 20 Abs. 2 S. 1 Nr. 7 EStG (BMF-Schreiben vom
+    # 14.05.2025 Rn. 48; Abgrenzung zu § 23 EStG nach Rn. 57), Topf 2.
+    # Belege in PRODUCT_CLASSIFICATION_EVIDENCE.
+    'JE00B78CGV99': ('BRNT',  'WisdomTree Brent Crude Oil',                      'no_invstg'),
+    'GB00B15KYG56': ('AIGI',  'WisdomTree Industrial Metals',                    'no_invstg'),
+
     # --- Weitere physische / futuresbasierte Trusts ---
     'US0032621023': ('PALL',  'abrdn Physical Palladium Shares ETF',             'sonstiger_fonds'),
     'US9129087964': ('CPER',  'United States Copper Index Fund',                 'sonstiger_fonds'),
@@ -795,6 +803,53 @@ for _isin, _source in {
         _source,
     )
 
+# Rohstoff-ETCs der WisdomTree Commodity Securities Limited (Jersey): laut
+# Emittent Schuldverschreibung ("debt security"), synthetische Nachbildung
+# ueber einen voll besicherten Swap, keine physische Lieferung. Damit kein
+# Investmentvermoegen, sondern sonstige Kapitalforderung ohne Lieferanspruch
+# (BMF-Schreiben vom 14.05.2025 Rn. 48; Abgrenzung nach Rn. 57).
+for _isin, _sources in {
+    'JE00B78CGV99': (
+        'https://www.wisdomtree.eu/en-gb/products/ucits-etfs-unleveraged-etps/'
+        'commodities/wisdomtree-brent-crude-oil',
+        'https://dataspanapi.wisdomtree.com/pdr/documents/PRIIP_KID/CSL/IE/'
+        'EN-IE/JE00B78CGV99/',
+    ),
+    'GB00B15KYG56': (
+        'https://www.wisdomtree.eu/en-ch/products/ucits-etfs-unleveraged-etps/'
+        'commodities/wisdomtree-industrial-metals',
+        'https://dataspanapi.wisdomtree.com/pdr/documents/FINALTERMS/CSL/EU/'
+        'en-GB/GB00B15KYG56/',
+    ),
+}.items():
+    PRODUCT_CLASSIFICATION_EVIDENCE[_isin] = {
+        'status': 'verified',
+        'as_of': '2026-12-13',
+        'classification': 'no_invstg',
+        'legal_form': (
+            'besicherte Schuldverschreibung (ETC) der WisdomTree Commodity '
+            'Securities Limited, Jersey'
+        ),
+        'invstg_basis': (
+            '§ 1 Abs. 2 InvStG i.V.m. § 1 Abs. 1 KAGB: Schuldverschreibung, '
+            'kein Investmentvermögen'
+        ),
+        'quota_basis': (
+            'Fondsquote nicht anwendbar; synthetische Nachbildung eines '
+            'Rohstoffindex über besicherte Rohstoffkontrakte (Swaps), '
+            'Rückzahlung in Geld abhängig vom Indexstand, keine physische '
+            'Hinterlegung und kein Lieferanspruch. Damit sonstige '
+            'Kapitalforderung nach § 20 Abs. 2 S. 1 Nr. 7 EStG '
+            '(BMF-Schreiben vom 14.05.2025, Rn. 48); kein '
+            'Sachleistungsanspruch im Sinne von Rn. 57 S. 2, daher nicht '
+            '§ 23 EStG'
+        ),
+        'sources': (
+            LEGAL_PRIMARY_SOURCES['invstg'],
+            LEGAL_PRIMARY_SOURCES['estg_20'],
+        ) + _sources,
+    }
+
 # Keine bekannte Produktentscheidung bleibt in einer Altpfad-Quarantaene. Diese
 # API bleibt fuer kuenftige, wirklich ungeklärte Produkte kompatibel.
 ETF_CLASSIFICATION_REVIEW = {}
@@ -972,6 +1027,10 @@ def _product_source_label(url):
         return 'DWS-Produktdokument'
     if 'direxion.com/' in url:
         return 'Direxion-Produktseite'
+    if 'dataspanapi.wisdomtree.com/' in url:
+        return 'WisdomTree-Produktdokument'
+    if 'wisdomtree.eu/' in url or 'wisdomtree.com/' in url:
+        return 'WisdomTree-Produktseite'
     return 'Produktdokument'
 
 
@@ -1006,14 +1065,66 @@ def _unknown_catalog_row(isin):
     }
 
 
-def get_classification_catalog(isins=None):
+# Manuelle Zuordnungen, die die GUI fuer nicht katalogisierte Produkte
+# erlaubt (Bereich Prueffaelle). Beide fuehren aus dem InvStG heraus.
+MANUAL_CLASSIFICATIONS = ('no_invstg', 'anlage_so')
+
+
+def _manual_catalog_row(isin, classification, catalogue_entry=None):
+    presentation = _CLASSIFICATION_PRESENTATION[classification]
+    if catalogue_entry is None:
+        ticker, name = isin, ''
+        reason = (
+            'Die ISIN ist nicht im Klassifikationskatalog enthalten. Sie wurde '
+            f"im Bereich Prüffälle manuell als {presentation['label']} "
+            'zugeordnet und wird so berechnet. Die Einordnung beruht auf '
+            'dieser Angabe und ist nicht produktindividuell geprüft.'
+        )
+    else:
+        ticker, name, catalogue_cls = catalogue_entry
+        catalogue_label = _CLASSIFICATION_PRESENTATION[catalogue_cls]['label']
+        reason = (
+            f"Katalogzuordnung: {catalogue_label}. Abweichend davon wurde das "
+            f"Produkt im Bereich Prüffälle manuell als {presentation['label']} "
+            'zugeordnet und wird so berechnet. Die Abweichung beruht auf '
+            'dieser Angabe.'
+        )
+    return {
+        'isin': isin,
+        'ticker': ticker,
+        'name': name,
+        'classification': classification,
+        'classification_label': presentation['label'],
+        'tfs_rate': None,
+        'tfs_label': _tfs_label(None),
+        'tax_route': presentation['tax_route'],
+        'legal_form': 'Nicht festgestellt (Angabe des Nutzers)',
+        'decision_reason': reason,
+        'legal_basis': presentation['legal_basis'],
+        'evidence_status': 'user_assigned',
+        'evidence_label': 'Manuelle Zuordnung',
+        'as_of': CLASSIFICATION_CATALOG_AS_OF,
+        'legal_sources': _source_links(presentation['legal_source_keys']),
+        'product_sources': (),
+    }
+
+
+def get_classification_catalog(isins=None, manual_classifications=None):
     """Build reusable transparency rows for all or selected product ISINs.
 
     Product-specific evidence is reported separately from a normal table
     classification so callers never present a generic catalogue entry as an
     individually researched product decision. Requested unknown ISINs are
-    returned as visibly unclassified rows.
+    returned as visibly unclassified rows, unless ``manual_classifications``
+    ({isin: 'no_invstg' | 'anlage_so'}) carries the user's manual assignment.
+    It mirrors the engine: 'no_invstg' applies to unknown ISINs only,
+    'anlage_so' also to catalogued 'no_invstg' products (the GUI offers both).
     """
+    manual_classifications = {
+        str(isin).strip().upper(): cls
+        for isin, cls in (manual_classifications or {}).items()
+        if cls in MANUAL_CLASSIFICATIONS
+    }
     if isins is None:
         selected_isins = set(ETF_CLASSIFICATION)
     else:
@@ -1028,10 +1139,18 @@ def get_classification_catalog(isins=None):
     for isin in selected_isins:
         entry = ETF_CLASSIFICATION.get(isin)
         if entry is None:
-            rows.append(_unknown_catalog_row(isin))
+            if isin in manual_classifications:
+                rows.append(_manual_catalog_row(
+                    isin, manual_classifications[isin]))
+            else:
+                rows.append(_unknown_catalog_row(isin))
             continue
 
         ticker, name, classification = entry
+        if (classification == 'no_invstg'
+                and manual_classifications.get(isin) == 'anlage_so'):
+            rows.append(_manual_catalog_row(isin, 'anlage_so', entry))
+            continue
         presentation = _CLASSIFICATION_PRESENTATION[classification]
         rate = TEILFREISTELLUNG.get(classification)
         evidence = PRODUCT_CLASSIFICATION_EVIDENCE.get(isin)
