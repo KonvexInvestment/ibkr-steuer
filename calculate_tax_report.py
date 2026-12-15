@@ -1052,6 +1052,25 @@ def get_rate_for_date(target_date, rates_map):
         "und ggf. die XML des Eröffnungsjahres ergänzen."
     )
 
+
+def get_rate_for_booking(day, booking_day, rates_map):
+    """Rate of the transaction day, else of its booking day in a later year.
+
+    The engine assigns a trade or income dated 29.12. and booked 02.01. to
+    the booking year (project convention; BMF 14.05.2025 Rn. 85 dates the
+    acquisition by the trade). Without rates for the earlier year the
+    booking day's rate is an approximation instead of an abort. IBKR's own
+    fxRateToBase for such rows on EUR-base accounts is also the booking
+    day's rate. Missing rates within one year stay an error.
+    """
+    try:
+        return get_rate_for_date(day, rates_map)
+    except FxCurrencyError:
+        if not (day and booking_day and day.year < booking_day.year):
+            raise
+        return get_rate_for_date(booking_day, rates_map)
+
+
 def _csv_report_day(text):
     """IBKR statement headers can use German or English month names."""
     text = text.strip().lower()
@@ -3523,14 +3542,20 @@ def _option_opening_closing_quantities(t):
     return qty, 0.0
 
 
-def _daily_conversion_rates(rows, base):
-    """Exact daily rates to base, including inverse quotes."""
+def _daily_conversion_rates(rows, base, inverse=True):
+    """Exact daily rates to base, optionally including inverse quotes.
+
+    Booked EUR values use direct quotes only (``toCurrency == 'EUR'``). On a
+    USD-base account IBKR quotes EUR -> USD; inverting that row would put
+    IBKR rates next to the ECB rates of the booked values (Issue #34).
+    """
     rates = {}
     for row in rows:
         src, dst = row.get('fromCurrency'), row.get('toCurrency')
         value = safe_float(row.get('rate'))
         if (not src or not dst or not row.get('reportDate') or src == dst
-                or not math.isfinite(value) or value <= 0 or base not in (src, dst)):
+                or not math.isfinite(value) or value <= 0 or base not in (src, dst)
+                or (not inverse and dst != base)):
             continue
         currency = src if dst == base else dst
         key = (currency, row.get('reportDate'))
@@ -3582,7 +3607,11 @@ def _open_long_option_bases(trades, base, usd_rates, eur_rates):
             if rate is None:
                 rate = safe_float(t.get('fxRateToBase'))
                 if base == 'USD':
-                    rate *= usd_rates.get(parse_date(day), 0)
+                    # Same USD/EUR series and holiday rule as booked values.
+                    try:
+                        rate *= get_rate_for_date(parse_date(day), usd_rates)
+                    except FxCurrencyError:
+                        rate = 0
             size = abs(safe_float(t.get('quantity')))
             # IBKR cost on C;O describes the closed part only.
             basis = safe_float(t.get('cost')) if _open_close_parts(t) != {'C', 'O'} else 0
@@ -5194,8 +5223,8 @@ def _trade_value_eur(value_raw, trade, base_currency, usd_to_eur_rates):
         or parse_date(trade.get('tradeDate'))
         or parse_date(trade.get('reportDate'))
     )
-    return value * fx_to_base * get_rate_for_date(
-        trade_date, usd_to_eur_rates)
+    return value * fx_to_base * get_rate_for_booking(
+        trade_date, parse_date(trade.get('reportDate')), usd_to_eur_rates)
 
 
 def _stmtfund_value_eur(row, base_currency, usd_to_eur_rates):
@@ -5204,7 +5233,8 @@ def _stmtfund_value_eur(row, base_currency, usd_to_eur_rates):
     if base_currency == 'EUR':
         return amount_raw
     date = parse_date(row.get('date')) or parse_date(row.get('reportDate'))
-    rate_eur = get_rate_for_date(date, usd_to_eur_rates)
+    rate_eur = get_rate_for_booking(
+        date, parse_date(row.get('reportDate')), usd_to_eur_rates)
     currency = row.get('currency')
     if currency == 'EUR':
         return amount_raw
@@ -5997,7 +6027,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
     trades, duplicates_count = _dedupe_trades(all_trades)
     conversion_rows = load_csv(os.path.join(ib_tax_dir, 'conversion_rates.csv'))
-    to_eur = _daily_conversion_rates(conversion_rows, 'EUR')
+    to_eur = _daily_conversion_rates(conversion_rows, 'EUR', inverse=False)
     to_base = (to_eur if base_currency == 'EUR' else
                _daily_conversion_rates(conversion_rows, base_currency))
     for t in trades:
@@ -6052,8 +6082,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     ecb_filled += 1
             ecb_rates_used = ecb_filled > 0
             print(f"EZB-Referenzkurse:  {len(ecb_rates)} Tageskurse (statisch/offline), {ecb_filled} Lücken gefüllt.")
-        # Include historical rates for openings carried into the tax year.
-        rate_years = {tax_year} | {
+        # Include historical rates for openings carried into the tax year,
+        # and the previous year-end for bookings on 1 January.
+        rate_years = {tax_year, tax_year - 1} | {
             day.year for t in trades
             if (day := parse_date(t.get('tradeDate') or t.get('dateTime')))
             and day.year < tax_year
@@ -6492,7 +6523,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         else:
             # USD base: two-step conversion (trade currency → USD → EUR)
             pnl_usd = pnl_raw * fx_to_base
-            rate_eur = get_rate_for_date(date, usd_to_eur_rates)
+            rate_eur = get_rate_for_booking(date, report_date, usd_to_eur_rates)
             pnl_eur = pnl_usd * rate_eur
 
         if future_assignment_adjustment:
@@ -9733,7 +9764,13 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 trade_day = parse_date(dt)
                 if trade_day is None:
                     continue
-                fx *= get_rate_for_date(trade_day, usd_to_eur_rates)
+                try:
+                    fx *= get_rate_for_date(trade_day, usd_to_eur_rates)
+                except FxCurrencyError:
+                    # No USD/EUR rate for this (history) day. A lot opened
+                    # that day gets the substitute rate and the Prüffall
+                    # tageskurs_kaufkurs_ersatz; unrelated trades stay out.
+                    continue
             daily = (daily_book if trade.get('transactionType') == 'BookTrade'
                      else daily_exch)
             daily[currency][dt].append(fx)

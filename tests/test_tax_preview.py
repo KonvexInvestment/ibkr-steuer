@@ -255,6 +255,33 @@ class PreviewTests(unittest.TestCase):
                       activityCode='', amount='-12.5', reportDate='2025-12-31')
         self.assertEqual(extract._first_booking_before(statement, 2026), '2025-12-31')
 
+    def test_usd_base_rate_helpers(self):
+        from datetime import date
+        rows = [
+            dict(fromCurrency='USD', toCurrency='EUR', reportDate='2026-03-02', rate='0.9'),
+            dict(fromCurrency='EUR', toCurrency='USD', reportDate='2026-03-02', rate='1.2'),
+            dict(fromCurrency='EUR', toCurrency='USD', reportDate='2026-03-03', rate='1.25'),
+        ]
+        # Booked values only use direct quotes; the inverse EUR -> USD row of
+        # a USD-base export must not enter the EUR series.
+        self.assertEqual(core._daily_conversion_rates(rows, 'EUR', inverse=False),
+                         {('USD', '2026-03-02'): 0.9})
+        self.assertAlmostEqual(
+            core._daily_conversion_rates(rows, 'EUR')[('USD', '2026-03-03')], 0.8)
+        # Income dated 29.12. and booked 02.01. uses the booking day's rate
+        # when the earlier year has none.
+        rates = {date(2026, 1, 2): 0.9}
+        row = dict(amount='100', currency='USD', date='2025-12-29',
+                   reportDate='2026-01-02')
+        self.assertAlmostEqual(core._stmtfund_value_eur(row, 'USD', rates), 90)
+        with self.assertRaises(core.FxCurrencyError):
+            core._stmtfund_value_eur(dict(row, reportDate='2025-12-29'), 'USD', rates)
+        self.assertEqual(core.get_rate_for_booking(
+            date(2025, 12, 29), date(2026, 1, 2), rates), 0.9)
+        # Within one year a missing rate stays an error.
+        with self.assertRaises(core.FxCurrencyError):
+            core.get_rate_for_booking(date(2026, 3, 16), date(2026, 3, 17), rates)
+
     def test_compact_xml(self):
         xml = sample_xml(box()).replace(END, '20261130').replace(EXPIRY, '20270319')
         rows = extract.extract_open_options(ET.fromstring(xml))

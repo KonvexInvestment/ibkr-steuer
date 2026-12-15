@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 17  # Anschaffungskurse, belegte Prämien und Quellensteuer je Ertrag.
+SCHEMA_VERSION = 18  # USD-Kurse direkt nach EUR, Buchungstag als Rückfall.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 4  # Vorläufige Teilberichte in TXT und XLSX.
 

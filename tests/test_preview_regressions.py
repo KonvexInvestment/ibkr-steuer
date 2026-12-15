@@ -167,14 +167,16 @@ class PreviewRegressions(unittest.TestCase):
 
     def test_usd_rate_coverage(self):
         self.assertEqual(balance(app(usd_account(True))), 2152.20)
-        missing = app(usd_account(False))
-        self.assertNotIn('snapshot', missing.session_state)
-        self.assertIn('Kein USD/EUR-Kurs', all_markdown(missing))
+        # 02.01. without an IBKR quote: the seven-day rule reaches the
+        # embedded ECB rate of 31.12. of the previous year.
+        self.assertIn('snapshot', app(usd_account(False)).session_state)
         x = usd_account(True)
         for t in x.iter('Trade'):
             t.attrib.update(tradeDate='2026-03-16', reportDate='2026-03-16',
                             dateTime='2026-03-16 12:00:00')
-        self.assertIn('Kein USD/EUR-Kurs', all_markdown(app(x)))
+        missing = app(x)
+        self.assertNotIn('snapshot', missing.session_state)
+        self.assertIn('Kein USD/EUR-Kurs', all_markdown(missing))
 
     def test_missing_opening_price(self):
         x = sample(box())

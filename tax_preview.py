@@ -51,7 +51,10 @@ def _leg(row, end, base, usd_rates, sales, purchases):
     if currency == 'EUR':
         fx = 1.0
     elif base == 'USD' and fx:
-        fx *= usd_rates.get(day, 0)
+        try:
+            fx *= core.get_rate_for_date(day, usd_rates) if usd_rates else 0
+        except core.FxCurrencyError:
+            fx = 0
     if not currency or not fx or fx <= 0 or not isfinite(fx):
         raise ValueError("kein Kurs nach EUR")
 
