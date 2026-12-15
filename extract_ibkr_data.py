@@ -230,7 +230,7 @@ def extract_open_options(stmt):
         'assetCategory', 'conid', 'symbol', 'underlyingSymbol', 'underlyingConid',
         'expiry', 'putCall', 'strike', 'reportDate', 'position', 'positionValue',
         'side', 'currency', 'fxRateToBase', 'costBasisMoney', 'fifoPnlUnrealized',
-        'levelOfDetail', 'multiplier', 'markPrice',
+        'levelOfDetail', 'multiplier', 'markPrice', 'openDateTime',
     )
     return [
         normalize_ibkr_row({field: row.get(field, '') for field in fields})

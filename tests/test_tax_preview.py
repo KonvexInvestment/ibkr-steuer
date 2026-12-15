@@ -162,7 +162,11 @@ class PreviewTests(unittest.TestCase):
             self.assertTrue(ctx['issues'], changes)
             self.assertFalse(ctx['groups'], changes)
         self.assertFalse(context(box() * 2)['groups'])
-        self.assertIn("Eröffnungsverkauf", context(box(), audit([]))['issues'][0])
+        # Missing opening with a gap at the start: never a suggestion.
+        late = tax_preview.build_context({'A': [period(box(), start='2026-03-02')]},
+                                         [audit([])])
+        self.assertIn("Eröffnungsverkauf", late['issues'][0])
+        self.assertFalse(late['groups'])
         rows = box()
         report = audit(rows)
         report['audit']['open_short_lots'][0]['quantity'] = 2
@@ -234,6 +238,36 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(
             [december['groups'][i]['pattern'] for i in december['candidates']],
             ['Butterfly'])
+
+    def test_prior_year_shorts_are_compared_with_a_hint(self):
+        none = {'audit': {'open_short_lots': []}}
+        # Export from 1 January without the opening sales: opened earlier.
+        ctx = tax_preview.build_context({'A': [period(box())]}, [none])
+        self.assertEqual(ctx['blockers'], [])
+        self.assertEqual(ctx['issues'], [])
+        note, = [w for w in ctx['warnings'] if 'vor 2026 eröffnet' in w]
+        self.assertIn('2 Short-Position(en)', note)
+        group, = ctx['groups']
+        self.assertEqual(group['premium'], 0)
+        self.assertEqual(group['delta'], -10250)  # buyback only, as with lots
+        # A LOT dated in the tax year proves a missing current-year opening.
+        dated = dict(box()[0], levelOfDetail='LOT', openDateTime='2026-03-02 10:00:00')
+        ctx = tax_preview.build_context({'A': [period(box() + [dated])]}, [none])
+        self.assertEqual(len(ctx['blockers']), 1)
+        self.assertIn('Eröffnungsverkauf nicht belegt', ctx['blockers'][0])
+        self.assertEqual(ctx['groups'], [])
+        # Without LOT dates, a gap at the start leaves the opening unproven.
+        late = period(box(), start='2026-03-02')
+        ctx = tax_preview.build_context({'A': [late]}, [none])
+        self.assertEqual(len(ctx['blockers']), 2)
+        self.assertFalse([w for w in ctx['warnings'] if 'vor 2026 eröffnet' in w])
+        # LOT dates before the year settle it despite the gap.
+        old = [dict(r, levelOfDetail='LOT', openDateTime='20251103;101500')
+               for r in box() if float(r['position']) < 0]
+        late = period(box() + old, start='2026-03-02')
+        ctx = tax_preview.build_context({'A': [late]}, [none])
+        self.assertEqual(ctx['blockers'], [])
+        self.assertEqual(len(ctx['groups']), 1)
 
     def test_statement_gaps_respect_funding_and_closing(self):
         from datetime import date

@@ -212,9 +212,12 @@ def test_preview_history_account_separation_and_missing_fx():
     snapshot = at.session_state['snapshot']['payload']
     assert snapshot['merged']['audit']['zufluss_premium_eur'] == 0
     assert len(snapshot['merged']['audit']['open_short_lots']) == 2
-    assert len(snapshot['preview']['groups']) == 1
-    assert snapshot['preview']['groups'][0]['account'] == 'DEMO'
-    assert 'Eröffnungsverkauf nicht belegt' in all_markdown(at)
+    # B's shorts have no opening in an export from 1 January: prior year,
+    # compared without DEMO's lots and shown as a hint for B only.
+    assert {g['account'] for g in snapshot['preview']['groups']} == {'DEMO', 'B'}
+    assert snapshot['preview']['blockers'] == []
+    assert 'B · 2 Short-Position(en) vor 2026 eröffnet' in all_markdown(at)
+    assert 'DEMO · 2 Short-Position(en)' not in all_markdown(at)
     assert 'Vorläufige Teilberechnung' in all_markdown(at)
     assert 'Reststeuer am Stichtag' not in all_markdown(at)
     at.session_state['nav'] = 'export'

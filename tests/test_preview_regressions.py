@@ -286,13 +286,22 @@ class PreviewRegressions(unittest.TestCase):
         self.assertEqual(balance(at), 590.80)
 
     def test_unknown_short_warns_and_flags_export(self):
+        # No opening in an export from the start of the year: prior year.
         at = app(sample(box(), trades=False))
+        self.assertIsNotNone(balance(at))
+        self.assertNotIn('Schätzung mit', all_markdown(at))
+        self.assertIn('2 Short-Position(en) vor 2026 eröffnet', all_markdown(at))
+        # A LOT opened this year without its sale stays a caution.
+        dated = dict(box()[0], levelOfDetail='LOT', openDateTime='2026-03-02 10:00:00')
+        at = app(sample(box() + [dated], trades=False))
         self.assertIsNotNone(balance(at))
         self.assertIn('Schätzung mit', all_markdown(at))
         self.assertIn('Eröffnungsverkauf nicht belegt', all_markdown(at))
         at.session_state['nav'] = 'export'
         at.run()
-        self.assertIn('Eröffnungsverkauf nicht belegt', at.session_state['export_cache']['txt'])
+        txt = at.session_state['export_cache']['txt']
+        self.assertIn('Eröffnungsverkauf nicht belegt', txt)
+        self.assertIn('vor 2026 eröffnet', txt)
 
     def test_distinct_distributions_same_isin(self):
         x = income(income(sample(), 900), 100, -35)

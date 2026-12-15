@@ -28,8 +28,13 @@ def _number(row, field):
     return value if isfinite(value) else None
 
 
-def _leg(row, end, base, usd_rates, sales, purchases):
-    """Signed EUR liquidation cash and incremental Topf 2, per entire leg."""
+def _leg(row, end, base, usd_rates, sales, purchases, prior=frozenset()):
+    """Signed EUR liquidation cash and incremental Topf 2, per entire leg.
+
+    ``prior`` holds shorts opened before the tax year without a loaded
+    opening. Their premium belongs to the opening year; closing them only
+    costs the buyback price, so the leg is still comparable.
+    """
     day = parse_ibkr_date(row.get('reportDate'))
     expiry = parse_ibkr_date(row.get('expiry'))
     # A Sunday statement can contain Friday's closing prices.
@@ -74,7 +79,9 @@ def _leg(row, end, base, usd_rates, sales, purchases):
     premium = 0.0
     key = (row['assetCategory'], row['conid'], currency)
     delta = value * fx
-    if qty < 0:
+    if qty < 0 and not sales[key] and key in prior:
+        pass
+    elif qty < 0:
         lots = sales[key]
         if not lots:
             raise ValueError("Eröffnungsverkauf nicht belegt, ggf. Vorjahres-XML ergänzen")
@@ -144,7 +151,7 @@ def _trading_class(row):
     return words[0] if words else ''
 
 
-def _option_groups(account, latest, lots, bases):
+def _option_groups(account, latest, lots, bases, prior=frozenset()):
     rows = latest.get('open_options')
     if rows is None:
         return [], ['Open Positions fehlt'], False
@@ -200,7 +207,8 @@ def _option_groups(account, latest, lots, bases):
             if (not underlying or not trading_class or incomplete
                     or any(ids[r['conid']] != 1 for r in positions)):
                 raise ValueError("Bestand unvollständig oder mehrdeutig")
-            legs = [_leg(r, end, base, rates, sales, purchases) for r in positions]
+            legs = [_leg(r, end, base, rates, sales, purchases, prior)
+                    for r in positions]
             if (len({(r['underlyingConid'], r['currency']) for r in positions}) > 1
                     or len({(leg['day'], leg['fx'], leg['multiplier']) for leg in legs}) > 1):
                 raise ValueError("abweichende Kontraktdaten oder Kurse")
@@ -241,6 +249,7 @@ def build_context(accounts, reports):
     ends = set()
     warnings = []
     partial = False
+    covered = {}
     for account, entries in sorted(accounts.items()):
         end = entries[-1]['to_date']
         year = int(end[:4])
@@ -251,6 +260,7 @@ def build_context(accounts, reports):
             spans, year, latest.get('opened'), latest.get('funded'),
             latest.get('closed'))
         partial |= before_year_end or bool(gaps)
+        covered[account] = not gaps
         for start, stop in gaps:
             warnings.append(f"{account} · Zeitraum {start:%d.%m.%Y} bis {stop:%d.%m.%Y} "
                             "nicht im Export. Bitte auf fehlende Buchungen prüfen.")
@@ -264,34 +274,54 @@ def build_context(accounts, reports):
     dates = ', '.join(_date_label(day) for day in sorted(ends))
     if len(ends) > 1:
         warnings.append("Die Konten haben unterschiedliche Stichtage.")
-    groups, issues, blockers = [], [], []
+    groups, issues, blockers, notes = [], [], [], []
     settlement_unknown = False
     for (account, entries), report in zip(sorted(accounts.items()), reports):
         audit = report['audit']
         lots = audit['open_short_lots']
-        positions, problems, unknown = _option_groups(
-            account, entries[-1], lots, audit.get('long_option_bases', []))
+        latest = entries[-1]
+        year = int(latest['to_date'][:4])
         # A missing short can also mean missing current-year income. Check
         # this independently of pricing and the order in which legs fail.
         quantities = Counter()
         for lot in lots:
             quantities[lot['category'], lot['conid'], lot['currency']] += lot['quantity']
-        for row in entries[-1].get('open_options') or []:
+        # LOT rows date each holding. Without them, an export covering the
+        # year from its start leaves only openings before the year.
+        opened = defaultdict(set)
+        for row in latest.get('open_options') or []:
+            day = parse_ibkr_date(row.get('openDateTime'))
+            if row['levelOfDetail'] == 'LOT' and day:
+                opened[row['conid']].add(day.year)
+        prior, earlier = set(), []
+        for row in latest.get('open_options') or []:
             qty = _number(row, 'position')
             key = row['assetCategory'], row['conid'], row['currency']
             if (row['levelOfDetail'] == 'SUMMARY' and qty and qty < 0
                     and not isclose(quantities[key], -qty)):
                 label = row.get('symbol') or row['conid']
+                years = opened[row['conid']]
                 if quantities[key]:
                     blockers.append(
                         f"{account} · {label}: offene Short-Menge {-qty:g} weicht von "
                         f"den belegten Eröffnungen ({quantities[key]:g}) ab, z. B. nach "
                         "Split oder Übertrag. Prämien dieser Position sind ungeprüft.")
+                elif max(years) < year if years else covered[account]:
+                    prior.add(key)
+                    earlier.append(label)
                 else:
                     blockers.append(
                         f"{account} · {label}: Eröffnungsverkauf nicht belegt. "
                         "Die Prämie fehlt womöglich in der Schätzung. Bitte Trades "
                         "und ggf. Vorjahres-XML ergänzen.")
+        if earlier:
+            notes.append(
+                f"{account} · {len(earlier)} Short-Position(en) vor {year} eröffnet, "
+                f"nicht in diesem Export: {', '.join(earlier)}. Ihre Prämien gehören "
+                "ins Eröffnungsjahr, für die Glattstellung zählt nur der Rückkaufpreis. "
+                "Zum Abgleich die XML des Vorjahres mit hochladen.")
+        positions, problems, unknown = _option_groups(
+            account, latest, lots, audit.get('long_option_bases', []), prior)
         settlement_unknown |= unknown
         groups.extend(positions)
         issues.extend(f"{account} · {problem}" for problem in problems)
@@ -302,7 +332,8 @@ def build_context(accounts, reports):
         warnings.append("Mögliche Index-Box mit Verfall im Steuerjahr nicht bewertbar. "
                         "Der Steuereffekt der Glattstellungen bleibt offen.")
     return {
-        'dates': dates, 'periods': periods, 'warnings': warnings + blockers,
+        'dates': dates, 'periods': periods,
+        'warnings': warnings + notes + blockers,
         'blockers': blockers,
         'groups': sorted((g for g in groups if 'settlement' not in g),
                          key=lambda group: group['delta']),
