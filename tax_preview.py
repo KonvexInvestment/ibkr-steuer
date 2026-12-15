@@ -11,7 +11,7 @@ from math import floor, isclose, isfinite
 
 import calculate_tax_report as core
 from etf_classification import get_foreign_tax_treaty_rate
-from ibkr_dates import parse_ibkr_date, statement_gaps
+from ibkr_dates import covers_year_start, parse_ibkr_date, statement_gaps
 
 _CASH_INDICES = {'SPX', 'DAX', 'ESTX50', 'SMI'}
 
@@ -255,12 +255,16 @@ def build_context(accounts, reports):
         year = int(end[:4])
         spans = [(e['from_date'], e['to_date']) for e in entries
                  if e['to_date'][:4] == end[:4]]
-        latest = entries[-1]
+        # Files of one account may differ in optional fields; use the
+        # latest file that has each date.
+        info = {field: next((e[field] for e in reversed(entries) if e.get(field)), '')
+                for field in ('opened', 'funded', 'closed')}
         gaps, before_year_end = statement_gaps(
-            spans, year, latest.get('opened'), latest.get('funded'),
-            latest.get('closed'))
+            spans, year, info['opened'], info['funded'], info['closed'])
         partial |= before_year_end or bool(gaps)
-        covered[account] = not gaps
+        # From 1 January on, not merely from the opening of a new account:
+        # only then can a short without its opening sale be an older one.
+        covered[account] = not gaps and covers_year_start(min(spans)[0], year)
         for start, stop in gaps:
             warnings.append(f"{account} · Zeitraum {start:%d.%m.%Y} bis {stop:%d.%m.%Y} "
                             "nicht im Export. Bitte auf fehlende Buchungen prüfen.")
@@ -286,13 +290,26 @@ def build_context(accounts, reports):
         quantities = Counter()
         for lot in lots:
             quantities[lot['category'], lot['conid'], lot['currency']] += lot['quantity']
-        # LOT rows date each holding. Without them, an export covering the
-        # year from its start leaves only openings before the year.
-        opened = defaultdict(set)
+        # A short without its opening sale counts as opened before the year
+        # only if every LOT row is dated earlier and the LOT rows cover the
+        # position. Without LOT rows, the export must cover the year from
+        # 1 January and contain no opening sale of the contract: the FIFO
+        # may have matched such a sale with the buyback of an older short.
+        held = defaultdict(list)
         for row in latest.get('open_options') or []:
-            day = parse_ibkr_date(row.get('openDateTime'))
-            if row['levelOfDetail'] == 'LOT' and day:
-                opened[row['conid']].add(day.year)
+            if row['levelOfDetail'] == 'LOT':
+                held[row['conid']].append(
+                    (_number(row, 'position') or 0.0,
+                     parse_ibkr_date(row.get('openDateTime'))))
+        sold = {conid for e in entries if e['to_date'][:4] == str(year)
+                for conid in e.get('short_sales') or ()}
+
+        def older(conid, qty):
+            if held[conid]:
+                return (all(day and day.year < year for _, day in held[conid])
+                        and isclose(sum(q for q, _ in held[conid]), qty))
+            return covered[account] and conid not in sold
+
         prior, earlier = set(), []
         for row in latest.get('open_options') or []:
             qty = _number(row, 'position')
@@ -300,13 +317,12 @@ def build_context(accounts, reports):
             if (row['levelOfDetail'] == 'SUMMARY' and qty and qty < 0
                     and not isclose(quantities[key], -qty)):
                 label = row.get('symbol') or row['conid']
-                years = opened[row['conid']]
                 if quantities[key]:
                     blockers.append(
                         f"{account} · {label}: offene Short-Menge {-qty:g} weicht von "
                         f"den belegten Eröffnungen ({quantities[key]:g}) ab, z. B. nach "
                         "Split oder Übertrag. Prämien dieser Position sind ungeprüft.")
-                elif max(years) < year if years else covered[account]:
+                elif older(row['conid'], qty):
                     prior.add(key)
                     earlier.append(label)
                 else:
@@ -358,6 +374,10 @@ def withholding_for_estimate(final, report, funds):
     for event in events:
         isin = event['isin']
         is_fund = isin in funds
+        # An unconfirmed fund gets no credit on the form either.
+        if is_fund and 'classification' in funds[isin] \
+                and funds[isin]['classification'] is None:
+            continue
         gross = event['gross'] if event['unidentified_payments'] <= 1 else 0
         result = core.calculate_creditable_foreign_tax(
             gross, event['withheld'], event['refunded'],

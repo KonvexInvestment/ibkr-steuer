@@ -969,6 +969,7 @@ def classify_xmls(xml_files):
                 'closed': acct.get('dateClosed', '') if acct is not None else '',
                 'currency': currency,
                 'open_options': extract_ibkr_data.extract_open_options(stmt),
+                'short_sales': extract_ibkr_data.extract_option_short_sales(stmt),
                 'rates': (extract_ibkr_data.extract_conversion_rates(stmt)
                           if currency == 'USD' else []),
             }
@@ -1781,7 +1782,7 @@ def _render_uploaders(scope):
                 "IBKR → Performance & Berichte → Flex-Abfragen → XML "
                 "exportieren. Für die Steuervorschau vom Jahresanfang bis "
                 "zum Stichtag exportieren und Open Positions mit Summary "
-                "und allen Feldern aktivieren. Bei jahresübergreifenden Optionen zusätzlich "
+                "und Lot sowie allen Feldern aktivieren. Bei jahresübergreifenden Optionen zusätzlich "
                 "die Vorjahres-XMLs gemeinsam auswählen."
             )
         csv_context = st.expander(
@@ -2852,7 +2853,7 @@ def render_preview():
         st.markdown(notice_html({
             'class': 'prueffall', 'title': 'Optionsvergleich unvollständig',
             'body': ' · '.join(preview['issues']) + '. Bitte im letzten Export je Konto '
-                    'Open Positions mit Summary und allen Feldern aktivieren. '
+                    'Open Positions mit Summary und Lot sowie allen Feldern aktivieren. '
                     'Abgelaufene, mehrdeutige oder unbewertbare Gruppen bleiben außen vor.',
         }), unsafe_allow_html=True)
     groups = preview['groups']
@@ -6279,8 +6280,10 @@ if preview:
     st.markdown(notice_html({
         'class': 'prueffall', 'title': preview['status'],
         # Unproven shorts appear with the estimate (cautions), not twice.
+        # Without an estimate (FX unresolved) they stay here.
         'body': ' '.join([w for w in preview['warnings']
-                          if w not in preview['blockers']] + [
+                          if preview['booked'] is None
+                          or w not in preview['blockers']] + [
             'Nur die geladenen Buchungen zählen. Es erfolgt keine Hochrechnung bis Jahresende.',
         ]),
     }), unsafe_allow_html=True)

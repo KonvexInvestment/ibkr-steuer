@@ -269,6 +269,57 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(ctx['blockers'], [])
         self.assertEqual(len(ctx['groups']), 1)
 
+    def test_prior_year_needs_dated_lots_or_no_sale_this_year(self):
+        none = {'audit': {'open_short_lots': []}}
+
+        def shorts(ctx):
+            return sorted(b.split(':')[0] for b in ctx['blockers'])
+
+        # Without LOT rows, a sale of the same contract this year may have
+        # been used up by the FIFO for an older buyback: stays a caution.
+        sold = dict(period(box()), short_sales=['1'])
+        ctx = tax_preview.build_context({'A': [sold]}, [none])
+        self.assertEqual(shorts(ctx), ['A · SPX 2027-03-19 C100'])
+        note, = [w for w in ctx['warnings'] if 'vor 2026 eröffnet' in w]
+        self.assertIn('1 Short-Position(en)', note)
+        # A LOT without a readable date, or LOT rows that do not cover the
+        # position, prove nothing.
+        undated = dict(box()[0], levelOfDetail='LOT', openDateTime='')
+        old = dict(box()[3], levelOfDetail='LOT', openDateTime='2025-11-03 10:00:00')
+        ctx = tax_preview.build_context({'A': [period(box() + [undated, old])]}, [none])
+        self.assertEqual(shorts(ctx), ['A · SPX 2027-03-19 C100'])
+        rows = box()
+        rows[0] = dict(rows[0], position='-2')
+        part = dict(rows[0], levelOfDetail='LOT', position='-1',
+                    openDateTime='2025-11-03 10:00:00')
+        ctx = tax_preview.build_context({'A': [period(rows + [part])]}, [none])
+        self.assertIn('A · SPX 2027-03-19 C100', shorts(ctx))
+        # An account opened this year has no older positions, although its
+        # statement has no gap from the opening on.
+        new = dict(period(box(), start='2026-04-22'), opened='20260417',
+                   funded='20260422')
+        ctx = tax_preview.build_context({'A': [new]}, [none])
+        self.assertEqual(len(ctx['blockers']), 2)
+        self.assertFalse([w for w in ctx['warnings'] if 'nicht im Export' in w])
+        # Account dates from an earlier file of the year still count.
+        first = dict(period([], start='2026-04-22', end='2026-06-30'),
+                     opened='20260417', funded='20260422')
+        second = period(box(), start='2026-07-01')
+        ctx = tax_preview.build_context({'A': [first, second]}, [none])
+        self.assertFalse([w for w in ctx['warnings'] if 'nicht im Export' in w])
+
+    def test_option_short_sales_from_executions(self):
+        root = ET.fromstring(sample_xml(box()))
+        statement = root.find('.//FlexStatement')
+        trades = statement.find('Trades')
+        ET.SubElement(trades, 'Trade', assetCategory='OPT', conid='9',
+                      levelOfDetail='EXECUTION', buySell='SELL', openCloseIndicator='C')
+        ET.SubElement(trades, 'Trade', assetCategory='OPT', conid='8',
+                      levelOfDetail='CLOSED_LOT', buySell='SELL', openCloseIndicator='O')
+        ET.SubElement(trades, 'Trade', assetCategory='OPT', conid='7',
+                      levelOfDetail='EXECUTION', buySell='SELL')
+        self.assertEqual(extract.extract_option_short_sales(statement), ['1', '4', '7'])
+
     def test_statement_gaps_respect_funding_and_closing(self):
         from datetime import date
         from ibkr_dates import statement_gaps
@@ -278,6 +329,10 @@ class PreviewTests(unittest.TestCase):
         # Konto am 30.06. geschlossen: kein offenes Jahresende.
         self.assertEqual(statement_gaps([('2025-01-01', '2025-06-30')], 2025,
                                         closed='20250630'), ([], False))
+        # Ein Auszug nach der Schließung erzeugt keine Lücke.
+        self.assertEqual(statement_gaps(
+            [('2025-01-01', '2025-06-30'), ('2025-08-01', '2025-12-31')], 2025,
+            closed='20250630'), ([], False))
         gaps, open_end = statement_gaps(
             [('2025-01-01', '2025-03-31'), ('2025-07-01', '2025-12-31')], 2025)
         self.assertEqual(gaps, [(date(2025, 4, 1), date(2025, 6, 30))])

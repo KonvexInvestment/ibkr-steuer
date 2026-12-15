@@ -240,6 +240,24 @@ def extract_open_options(stmt):
     ]
 
 
+def extract_option_short_sales(stmt):
+    """Conids of options sold to open in this statement.
+
+    A sale without ``openCloseIndicator`` may open a position and counts
+    too. Without the prior-year XML, the FIFO can match a buyback of an
+    older short with such a sale; the preview then must not take the
+    remaining short for one opened before the tax year.
+    """
+    return sorted({
+        row.get('conid') for row in stmt.iter('Trade')
+        if row.get('levelOfDetail', 'EXECUTION') in ('EXECUTION', '')
+        and row.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+        and (row.get('buySell') or '').startswith('SELL')
+        and 'O' in (row.get('openCloseIndicator') or 'O')
+        and row.get('conid')
+    })
+
+
 def extract_conversion_rates(root):
     """Extract ConversionRate elements (official IBKR daily rates) from XML."""
     rows = []

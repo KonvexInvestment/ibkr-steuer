@@ -227,6 +227,23 @@ def test_preview_history_account_separation_and_missing_fx():
     assert 'Teiljahr' in txt and 'Vorläufige Teilberechnung' in txt
 
 
+def test_preview_fx_gap_keeps_short_warning():
+    # Without an estimate (FX unresolved) the banner keeps the warning
+    # about a missing opening sale; it is not moved to the estimate.
+    from tests.test_tax_preview import box, sample_xml
+    dated = dict(box()[0], levelOfDetail='LOT', openDateTime='2026-03-02 10:00:00')
+    xml = sample_xml(box() + [dated], trades=False)
+    fx = '''<FxTransactions><FxTransaction reportDate="2026-11-30"
+        functionalCurrency="USD" fxCurrency="EUR" quantity="300"
+        realizedPL="100" levelOfDetail="TRANSACTION"/></FxTransactions>'''
+    xml = xml.replace('</FlexStatement>', fx + '</FlexStatement>')
+    at = run_app(make_dataset([('ytd.xml', xml)]), nav='overview')
+    assert_no_exception(at, 'FX-Lücke mit unbelegtem Short')
+    assert at.session_state['snapshot']['payload']['preview']['blockers']
+    assert 'Reststeuer am Stichtag' not in all_markdown(at)
+    assert 'Eröffnungsverkauf nicht belegt. Die Prämie fehlt' in all_markdown(at)
+
+
 def test_preview_usd_without_bundled_ecb_rates():
     from tests.test_tax_preview import box, sample_xml
     xml = sample_xml(box()).replace('currency="EUR"', 'currency="USD"')
@@ -1083,6 +1100,7 @@ if __name__ == '__main__':
         test_stlite_bundle_includes_date_normalizer,
         test_preview_comparison_navigation_and_provisional_exports,
         test_preview_history_account_separation_and_missing_fx,
+        test_preview_fx_gap_keeps_short_warning,
         test_preview_usd_without_bundled_ecb_rates,
         test_preview_only_after_fund_confirmation,
         test_preview_invalid_periods_and_untrusted_values,

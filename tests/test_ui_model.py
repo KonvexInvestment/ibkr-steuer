@@ -1041,6 +1041,22 @@ def test_preview_withholding_invariant_to_variante_b_and_split_by_funds():
     final = dict(final, quellensteuer=25.0, etf_wht=35.0)
     assert tax_preview.withholding_for_estimate(final, report, funds)['quellensteuer'] == 25.0
 
+    # An unconfirmed fund gets no credit on the form, nor in the estimate.
+    report['audit']['preview_distributions'] = [
+        dict(isin='US78462F1030', gross=1000.0, withheld=300.0, refunded=0.0,
+             unidentified_payments=1),
+        dict(isin='XX0000000001', gross=400.0, withheld=60.0, refunded=0.0,
+             unidentified_payments=1),
+    ]
+    final = dict(final, quellensteuer=210.0, etf_wht=210.0)
+    alone = tax_preview.withholding_for_estimate(
+        final, dict(report, audit={'preview_distributions':
+                                   report['audit']['preview_distributions'][:1]}), funds)
+    unconfirmed = dict(funds, XX0000000001={'tfs_rate': 0, 'classification': None})
+    both = tax_preview.withholding_for_estimate(final, report, unconfirmed)
+    assert both['quellensteuer'] == alone['quellensteuer'] < 210.0
+    assert both['unverified_credit'] == alone['unverified_credit']
+
 
 def test_manual_no_invstg_notice_names_symbol_and_target():
     report = make_report(

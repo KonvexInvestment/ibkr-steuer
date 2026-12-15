@@ -186,6 +186,8 @@ def statement_gaps(periods, year, opened=None, funded=None, closed=None):
     last = first - timedelta(days=1)
     gaps = []
     for start, end in spans:
+        if start >= stop:
+            break  # nothing to cover after the account was closed
         if start > last and not _no_trading_day_between(last, start):
             gaps.append((last + timedelta(days=1), start - timedelta(days=1)))
         last = max(last, end)
