@@ -27,6 +27,7 @@ from etf_classification import (
 QYLD_ISIN = "US37954Y4834"
 BRNT_ISIN = "JE00B78CGV99"
 AIGI_ISIN = "GB00B15KYG56"
+AIGA_ISIN = "GB00B15KYH63"
 GLD_ISIN = "US78463V1070"
 VXX_ISIN = "US06748M1962"
 IBIT_ISIN = "US46438F1012"
@@ -1084,9 +1085,9 @@ def _etp_sale(trade_id, symbol, isin, pnl):
 
 
 def test_wisdomtree_commodity_etcs_are_no_invstg_with_evidence():
-    # Kundenmeldung 12/2026: BRNT und AIGI liefen als unbekannte Fonds nach
-    # KAP-INV. Beide sind swapbasierte ETCs ohne Lieferanspruch.
-    for isin, ticker in ((BRNT_ISIN, "BRNT"), (AIGI_ISIN, "AIGI")):
+    # Kundenmeldung 12/2026: BRNT, AIGI und AIGA liefen als unbekannte Fonds
+    # nach KAP-INV. Alle sind swapbasierte ETCs ohne Lieferanspruch.
+    for isin, ticker in ((BRNT_ISIN, "BRNT"), (AIGI_ISIN, "AIGI"), (AIGA_ISIN, "AIGA")):
         assert is_valid_isin(isin)
         assert get_classification(isin) == "no_invstg"
         assert get_etf_info(isin)["ticker"] == ticker
@@ -1103,17 +1104,19 @@ def test_catalogued_commodity_etcs_route_to_topf2_not_stocks():
     rd = calculate_fixture(trades=[
         _etp_sale("BRNT_SELL", "BRNT", BRNT_ISIN, 100),
         _etp_sale("AIGI_SELL", "AIGI", AIGI_ISIN, -40),
+        _etp_sale("AIGA_SELL", "AIGA", AIGA_ISIN, 25),
     ])
 
     assert rd["kap_inv"]["etf_by_isin"] == {}
     assert rd["kap_inv"]["etf_unknown_isins"] == []
-    assert round(rd["zeile_19_netto_eur"], 2) == 60.00
+    assert round(rd["zeile_19_netto_eur"], 2) == 85.00
     assert round(rd["zeile_20_stock_gains_eur"], 2) == 0.00
     assert round(rd["zeile_23_stock_losses_eur"], 2) == 0.00
     assert round(rd["zeile_22_other_losses_eur"], 2) == 40.00
     summary = get_no_invstg_summary(rd)
     assert round(summary[BRNT_ISIN]["gain"], 2) == 100.00
     assert round(summary[AIGI_ISIN]["loss"], 2) == -40.00
+    assert round(summary[AIGA_ISIN]["gain"], 2) == 25.00
 
 
 def _unknown_etp_rows():
