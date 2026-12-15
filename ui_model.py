@@ -26,13 +26,14 @@ import threading
 from collections import Counter
 
 import calculate_tax_report
+import tax_preview
 
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 16  # ETCs BRNT/AIGI im Katalog, manuelle Zuordnung "Kein Investmentfonds".
+SCHEMA_VERSION = 20  # Vorschau mit Stichtag für die Frist zum Jahreswechsel.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 3  # Prüffall tageskurs_kaufkurs_ersatz, Prüffälle im TXT-Export.
+VIEW_SCHEMA_VERSION = 6  # Vorschau: Gesamteffekt und Frist zum Jahreswechsel.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -190,40 +191,33 @@ def append_xml_uploads(existing, xml_entries):
 
 
 def find_period_overlaps(accounts):
-    """Detect overlapping same-year reporting periods per account.
+    """Detect overlapping reporting periods per account.
 
-    ``accounts``: classify_xmls() result (accountId -> list of xml entries with
-    ``from_date``/``to_date``/``name``). Multiple XMLs of the same account in
-    the same year are only valid as disjoint quarterly intervals — an overlap
-    would double PnL in the summing quarterly merge. Different years (history
-    mode) are always fine. Returns a list of error dicts.
+    Compare complete intervals so a cross-year export cannot mask an
+    overlap with a partial year. Disjoint history files remain valid. A
+    period reaching back into the previous year counts from 1 January of
+    its end year: the extraction rejects it if it books anything earlier.
     """
+    def start(x):
+        return max(x['from_date'], x['to_date'][:4] + '-01-01')
+
     errors = []
     for account_id, xmls in accounts.items():
-        by_year = {}
-        for xml in xmls:
-            frm = xml.get('from_date') or ''
-            to = xml.get('to_date') or ''
-            if not frm or not to:
-                continue
-            if frm[:4] != to[:4]:
-                continue
-            by_year.setdefault(frm[:4], []).append(xml)
-        for year, group in by_year.items():
-            if len(group) < 2:
-                continue
-            ordered = sorted(group, key=lambda x: x['from_date'])
-            for prev, cur in zip(ordered, ordered[1:]):
-                if cur['from_date'] <= prev['to_date']:
-                    errors.append({
-                        'account_id': account_id,
-                        'year': year,
-                        'files': [prev.get('name', '?'), cur.get('name', '?')],
-                        'periods': [
-                            f"{prev['from_date']}..{prev['to_date']}",
-                            f"{cur['from_date']}..{cur['to_date']}",
-                        ],
-                    })
+        ordered = sorted(
+            (x for x in xmls if x.get('from_date') and x.get('to_date')),
+            key=start,
+        )
+        for prev, cur in zip(ordered, ordered[1:]):
+            if start(cur) <= prev['to_date']:
+                errors.append({
+                    'account_id': account_id,
+                    'year': start(cur)[:4],
+                    'files': [prev.get('name', '?'), cur.get('name', '?')],
+                    'periods': [
+                        f"{prev['from_date']}..{prev['to_date']}",
+                        f"{cur['from_date']}..{cur['to_date']}",
+                    ],
+                })
     return errors
 
 
@@ -1706,7 +1700,18 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
     # Stage 3: navigation and identity.
     has_kap_inv_page = has_etf_data and toggles['invstg']
     has_so_page = has_so_data or bool(d.get('anlage_so_overrides_applied'))
-    pages = visible_pages(has_kap_inv_page, has_so_page)
+    # Interactive assumptions never enter the booked values or export cache.
+    preview = None
+    if ctx.get('preview'):
+        # Critical Prüffälle stay next to the estimate instead of hiding it.
+        prueffaelle = [f"{n['title']}: {n['body']}" for n in notices
+                       if n['class'] == 'prueffall' and n['severity'] == 'kritisch']
+        estimate_values = tax_preview.withholding_for_estimate(
+            final, d, etf_by_isin if toggles['invstg'] else {})
+        preview = tax_preview.compare(
+            estimate_values, ctx['preview'], domain.get('preview', {}), prueffaelle,
+        )
+    pages = visible_pages(has_kap_inv_page, has_so_page, bool(preview))
 
     input_key = ctx.get('input_key', '')
     view_key = build_view_key(
@@ -1716,6 +1721,7 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
 
     return {
         'final': final,
+        'preview': preview,
         'toggles': toggles,
         'toggle_availability': availability,
         'dba_beta_enabled': dba_beta,
@@ -1767,6 +1773,7 @@ def build_per_account_finals(reports, per_account_wht_pools, domain_state):
 
 PAGES = (
     ('overview', 'Übersicht'),
+    ('preview', 'Steuervorschau'),
     ('kap', 'Anlage KAP'),
     ('kap_inv', 'Anlage KAP-INV'),
     ('anlage_so', 'Anlage SO'),
@@ -1776,11 +1783,13 @@ PAGES = (
 )
 
 
-def visible_pages(has_kap_inv, has_anlage_so):
+def visible_pages(has_kap_inv, has_anlage_so, has_preview=False):
     """Ordered page ids for the sidebar. KAP-INV and Anlage SO are
     conditional; Prüffälle stays visible even with zero cases."""
     pages = []
     for page_id, _label in PAGES:
+        if page_id == 'preview' and not has_preview:
+            continue
         if page_id == 'kap_inv' and not has_kap_inv:
             continue
         if page_id == 'anlage_so' and not has_anlage_so:

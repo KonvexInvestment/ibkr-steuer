@@ -10,6 +10,7 @@ from ibkr_dates import (
     is_supported_ibkr_date,
     normalize_ibkr_date,
     normalize_ibkr_row,
+    parse_ibkr_date,
 )
 
 FX_FIELDS = ['date', 'settleDate', 'currency', 'fxRateToBase', 'activityCode',
@@ -36,7 +37,60 @@ def get_statement_period(stmt):
             'Nicht unterstütztes IBKR-Datumsformat in '
             + ', '.join(invalid)
         )
-    return normalize_ibkr_date(raw_from), normalize_ibkr_date(raw_to)
+    start, end = normalize_ibkr_date(raw_from), normalize_ibkr_date(raw_to)
+    if start and end and start[:4] != end[:4]:
+        # A FIFO performance summary has no booking dates to filter by year.
+        # A period that only reaches back to opening balances is harmless.
+        earlier = _first_booking_before(stmt, int(end[:4]))
+        if earlier:
+            raise FlexExportError(
+                f"Der Bericht vom {start} bis {end} umfasst mehrere "
+                f"Kalenderjahre und enthält Buchungen vor dem Jahr {end[:4]} "
+                f"(erste am {earlier}). Bitte pro Kalenderjahr eine eigene XML "
+                "exportieren und die Dateien gemeinsam hochladen. "
+                "Jahressummen sind sonst nicht trennbar."
+            )
+    return start, end
+
+
+# Elements that carry a booking, with the fields that date it. CLOSED_LOT
+# rows are skipped: their tradeDate is the original purchase date.
+# Booking day first: the engine assigns every row to the year of its
+# reportDate. A trade of 29.12. booked on 02.01. belongs to the new year.
+_BOOKING_DATE_FIELDS = {
+    'Trade': ('reportDate', 'tradeDate', 'dateTime'),
+    'StatementOfFundsLine': ('reportDate', 'date'),
+    'CashTransaction': ('reportDate', 'dateTime'),
+    'CorporateAction': ('reportDate', 'dateTime'),
+    'OptionEAE': ('date',),
+    'FxTransaction': ('reportDate', 'dateTime'),
+    'TransactionTax': ('reportDate', 'date'),
+}
+
+
+def _first_booking_before(stmt, year):
+    """Earliest booking dated before ``year`` as ISO string, else ``''``.
+
+    Cash lines with amount 0 (opening and closing balances) are not
+    bookings; an unparsable amount counts as one. Undated summary rows are
+    ignored; the executions they summarize carry their own dates.
+    """
+    first = ''
+    for row in stmt.iter():
+        fields = _BOOKING_DATE_FIELDS.get(row.tag)
+        if not fields or row.get('levelOfDetail') == 'CLOSED_LOT':
+            continue
+        if row.tag in ('StatementOfFundsLine', 'CashTransaction'):
+            try:
+                if not float(row.get('amount') or 0):
+                    continue
+            except ValueError:
+                pass
+        day = next((d for d in map(parse_ibkr_date, map(row.get, fields)) if d),
+                   None)
+        if day and day.year < year and (not first or day.isoformat() < first):
+            first = day.isoformat()
+    return first
 
 
 class FlexExportError(ValueError):
@@ -165,6 +219,43 @@ def validate_trade_fields(root, source_name=''):
             "diese Felder aktivieren (am einfachsten alle Felder auswählen) "
             "und neu exportieren."
         )
+
+
+def extract_open_options(stmt):
+    """Keep the position snapshot separate from the additive trade history."""
+    section = stmt.find('.//OpenPositions')
+    if section is None:
+        return None
+    fields = (
+        'assetCategory', 'conid', 'symbol', 'underlyingSymbol', 'underlyingConid',
+        'expiry', 'putCall', 'strike', 'reportDate', 'position', 'positionValue',
+        'side', 'currency', 'fxRateToBase', 'costBasisMoney', 'fifoPnlUnrealized',
+        'levelOfDetail', 'multiplier', 'markPrice', 'openDateTime',
+    )
+    return [
+        normalize_ibkr_row({field: row.get(field, '') for field in fields})
+        for row in section.findall('OpenPosition')
+        if row.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+        or (not row.get('assetCategory') and row.get('putCall') in ('P', 'C'))
+    ]
+
+
+def extract_option_short_sales(stmt):
+    """Conids of options sold to open in this statement.
+
+    A sale without ``openCloseIndicator`` may open a position and counts
+    too. Without the prior-year XML, the FIFO can match a buyback of an
+    older short with such a sale; the preview then must not take the
+    remaining short for one opened before the tax year.
+    """
+    return sorted({
+        row.get('conid') for row in stmt.iter('Trade')
+        if row.get('levelOfDetail', 'EXECUTION') in ('EXECUTION', '')
+        and row.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+        and (row.get('buySell') or '').startswith('SELL')
+        and 'O' in (row.get('openCloseIndicator') or 'O')
+        and row.get('conid')
+    })
 
 
 def extract_conversion_rates(root):
@@ -906,6 +997,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
         # distribution is missing from the export proves no year.
         acct_data['statement_coverage_from'] = coverage_start(
             statement_periods)
+        acct_data['statement_coverage_to'] = max(end for _, end in statement_periods)
         acct_data['corporate_actions_section'] = (
             'missing' if ca_section_missing else 'present')
         acct_data['fx_transactions_count'] = str(fx_trans_count)
@@ -1168,6 +1260,7 @@ def parse_ibkr_xml(xml_file_path, output_dir):
     acct_data['fx_transactions_count'] = str(fx_trans_count)
     if tax_year_detected:
         acct_data['tax_year'] = tax_year_detected
+        acct_data['statement_coverage_to'] = to_date
     acct_data['statement_coverage_from'] = coverage_from
     acct_data['corporate_actions_section'] = corporate_actions_section(root)
     acct_path = os.path.join(output_dir, 'account_info.csv')

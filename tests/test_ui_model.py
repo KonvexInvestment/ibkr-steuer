@@ -244,9 +244,17 @@ def test_find_period_overlaps():
         ('2025-01-01', '2025-06-30'), ('2025-04-01', '2025-12-31'),
     ))
     assert len(overlaps) == 1 and overlaps[0]['account_id'] == 'U1'
+    assert ui_model.find_period_overlaps(acct(
+        ('2024-12-01', '2025-02-01'), ('2025-01-01', '2025-05-01'),
+    ))
     # Verschiedene Jahre (History-Modus): nie ein Fehler
     assert ui_model.find_period_overlaps(acct(
         ('2024-01-01', '2024-12-31'), ('2025-01-01', '2025-12-31'),
+    )) == []
+    # Bericht ab 31.12. des Vorjahres (dort nur Anfangssalden) neben dem
+    # Vorjahresbericht: zählt ab 1. Januar, kein Fehler.
+    assert ui_model.find_period_overlaps(acct(
+        ('2024-01-01', '2024-12-31'), ('2024-12-31', '2025-12-31'),
     )) == []
 
 
@@ -952,6 +960,102 @@ def test_unresolved_wht_notice_distinguishes_uncredited_partnership_rows():
         'withholding_year_unresolved']['body']
     assert '1 Buchung(en) (netto +5.00 EUR) sind in Zeile 41' in mixed_body
     assert '1 Buchung(en) auf US-Personengesellschaften (netto +4.00 EUR) wurden' in mixed_body
+
+
+def test_preview_uses_adjusted_pools_once_and_preserves_export():
+    context = {'preview': {'pending': [], 'groups': []}}
+    report = make_report()
+    before = copy.deepcopy(report)
+    vm = ui_model.build_view_model(report, [], {}, context)
+    final = vm['final']
+    estimate = vm['preview']['booked']
+    assert 'preview' in vm['visible_pages']
+    assert abs(estimate['taxable'] - (final['topf_1'] + final['topf_2']
+               + final['etf_net_taxable'] + final['zeile_7'])) < 1e-8
+    settings = {'preview': {'stock_loss': 100000, 'other_loss': 100, 'allowance': 50}}
+    adjusted = ui_model.build_view_model(report, [], settings, context)
+    assert adjusted['final'] == final
+    assert adjusted['view_key'] == vm['view_key']
+    assert adjusted['preview']['baseline']['taxable'] == (
+        final['topf_2'] + final['zeile_7'] + final['etf_net_taxable'] - 150)
+    assert report == before
+
+
+def test_estimate_loss_restriction_withholding_and_incomplete_fx():
+    import tax_preview
+    final = ui_model.build_final_values({
+        'topf_1_aktien_netto': -2000, 'topf_2_sonstiges_netto': 900,
+        'zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur': 100,
+        'zeile_37_kapitalertragsteuer_eur': 25,
+        'zeile_38_solidaritaetszuschlag_eur': 1.38,
+        'zeile_41_withholding_tax_eur': 50,
+    }, {})
+    assert tax_preview.estimate(final, {})['balance'] == 184.62
+    assert tax_preview.estimate(final, {}, -950)['balance'] == -26.38
+    final.update(topf_1=1500, topf_2=-600, quellensteuer=0)
+    assert tax_preview.estimate(final, {})['taxable'] == 1000
+    final.update(fx_incomplete=True)
+    assert tax_preview.estimate(final, {}) is None
+
+
+def test_preview_withholding_invariant_to_variante_b_and_split_by_funds():
+    import tax_preview
+    report = make_report(
+        zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur=100.0,
+        zeile_37_kapitalertragsteuer_eur=25.0,
+        zeile_38_solidaritaetszuschlag_eur=1.375,
+        zeile_41_withholding_tax_eur=5.0,  # e.g. after a refund booked separately
+    )
+    report['audit'] = {'preview_distributions': [dict(
+        isin='US0378331005', gross=100.0, withheld=15.0, refunded=0.0,
+        unidentified_payments=1)]}
+    off = all_toggles_off()
+    plain = tax_preview.withholding_for_estimate(
+        ui_model.build_final_values(report, off), report, {})
+    moved = tax_preview.withholding_for_estimate(
+        ui_model.build_final_values(report, dict(off, variante_b=True)), report, {})
+    # Variante B moves German KESt into Zeile 41 on the form. It stays a
+    # prepayment in the estimate and never becomes a foreign tax credit.
+    assert plain['quellensteuer'] == moved['quellensteuer'] == 5.0
+    assert tax_preview.estimate(plain, {}) == tax_preview.estimate(moved, {})
+
+    # Fund and other credits are capped separately against the form values.
+    report['audit']['preview_distributions'] = [
+        dict(isin='US78462F1030', gross=100.0, withheld=15.0, refunded=0.0,
+             unidentified_payments=1),
+        dict(isin='US0378331005', gross=100.0, withheld=0.0, refunded=0.0,
+             unidentified_payments=1),
+    ]
+    final = dict(ui_model.build_final_values(report, off), quellensteuer=15.0,
+                 etf_wht=5.0)
+    funds = {'US78462F1030': {'tfs_rate': 0.3}}
+    assert tax_preview.withholding_for_estimate(final, report, funds)['quellensteuer'] == 5.0
+
+    # A refund surplus reduces only its own part: Zeile 41 = 35 (fund) - 10.
+    report['audit']['preview_distributions'] = [
+        dict(isin='US78462F1030', gross=1000.0, withheld=35.0, refunded=0.0,
+             unidentified_payments=1),
+        dict(isin='US0378331005', gross=0.0, withheld=0.0, refunded=10.0,
+             unidentified_payments=1),
+    ]
+    final = dict(final, quellensteuer=25.0, etf_wht=35.0)
+    assert tax_preview.withholding_for_estimate(final, report, funds)['quellensteuer'] == 25.0
+
+    # An unconfirmed fund gets no credit on the form, nor in the estimate.
+    report['audit']['preview_distributions'] = [
+        dict(isin='US78462F1030', gross=1000.0, withheld=300.0, refunded=0.0,
+             unidentified_payments=1),
+        dict(isin='XX0000000001', gross=400.0, withheld=60.0, refunded=0.0,
+             unidentified_payments=1),
+    ]
+    final = dict(final, quellensteuer=210.0, etf_wht=210.0)
+    alone = tax_preview.withholding_for_estimate(
+        final, dict(report, audit={'preview_distributions':
+                                   report['audit']['preview_distributions'][:1]}), funds)
+    unconfirmed = dict(funds, XX0000000001={'tfs_rate': 0, 'classification': None})
+    both = tax_preview.withholding_for_estimate(final, report, unconfirmed)
+    assert both['quellensteuer'] == alone['quellensteuer'] < 210.0
+    assert both['unverified_credit'] == alone['unverified_credit']
 
 
 def test_manual_no_invstg_notice_names_symbol_and_target():
