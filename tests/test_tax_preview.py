@@ -220,6 +220,28 @@ class PreviewTests(unittest.TestCase):
         self.assertIsNone(blocked['booked'])
         self.assertIsNone(blocked['groups'][0]['scenario'])
 
+    def test_statement_gaps_respect_funding_and_closing(self):
+        from datetime import date
+        from ibkr_dates import statement_gaps
+        # Eröffnet 17.04., erste Einzahlung 22.04.: Auszug ab 22.04. ist lückenlos.
+        self.assertEqual(statement_gaps([('2025-04-22', '2025-12-31')], 2025,
+                                        '20250417', '20250422'), ([], False))
+        # Konto am 30.06. geschlossen: kein offenes Jahresende.
+        self.assertEqual(statement_gaps([('2025-01-01', '2025-06-30')], 2025,
+                                        closed='20250630'), ([], False))
+        gaps, open_end = statement_gaps(
+            [('2025-01-01', '2025-03-31'), ('2025-07-01', '2025-12-31')], 2025)
+        self.assertEqual(gaps, [(date(2025, 4, 1), date(2025, 6, 30))])
+        self.assertFalse(open_end)
+        self.assertEqual(statement_gaps([('2026-01-01', '2026-12-11')], 2026),
+                         ([], True))
+        # Auszug beginnt vor Eröffnung und Einzahlung: kein Teiljahr.
+        self.assertEqual(statement_gaps([('2021-01-04', '2021-12-31')], 2021,
+                                        '20210122', '20201223'), ([], False))
+        # Fehlender Auszug zwischen Eröffnung und erstem Export bleibt sichtbar.
+        gaps, _ = statement_gaps([('2021-04-01', '2021-12-31')], 2021, '20210122')
+        self.assertEqual(gaps, [(date(2021, 1, 22), date(2021, 3, 31))])
+
     def test_prior_year_booking_check_uses_booking_day(self):
         statement = ET.fromstring(
             '<FlexStatement><Trades>'

@@ -964,6 +964,8 @@ def classify_xmls(xml_files):
                 'name': xml_file.name,
                 'account_name': acct.get('name', '') if acct is not None else '',
                 'opened': acct.get('dateOpened', '') if acct is not None else '',
+                'funded': acct.get('dateFunded', '') if acct is not None else '',
+                'closed': acct.get('dateClosed', '') if acct is not None else '',
                 'currency': currency,
                 'open_options': extract_ibkr_data.extract_open_options(stmt),
                 'rates': (extract_ibkr_data.extract_conversion_rates(stmt)

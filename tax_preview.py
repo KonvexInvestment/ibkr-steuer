@@ -240,7 +240,10 @@ def build_context(accounts, reports):
         year = int(end[:4])
         spans = [(e['from_date'], e['to_date']) for e in entries
                  if e['to_date'][:4] == end[:4]]
-        gaps, before_year_end = statement_gaps(spans, year, entries[-1].get('opened'))
+        latest = entries[-1]
+        gaps, before_year_end = statement_gaps(
+            spans, year, latest.get('opened'), latest.get('funded'),
+            latest.get('closed'))
         partial |= before_year_end or bool(gaps)
         for start, stop in gaps:
             warnings.append(f"{account} · Zeitraum {start:%d.%m.%Y} bis {stop:%d.%m.%Y} "

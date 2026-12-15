@@ -160,21 +160,33 @@ def covers_year_start(coverage_from, year):
             or _no_trading_day_between(date(year - 1, 12, 31), start))
 
 
-def statement_gaps(periods, year, opened=None):
+def statement_gaps(periods, year, opened=None, funded=None, closed=None):
     """Uncovered intervals through the last statement, and missing year-end.
 
-    The opening date only affects the display. The evidence standard for
-    withholding tax in covers_year_start stays unchanged.
+    Nothing can be booked before the account is opened and funded, nor
+    after it is closed. An annual statement of a new account can start on
+    the funding day, days after ``dateOpened``; it can also start before
+    both dates. The year therefore starts at the later of the two dates,
+    but never after the first statement. The result decides whether the
+    upload is a partial year (preview, provisional exports). The evidence
+    standard for withholding tax in covers_year_start stays unchanged.
     """
     first = date(year, 1, 1)
     spans = sorted((parse_ibkr_date(f), parse_ibkr_date(t)) for f, t in periods)
-    opened = parse_ibkr_date(opened)
-    if opened and first < opened <= spans[0][0]:
-        first = opened
+    begin = max((d for d in map(parse_ibkr_date, (opened, funded)) if d),
+                default=None)
+    if begin and spans and spans[0][0]:
+        begin = min(begin, spans[0][0])
+    if begin and first < begin:
+        first = begin
+    stop = date(year + 1, 1, 1)
+    closed = parse_ibkr_date(closed)
+    if closed and first <= closed < stop:
+        stop = closed + timedelta(days=1)
     last = first - timedelta(days=1)
     gaps = []
     for start, end in spans:
-        if not _no_trading_day_between(last, start):
+        if start > last and not _no_trading_day_between(last, start):
             gaps.append((last + timedelta(days=1), start - timedelta(days=1)))
         last = max(last, end)
-    return gaps, not _no_trading_day_between(last, date(year + 1, 1, 1))
+    return gaps, not _no_trading_day_between(last, stop)
