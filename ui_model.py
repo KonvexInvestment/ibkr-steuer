@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 19  # Vorjahres-Shorts nur mit Lot-Datum oder ohne Verkauf im Jahr.
+SCHEMA_VERSION = 20  # Vorschau mit Stichtag für die Frist zum Jahreswechsel.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 5  # Vorschau-Kandidaten und Warnungen statt Sperre.
+VIEW_SCHEMA_VERSION = 6  # Vorschau: Gesamteffekt und Frist zum Jahreswechsel.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py

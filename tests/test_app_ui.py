@@ -156,16 +156,29 @@ def test_preview_comparison_navigation_and_provisional_exports():
     assert 'Teiljahr · 30.11.2026' in rendered
     assert 'Die Formularwerte zum Übertragen' not in rendered
     assert '11.500,00 €' in rendered and '3.033,12 €' in rendered
-    assert 'Glattstellung bis zum letzten Handelstag senkt die Reststeuer' in rendered
+    # Jahreswechsel-Block: alle Positionen, Gesamteffekt und Frist.
+    assert 'Vor dem Jahreswechsel schließen: Steuer 2026 sinkt um bis zu' in rendered
+    assert 'Schließt du alle bis 30.12.2026, zahlst du zusammen 9.700,00 €' in rendered
+    assert 'SPX Box-Spread 100/200' in rendered and '9.900,00 € zahlen' in rendered
+    assert 'ABC Butterfly: Call 90 long, 2× Call 100 short, Call 110 long' in rendered
+    assert '200,00 € erhalten' in rendered
+    assert 'Keine Anlage- oder Steuerberatung' in rendered
+    assert at.button(key='_ui_show_preview').label == 'Auswahl anpassen und gemeinsam rechnen'
     generation = at.session_state['compute_generation']
     at.button(key='_ui_show_preview').click().run()
     assert_no_exception(at, 'Steuervorschau')
-    assert 'Glattstellung bis zum letzten Handelstag senkt die Reststeuer' in all_markdown(at)
-    assert 'Box-Spread' in at.multiselect[0].options[0]
-    assert 'Butterfly' in at.multiselect[0].options[1]
-    assert len(at.multiselect[1].options) == 3  # keine einzelnen Box-Legs
-    at.multiselect[0].select(0).run()
+    assert 'Vor dem Jahreswechsel schließen' in all_markdown(at)
+    prefix = '_ui_preview_close_'
+    boxes = [c for c in at.checkbox if (c.key or '').startswith(prefix)]
+    assert [c.label.split(':')[0] for c in boxes] == [
+        'SPX Box-Spread 100/200', 'ABC Butterfly']
+    assert not any(c.value for c in boxes)
+    # Beide Gruppen sind Kandidaten, es bleibt nur die Auswahl einzelner Legs.
+    assert [m.label for m in at.multiselect] == ['Einzelne Legs schließen']
+    assert len(at.multiselect[0].options) == 3  # keine einzelnen Box-Legs
+    boxes[0].check().run()
     assert '329,68 €' in all_markdown(at)
+    assert 'Deine Auswahl · 1 Position' in all_markdown(at)
     at.number_input[0].set_value(1000.0).run()
     assert '65,93 €' in all_markdown(at)
     at.session_state['nav'] = 'export'
@@ -183,7 +196,8 @@ def test_preview_comparison_navigation_and_provisional_exports():
     assert z19[2] == 11500
     at.session_state['nav'] = 'preview'
     at.run()
-    assert at.multiselect[0].value == [0] and at.number_input[0].value == 1000
+    assert at.checkbox(key=f"{prefix}0_{dataset['dataset_id'][:12]}").value is True
+    assert at.number_input[0].value == 1000
     assert at.session_state['compute_generation'] == generation
     at.session_state['dataset'] = make_dataset([
         ('teiljahr.xml', xml), ('dez.xml', sample_xml(
@@ -225,6 +239,37 @@ def test_preview_history_account_separation_and_missing_fx():
     assert_no_exception(at, 'Teiljahr mit FX-Lücke')
     txt = at.session_state['export_cache']['txt']
     assert 'Teiljahr' in txt and 'Vorläufige Teilberechnung' in txt
+
+
+def test_preview_year_end_checkboxes_and_further_groups_share_one_selection():
+    from tests.test_tax_preview import box, butterfly, option, sample_xml
+
+    # The XYZ short expires this year: no year-end candidate, still selectable.
+    rows = box() + butterfly() + [option(8, 50, 'P', -1, 3, -400, 'XYZ', '2026-12-18')]
+    dataset = make_dataset([('teiljahr.xml', sample_xml(rows))])
+    at = run_app(dataset, nav='preview')
+    assert_no_exception(at, 'Jahreswechsel')
+    suffix = dataset['dataset_id'][:12]
+    boxes = [c for c in at.checkbox if (c.key or '').startswith('_ui_preview_close_')]
+    assert len(boxes) == 2 and 'XYZ' not in ' '.join(c.label for c in boxes)
+    further = at.multiselect(key=f'_ui_preview_groups_{suffix}')
+    assert further.label == 'Weitere Gruppen schließen' and len(further.options) == 1
+    assert 'XYZ' in further.options[0]
+    xyz = int(further.options[0].split(' · ')[0]) - 1  # Label "Nr. · Klasse · ..."
+    boxes[0].check().run()
+    at.multiselect(key=f'_ui_preview_groups_{suffix}').select(xyz).run()
+    assert_no_exception(at, 'Auswahl')
+    assert 'Deine Auswahl · 2 Positionen' in all_markdown(at)
+    at.checkbox(key=boxes[0].key).uncheck().run()
+    assert 'Deine Auswahl · 1 Position' in all_markdown(at)
+    assert at.multiselect(key=f'_ui_preview_groups_{suffix}').value == [xyz]
+    at.session_state['nav'] = 'overview'
+    at.run()
+    at.session_state['nav'] = 'preview'
+    at.run()
+    assert at.checkbox(key=boxes[0].key).value is False
+    assert at.multiselect(key=f'_ui_preview_groups_{suffix}').value == [xyz]
+    assert 'Deine Auswahl · 1 Position' in all_markdown(at)
 
 
 def test_preview_fx_gap_keeps_short_warning():
@@ -1100,6 +1145,7 @@ if __name__ == '__main__':
         test_stlite_bundle_includes_date_normalizer,
         test_preview_comparison_navigation_and_provisional_exports,
         test_preview_history_account_separation_and_missing_fx,
+        test_preview_year_end_checkboxes_and_further_groups_share_one_selection,
         test_preview_fx_gap_keeps_short_warning,
         test_preview_usd_without_bundled_ecb_rates,
         test_preview_only_after_fund_confirmation,

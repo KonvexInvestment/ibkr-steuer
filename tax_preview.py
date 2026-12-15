@@ -125,6 +125,45 @@ def _pattern(legs):
     return 'Optionsgruppe'
 
 
+def position_label(group):
+    """Readable legs, e.g. 'XYZ Put 50 short' or
+    'XYZ Vertikaler Spread: Put 40 short, Put 45 long'."""
+    legs = group['legs']
+    strikes = [(f"{leg['strike']:g}" if leg['strike'].is_integer()
+                or round(leg['strike'], 2) != leg['strike']
+                else f"{leg['strike']:.2f}").replace('.', ',') for leg in legs]
+    if group['is_box']:
+        return f"{group['trading_class']} Box-Spread {strikes[0]}/{strikes[-1]}"
+    if len(legs) > 3:
+        return f"{group['trading_class']} {group['pattern']} aus {len(legs)} Legs"
+    parts = []
+    for leg, strike in zip(legs, strikes):
+        count = abs(leg['qty'])
+        parts.append(f"{f'{count:g}× ' if count != 1 else ''}"
+                     f"{'Put' if leg['pc'] == 'P' else 'Call'} {strike} "
+                     f"{'short' if leg['qty'] < 0 else 'long'}")
+    named = '' if group['pattern'] in ('Short', 'Long', 'Optionsgruppe') \
+        else f"{group['pattern']}: "
+    return f"{group['trading_class']} {named}" + ', '.join(parts)
+
+
+def close_deadline(year):
+    """Second-to-last weekday of the year.
+
+    A trade on that day settles on the next weekday at the latest (T+1),
+    so trade and settlement day both fall into the tax year. Exchange
+    holidays before 28 December cannot move this date.
+    """
+    day = date(year, 12, 31)
+    weekdays = 0
+    while True:
+        if day.weekday() < 5:
+            weekdays += 1
+            if weekdays == 2:
+                return day
+        day -= timedelta(days=1)
+
+
 def _split_box(legs):
     """Isolate balanced synthetic forwards, leaving unrelated strikes alone."""
     strikes = defaultdict(dict)
@@ -348,7 +387,7 @@ def build_context(accounts, reports):
         warnings.append("Mögliche Index-Box mit Verfall im Steuerjahr nicht bewertbar. "
                         "Der Steuereffekt der Glattstellungen bleibt offen.")
     return {
-        'dates': dates, 'periods': periods,
+        'dates': dates, 'periods': periods, 'stichtag': max(ends),
         'warnings': warnings + notes + blockers,
         'blockers': blockers,
         'groups': sorted((g for g in groups if 'settlement' not in g),
@@ -461,10 +500,19 @@ def compare(final, context, settings, prueffaelle=()):
         (i for i, g in enumerate(groups) if not g['expires_this_year']
          and g['scenario'] and g['scenario']['difference'] < 0),
         key=lambda i: (groups[i]['scenario']['difference'], i))
+    # Trade by the deadline so that the settlement also falls into the year.
+    # A statement already past it leaves only the last trading day.
+    stichtag = context.get('stichtag')
+    deadline = close_deadline(int(stichtag[:4])).isoformat() if stichtag else None
     return {
         **context, 'groups': groups, 'legs': legs, 'baseline': baseline,
         'booked': booked, 'settlement': settlement, 'cautions': cautions,
         'chosen': chosen, 'cash': sum(leg['cash'] for leg in chosen),
         'delta': delta, 'scenario': scenario(delta),
         'candidates': candidates,
+        # Joint effect of closing every candidate; not the sum of the rows.
+        'close_all': (scenario(sum(groups[i]['delta'] for i in candidates))
+                      if candidates else None),
+        'close_all_cash': sum(groups[i]['cash'] for i in candidates),
+        'deadline': deadline if deadline and deadline >= stichtag else None,
     }

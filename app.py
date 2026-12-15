@@ -236,6 +236,56 @@ st.markdown("""
     .notice.fehler .notice-title { color: var(--crit); }
     .notice-target { color: var(--ink-3); font-size: 0.72rem; margin-top: 0.3rem; }
 
+    /* ── Steuervorschau: vor dem Jahreswechsel schließen ── */
+    .close-card, .st-key-close_block {
+        border: 1px solid var(--accent-border);
+        background: var(--accent-dim);
+        border-radius: var(--radius-lg);
+        padding: 1.1rem 1.2rem;
+        margin: 0.2rem 0 1rem;
+    }
+    .st-key-close_block { gap: 0.2rem; }
+    .st-key-close_block [data-testid="stHorizontalBlock"] {
+        gap: 0.6rem; align-items: center;
+        border-bottom: 1px solid var(--line-soft);
+        padding: 0.1rem 0;
+    }
+    .st-key-close_block [data-testid="stCheckbox"] label p {
+        color: var(--ink); font-size: 0.86rem; font-weight: 550;
+    }
+    .st-key-close_block [data-testid="stColumn"] { align-self: center; }
+    .st-key-close_block [data-testid="stCheckbox"] label { margin-bottom: 0; }
+    .close-title {
+        color: var(--ink); font-size: 1.12rem; font-weight: 700;
+        letter-spacing: -0.01em; line-height: 1.35; margin-bottom: 0.3rem;
+    }
+    .close-amount { color: var(--ok); white-space: nowrap; }
+    .close-sub {
+        color: var(--ink-2); font-size: 0.86rem; line-height: 1.55;
+        margin-bottom: 0.7rem;
+    }
+    .close-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; margin: 0; }
+    .close-table th, .close-th {
+        text-align: left; color: var(--ink-3); font-size: 0.72rem; font-weight: 600;
+        padding: 0.3rem 0.5rem 0.3rem 0; border: none; text-transform: none;
+        letter-spacing: 0; border-bottom: 1px solid var(--line); background: none;
+    }
+    .close-th { border-bottom: none; padding: 0; }
+    .close-table td {
+        color: var(--ink); padding: 0.45rem 0.5rem 0.45rem 0; border: none;
+        border-bottom: 1px solid var(--line-soft); background: none;
+    }
+    /* Markdown sits lower in its column than the checkbox label beside it. */
+    .close-td { color: var(--ink); font-size: 0.86rem; position: relative; top: -0.28rem; }
+    .close-table .num, .close-th.num, .close-td.num {
+        text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+    .close-table .save, .close-td.save { color: var(--ok); font-weight: 650; }
+    .close-more { color: var(--ink-2); font-size: 0.8rem; margin-top: 0.5rem; }
+    .close-foot {
+        color: var(--ink-3); font-size: 0.74rem; line-height: 1.55; margin-top: 0.7rem;
+    }
+
     /* ── Sidebar ── */
     [data-testid="stSidebar"] {
         background: var(--bg-raised);
@@ -2728,49 +2778,144 @@ def _preview_balance():
         )
 
 
-def _preview_candidates(limit=None):
-    """Every group held beyond year-end whose close lowers this year's tax."""
-    candidates = preview['candidates']
-    if not candidates:
-        return
-    shown = candidates[:limit] if limit else candidates
-    lines = []
-    for index in shown:
+def _close_rows():
+    """Groups held beyond year-end whose close lowers this year's tax."""
+    multi = len({g['account'] for g in preview['groups']}) > 1
+    rows = []
+    for index in preview['candidates']:
         group = preview['groups'][index]
-        cash = group['cash']
-        flow = (f"zahlt {fmt(-cash)}" if cash < 0 else f"bringt {fmt(cash)}")
-        expiry = _dt.strptime(group['expiry'], '%Y-%m-%d')
-        lines.append(
-            f"Gruppe {index + 1} · {group['account']} · {group['trading_class']} "
-            f"{group['pattern']}, Verfall {expiry:%d.%m.%Y}: Glattstellung {flow}, "
-            f"geschätzte Reststeuer {steuerjahr} sinkt um "
-            f"{fmt(abs(group['scenario']['difference']))}."
-        )
-    if len(candidates) > len(shown):
-        lines.append(f"Weitere {len(candidates) - len(shown)} Gruppen unter Steuervorschau.")
-    lines.append(
-        "Die Minderung entsteht, weil Rückkaufpreis oder Verlust schon in diesem "
-        "Jahr anfallen. Ohne Glattstellung fallen sie erst im Jahr der späteren "
-        "Glattstellung oder des Verfalls an; verfällt ein Short wertlos, entsteht "
-        "gar kein Aufwand. Jeder Betrag gilt für die Gruppe allein, für den "
-        "gemeinsamen Effekt die Gruppen zusammen auswählen."
+        cash = round(group['cash'], 2)
+        label = tax_preview.position_label(group)
+        rows.append({
+            'index': index,
+            'label': f"{label} · {group['account']}" if multi else label,
+            'expiry': f"{_dt.strptime(group['expiry'], '%Y-%m-%d'):%d.%m.%Y}",
+            'cash': (f"{fmt(-cash)} zahlen" if cash < 0
+                     else f"{fmt(cash)} erhalten" if cash > 0 else fmt(0)),
+            'saving': fmt(-group['scenario']['difference']),
+        })
+    return rows
+
+
+def _close_deadline_text():
+    deadline = preview['deadline']
+    if not deadline:
+        return "bis zum letzten Handelstag"
+    return f"bis {_dt.strptime(deadline, '%Y-%m-%d'):%d.%m.%Y}"
+
+
+def _close_head_html():
+    count = len(preview['candidates'])
+    total = fmt(-preview['close_all']['difference'])
+    cash = round(preview['close_all_cash'], 2)
+    together = " zusammen" if count > 1 else ""
+    flow = (f"erhältst du{together} {fmt(cash)}" if cash > 0
+            else f"zahlst du{together} {fmt(-cash)}")
+    if count == 1:
+        lead = (f"1 offene Position läuft über den 31.12. hinaus. Schließt du sie "
+                f"{_close_deadline_text()}")
+    else:
+        lead = (f"{count} offene Positionen laufen über den 31.12. hinaus. Schließt du "
+                f"alle {_close_deadline_text()}")
+    return (
+        f'<div class="close-title">Vor dem Jahreswechsel schließen: Steuer '
+        f'{esc(steuerjahr)} sinkt um {"bis zu " if count > 1 else ""}'
+        f'<span class="close-amount">{total}</span></div>'
+        f'<div class="close-sub">{esc(lead)}, {esc(flow)}, und die Reststeuer '
+        f'{esc(steuerjahr)} sinkt um {total}.</div>'
     )
-    lines.append(
-        "Gerechnet wird nach Handelstag. Ob bei Rückkäufen von Stillhaltern der "
-        "Abrechnungstag maßgeblich ist, ist eine Auslegungsfrage. Ein Rückkauf am "
-        "letzten Handelstag kann erst im Januar abgerechnet werden."
+
+
+def _close_foot_html():
+    shift = (
+        f"Der Rückkaufpreis oder Verlust zählt dann {steuerjahr} statt im Jahr der "
+        "späteren Glattstellung. Verfällt eine Option wertlos, entsteht gar kein "
+        "Aufwand. Das Schließen verschiebt also vor allem den Zeitpunkt der Steuer."
     )
-    st.markdown(notice_html({
-        'title': f"Glattstellung bis zum letzten Handelstag senkt die Reststeuer · "
-                 f"{len(candidates)} {'Gruppe' if len(candidates) == 1 else 'Gruppen'}",
-        'body': '\n\n'.join(lines),
-        'target': None if limit is None else 'preview',
-    }), unsafe_allow_html=True)
+    if len(preview['candidates']) > 1:
+        shift += " Jede Zeile gilt für die Position allein, die Summe oben für alle zusammen."
+    settle = (
+        f"Gehandelt {_close_deadline_text()}, liegt in der Regel auch die Abrechnung "
+        f"noch in {steuerjahr}." if preview['deadline']
+        else "Ein Rückkauf am letzten Handelstag kann erst im Januar abgerechnet werden."
+    )
+    basis = (
+        "Bewertet zum IBKR-Marktwert am Stichtag, ohne Geld-Brief-Spanne und Gebühren. "
+        f"{settle} Ob bei Rückkäufen von Stillhaltern der Abrechnungstag maßgeblich "
+        "ist, ist eine Auslegungsfrage. Keine Anlage- oder Steuerberatung."
+    )
+    return f'<div class="close-foot">{esc(shift)}<br>{esc(basis)}</div>'
+
+
+def _close_header():
+    return ('Position', 'Verfall', 'Zahlung beim Schließen',
+            f'Steuer {steuerjahr} sinkt um')
+
+
+def _close_block_html(rows, limit=None):
+    """Year-end block of the overview: every candidate with its own effect."""
+    shown = rows[:limit] if limit else rows
+    head = ''.join(f'<th class="{"num" if i > 1 else ""}">{esc(text)}</th>'
+                   for i, text in enumerate(_close_header()))
+    body = ''.join(
+        f'<tr><td>{esc(row["label"])}</td><td>{row["expiry"]}</td>'
+        f'<td class="num">{row["cash"]}</td>'
+        f'<td class="num save">{row["saving"]}</td></tr>'
+        for row in shown
+    )
+    more = (f'<div class="close-more">Weitere {len(rows) - len(shown)} Positionen '
+            'unter Steuervorschau.</div>' if len(rows) > len(shown) else '')
+    return (
+        f'<div class="close-card">{_close_head_html()}'
+        f'<table class="close-table"><thead><tr>{head}</tr></thead>'
+        f'<tbody>{body}</tbody></table>{more}{_close_foot_html()}</div>'
+    )
+
+
+def _preview_key(field):
+    return f"_ui_preview_{field}_{_dataset_id[:12]}"
+
+
+def _close_key(index):
+    return _preview_key(f"close_{index}")
+
+
+def _sync_groups(candidates):
+    """One selection from the year-end checkboxes and the further groups."""
+    chosen = {i for i in candidates if st.session_state.get(_close_key(i))}
+    chosen |= {i for i in st.session_state.get(_preview_key('groups'), [])
+               if i not in candidates}
+    _dom['preview']['groups'] = sorted(chosen)
+
+
+def _close_block_select(rows):
+    """Year-end block of the Steuervorschau, one checkbox per position."""
+    candidates = tuple(preview['candidates'])
+    selected = set(_dom['preview'].get('groups', []))
+    widths = [5, 2, 3, 3]
+    with st.container(key="close_block"):
+        st.markdown(_close_head_html(), unsafe_allow_html=True)
+        for i, (column, text) in enumerate(zip(st.columns(widths), _close_header())):
+            column.markdown(f'<div class="close-th{" num" if i > 1 else ""}">'
+                            f'{esc(text)}</div>', unsafe_allow_html=True)
+        for row in rows:
+            columns = st.columns(widths)
+            columns[0].checkbox(
+                row['label'], value=row['index'] in selected,
+                key=_close_key(row['index']), on_change=_sync_groups, args=(candidates,),
+            )
+            columns[1].markdown(f'<div class="close-td">{row["expiry"]}</div>',
+                                unsafe_allow_html=True)
+            columns[2].markdown(f'<div class="close-td num">{row["cash"]}</div>',
+                                unsafe_allow_html=True)
+            columns[3].markdown(f'<div class="close-td num save">{row["saving"]}</div>',
+                                unsafe_allow_html=True)
+        st.markdown(_close_foot_html(), unsafe_allow_html=True)
 
 
 def _preview_widget(field):
     """Keep inputs across navigation, isolated by dataset like the other toggles."""
-    key = f"_ui_preview_{field}_{_dataset_id[:12]}"
+    key = _preview_key(field)
 
     def sync():
         _dom['preview'][field] = st.session_state[key]
@@ -2826,10 +2971,45 @@ def _leg_label(index):
             f"· {leg['pc']} {leg['strike']:g}")
 
 
+def _preview_selection():
+    """Joint effect of every selected group and leg."""
+    if not preview['chosen']:
+        return
+    scenario = preview['scenario']
+    groups = set(_dom['preview'].get('groups', []))
+    single = sum(leg['group'] not in groups for leg in preview['chosen'])
+    parts = [f"{len(groups)} {'Position' if len(groups) == 1 else 'Positionen'}"] if groups else []
+    if single:
+        parts.append(f"{single} {'einzelnes Leg' if single == 1 else 'einzelne Legs'}")
+    eyebrow("Deine Auswahl · " + " und ".join(parts))
+    cards = [
+        metric_card("Zahlungsfluss", preview['cash'], "info"),
+        metric_card("Änderung Topf 2", preview['delta'], "info"),
+    ]
+    if scenario:
+        cards.extend([
+            metric_card("Reststeuer danach", scenario['balance'], "saldo"),
+            metric_card("Änderung Reststeuer", scenario['difference'], "saldo"),
+        ])
+    st.markdown(metric_grid(*cards), unsafe_allow_html=True)
+    if scenario and preview['delta'] < 0:
+        st.caption(
+            f"Mit Erträgen verrechenbar sind {fmt(scenario['offset'])}. "
+            f"Nicht verrechnet bleiben {fmt(scenario['excess'])}. "
+            "Pauschbetrag und Quellensteuer können den Steuereffekt begrenzen."
+        )
+    if scenario and scenario['difference'] == 0:
+        st.caption("Diese Auswahl ändert die geschätzte Reststeuer dieses Jahres nicht.")
+
+
 def render_preview():
     st.markdown(f'<p class="page-title">Steuervorschau {esc(steuerjahr)}</p>',
                 unsafe_allow_html=True)
     _preview_balance()
+    rows = _close_rows() if preview['candidates'] else []
+    if rows:
+        _close_block_select(rows)
+    _preview_selection()
     if preview['booked']:
         _preview_assumptions()
     with st.expander("Berichtszeiträume und offene Prämien"):
@@ -2843,7 +3023,7 @@ def render_preview():
         else:
             st.caption("Kein offener Prämienzufluss im Bericht erfasst.")
 
-    section_title("Offene Optionen im Vergleich")
+    section_title("Alle offenen Optionen")
     st.caption(
         "Ein Rückkauf mindert Topf 2 um den vollen Rückkaufpreis. Die Short-Prämie "
         "zählt bereits im Zuflussjahr. Beim Verkauf einer Long-Option zählt nur der "
@@ -2871,26 +3051,33 @@ def render_preview():
             "verschiedene Steuerjahre fallen. Die Simulation schließt Boxen "
             "nur als Ganzes, weil einzelne Legs ein offenes Marktrisiko erzeugen."
         )
-    st.dataframe([{
-        'Nr.': i + 1, 'Konto': group['account'], 'Klasse': group['trading_class'],
-        'Verfall': group['expiry'], 'Muster': group['pattern'],
-        'Prämien im Jahr': fmt(group['premium']), 'Unrealisiert': fmt(group['pnl']),
-        'Δ Topf 2': fmt(group['delta']),
-        'Δ Steuer': fmt(group['scenario']['difference']) if group['scenario'] else 'offen',
-    } for i, group in enumerate(groups)], hide_index=True, use_container_width=True)
-    st.caption(
-        "Vergleich je Gruppe mit dem Halten. Ein negatives Δ bedeutet eine Minderung. "
-        "Für den Gesamteffekt Gruppen gemeinsam auswählen und die Legs prüfen."
-    )
-    if not preview['chosen']:
-        _preview_candidates()
+    candidates = tuple(preview['candidates'])
     settings = _dom['preview']
-    st.multiselect(
-        "Gruppen gemeinsam schließen", range(len(groups)), format_func=_group_label,
-        default=settings.get('groups', []), placeholder="Optionsgruppen auswählen",
-        **_preview_widget('groups'),
-    )
-    with st.expander("Legs prüfen oder einzeln ergänzen"):
+    with st.expander(f"Gruppen und Legs · {len(groups)} "
+                     f"{'Gruppe' if len(groups) == 1 else 'Gruppen'}",
+                     expanded=not rows):
+        st.dataframe([{
+            'Nr.': i + 1, 'Konto': group['account'], 'Klasse': group['trading_class'],
+            'Verfall': group['expiry'], 'Muster': group['pattern'],
+            'Prämien im Jahr': fmt(group['premium']), 'Unrealisiert': fmt(group['pnl']),
+            'Δ Topf 2': fmt(group['delta']),
+            'Δ Steuer': (fmt(group['scenario']['difference']) if group['scenario']
+                         else 'offen'),
+        } for i, group in enumerate(groups)], hide_index=True, use_container_width=True)
+        st.caption(
+            "Vergleich je Gruppe mit dem Halten. Ein negatives Δ bedeutet eine "
+            "Minderung. Gruppen, die noch in diesem Jahr auslaufen, ändern die Werte "
+            "auch ohne Handel. Für den Gesamteffekt Gruppen gemeinsam auswählen."
+        )
+        others = [i for i in range(len(groups)) if i not in candidates]
+        if others:
+            st.multiselect(
+                "Weitere Gruppen schließen" if rows else "Gruppen gemeinsam schließen",
+                others, format_func=_group_label,
+                default=[i for i in settings.get('groups', []) if i in others],
+                placeholder="Optionsgruppen auswählen", key=_preview_key('groups'),
+                on_change=_sync_groups, args=(candidates,),
+            )
         st.dataframe([{
             'Gruppe': leg['group'] + 1, 'Option': leg['symbol'],
             'Kontrakte': leg['qty'], 'Typ': leg['pc'], 'Strike': leg['strike'],
@@ -2906,27 +3093,6 @@ def render_preview():
                 placeholder="Zusätzliche Legs auswählen", **_preview_widget('legs'),
                 help="Vollständige Position je Leg. Doppelte Auswahl zählt nur einmal.",
             )
-    if preview['chosen']:
-        scenario = preview['scenario']
-        eyebrow(f"Glattstellung · {len(preview['chosen'])} Legs")
-        cards = [
-            metric_card("Zahlungsfluss", preview['cash'], "info"),
-            metric_card("Änderung Topf 2", preview['delta'], "info"),
-        ]
-        if scenario:
-            cards.extend([
-                metric_card("Reststeuer danach", scenario['balance'], "saldo"),
-                metric_card("Änderung Reststeuer", scenario['difference'], "saldo"),
-            ])
-        st.markdown(metric_grid(*cards), unsafe_allow_html=True)
-        if scenario and preview['delta'] < 0:
-            st.caption(
-                f"Mit Erträgen verrechenbar sind {fmt(scenario['offset'])}. "
-                f"Nicht verrechnet bleiben {fmt(scenario['excess'])}. "
-                "Pauschbetrag und Quellensteuer können den Steuereffekt begrenzen."
-            )
-        if scenario and scenario['difference'] == 0:
-            st.caption("Diese Auswahl ändert die geschätzte Reststeuer dieses Jahres nicht.")
     st.caption(
         "Simulation zum IBKR-Marktwert und Wechselkurs am Stichtag. Für Long-Optionen "
         "gelten die historischen Kaufkurse. Ohne Geld-Brief-Spanne, neue Gebühren und "
@@ -2963,8 +3129,12 @@ def render_overview():
 
     if preview:
         _preview_balance()
-        _preview_candidates(limit=3)
-        st.button("Annahmen und offene Optionen prüfen", icon=":material/query_stats:",
+        rows = _close_rows() if preview['candidates'] else []
+        if rows:
+            st.markdown(_close_block_html(rows, limit=10), unsafe_allow_html=True)
+        st.button("Auswahl anpassen und gemeinsam rechnen" if rows
+                  else "Annahmen und offene Optionen prüfen",
+                  icon=":material/query_stats:",
                   on_click=_select_nav, args=('preview',), key="_ui_show_preview")
 
     kap_inv_lines_for_summary = (

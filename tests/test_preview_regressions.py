@@ -138,13 +138,23 @@ def close_all(x):
     return x
 
 
+def select_group(at, index):
+    """Year-end checkbox for a candidate, otherwise the group multiselect."""
+    box = [c for c in at.checkbox
+           if (c.key or '').startswith(f'_ui_preview_close_{index}_')]
+    if box:
+        box[0].check().run()
+    else:
+        at.multiselect[0].select(index).run()
+
+
 class PreviewRegressions(unittest.TestCase):
     def assert_replay(self, x, expected_open, expected_closed):
         at = app(x)
         self.assertEqual(balance(at), expected_open)
         actual = balance(app(close_all(x)))
         self.assertEqual(actual, expected_closed)
-        at.multiselect[0].select(0).run()
+        select_group(at, 0)
         assert_no_exception(at, 'Glattstellung')
         m = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', all_markdown(at)))
         value = re.search(r'Reststeuer danach ([\d.,-]+) €', m)
@@ -202,14 +212,14 @@ class PreviewRegressions(unittest.TestCase):
                 at = app(x)
                 self.assertIn('Bestand unvollständig', all_markdown(at))
                 self.assertFalse(at.multiselect)
-                self.assertNotIn('Glattstellung bis zum letzten Handelstag senkt', all_markdown(at))
+                self.assertNotIn('Vor dem Jahreswechsel schließen', all_markdown(at))
 
     def test_fragment_december(self):
         x = sample(box('2026-12-18') + butterfly())
         del x.find('.//OpenPosition').attrib['expiry']
         at = app(x)
         self.assertIn('Mögliche Index-Box', all_markdown(at))
-        self.assertNotIn('Glattstellung bis zum letzten Handelstag senkt', all_markdown(at))
+        self.assertNotIn('Vor dem Jahreswechsel schließen', all_markdown(at))
         self.assertEqual(len(at.multiselect[0].options), 1)
         self.assertIn('Butterfly', at.multiselect[0].options[0])
 

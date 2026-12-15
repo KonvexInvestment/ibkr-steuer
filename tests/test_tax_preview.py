@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 import xml.etree.ElementTree as ET
+from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -238,6 +239,49 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(
             [december['groups'][i]['pattern'] for i in december['candidates']],
             ['Butterfly'])
+
+    def test_close_all_is_the_joint_effect_with_deadline(self):
+        ctx = context(box() + butterfly())
+        result = tax_preview.compare(final(9000), ctx, {})
+        joint = tax_preview.compare(final(9000), ctx, {'groups': result['candidates']})
+        single = sum(result['groups'][i]['scenario']['difference']
+                     for i in result['candidates'])
+        # Income caps the joint effect below the sum of the single rows.
+        self.assertEqual(result['close_all']['difference'], joint['scenario']['difference'])
+        self.assertEqual(result['close_all']['difference'], -2373.75)
+        self.assertLess(single, result['close_all']['difference'])
+        self.assertAlmostEqual(result['close_all_cash'], joint['cash'])
+        self.assertEqual(ctx['stichtag'], END)
+        self.assertEqual(result['deadline'], '2026-12-30')
+        # A statement past the deadline leaves only the last trading day.
+        late = tax_preview.compare(final(9000), dict(ctx, stichtag='2028-12-29'), {})
+        self.assertIsNone(late['deadline'])
+        none = tax_preview.compare(final(0), ctx, {})
+        self.assertEqual(none['candidates'], [])
+        self.assertIsNone(none['close_all'])
+
+    def test_close_deadline_leaves_a_settlement_day(self):
+        # Thursday, Friday, Sunday and Monday as 31 December.
+        for year, day in ((2026, 30), (2027, 30), (2028, 28), (2029, 28)):
+            with self.subTest(year=year):
+                self.assertEqual(tax_preview.close_deadline(year), date(year, 12, day))
+
+    def test_position_label(self):
+        def group(legs, pattern, is_box=False):
+            return {'trading_class': 'X', 'pattern': pattern, 'is_box': is_box,
+                    'legs': [{'qty': q, 'pc': pc, 'strike': k} for q, pc, k in legs]}
+        label = tax_preview.position_label
+        self.assertEqual(label(group([(-1, 'P', 50.0)], 'Short')), 'X Put 50 short')
+        self.assertEqual(label(group([(-3, 'P', 20.0)], 'Short')), 'X 3× Put 20 short')
+        self.assertEqual(label(group([(-1, 'P', 1.2), (1, 'C', 1.25)], 'Optionsgruppe')),
+                         'X Put 1,20 short, Call 1,25 long')
+        self.assertEqual(label(group([(-1, 'P', 40.0), (1, 'P', 45.0)],
+                                     'Vertikaler Spread')),
+                         'X Vertikaler Spread: Put 40 short, Put 45 long')
+        self.assertEqual(label(group([(1, 'C', 2.375)], 'Long')), 'X Call 2,375 long')
+        legs = [(1, 'C', 1.0), (-1, 'C', 2.0), (1, 'C', 3.0), (-1, 'P', 4.0)]
+        self.assertEqual(label(group(legs, 'Optionsgruppe')), 'X Optionsgruppe aus 4 Legs')
+        self.assertEqual(label(group(legs, 'Box-Spread', True)), 'X Box-Spread 1/4')
 
     def test_prior_year_shorts_are_compared_with_a_hint(self):
         none = {'audit': {'open_short_lots': []}}
