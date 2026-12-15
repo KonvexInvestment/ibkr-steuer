@@ -389,6 +389,7 @@ ETF_CLASSIFICATION = {
     # Belege in PRODUCT_CLASSIFICATION_EVIDENCE.
     'JE00B78CGV99': ('BRNT',  'WisdomTree Brent Crude Oil',                      'no_invstg'),
     'GB00B15KYG56': ('AIGI',  'WisdomTree Industrial Metals',                    'no_invstg'),
+    'GB00B15KYH63': ('AIGA',  'WisdomTree Agriculture',                          'no_invstg'),
 
     # --- Weitere physische / futuresbasierte Trusts ---
     'US0032621023': ('PALL',  'abrdn Physical Palladium Shares ETF',             'sonstiger_fonds'),
@@ -808,23 +809,30 @@ for _isin, _source in {
 # ueber einen voll besicherten Swap, keine physische Lieferung. Damit kein
 # Investmentvermoegen, sondern sonstige Kapitalforderung ohne Lieferanspruch
 # (BMF-Schreiben vom 14.05.2025 Rn. 48; Abgrenzung nach Rn. 57).
-for _isin, _sources in {
-    'JE00B78CGV99': (
+for _isin, (_as_of, _sources) in {
+    'JE00B78CGV99': ('2026-12-13', (
         'https://www.wisdomtree.eu/en-gb/products/ucits-etfs-unleveraged-etps/'
         'commodities/wisdomtree-brent-crude-oil',
         'https://dataspanapi.wisdomtree.com/pdr/documents/PRIIP_KID/CSL/IE/'
         'EN-IE/JE00B78CGV99/',
-    ),
-    'GB00B15KYG56': (
+    )),
+    'GB00B15KYG56': ('2026-12-13', (
         'https://www.wisdomtree.eu/en-ch/products/ucits-etfs-unleveraged-etps/'
         'commodities/wisdomtree-industrial-metals',
         'https://dataspanapi.wisdomtree.com/pdr/documents/FINALTERMS/CSL/EU/'
         'en-GB/GB00B15KYG56/',
-    ),
+    )),
+    # Final Terms vom 10.08.2022 im FCA-Archiv: "debt security" der WisdomTree
+    # Commodity Securities Limited auf den Bloomberg Agriculture Subindex,
+    # Limited Recourse, Rücknahme gegen Geld.
+    'GB00B15KYH63': ('2026-12-15', (
+        'https://data.fca.org.uk/artefacts/NSM/Portal/NI-000057536/'
+        'NI-000057536.pdf',
+    )),
 }.items():
     PRODUCT_CLASSIFICATION_EVIDENCE[_isin] = {
         'status': 'verified',
-        'as_of': '2026-12-13',
+        'as_of': _as_of,
         'classification': 'no_invstg',
         'legal_form': (
             'besicherte Schuldverschreibung (ETC) der WisdomTree Commodity '
@@ -1031,6 +1039,8 @@ def _product_source_label(url):
         return 'WisdomTree-Produktdokument'
     if 'wisdomtree.eu/' in url or 'wisdomtree.com/' in url:
         return 'WisdomTree-Produktseite'
+    if 'data.fca.org.uk/' in url:
+        return 'Final Terms (FCA-Archiv)'
     return 'Produktdokument'
 
 

@@ -53,7 +53,7 @@ EXPECTED_PARTNERSHIPS = {"US91232N2071", "US9123184098"}
 EXPECTED_COVERED_CALL_EQUITY = {"US46641Q3323", "US46654Q2030"}
 EXPECTED_HISTORY_ONLY_PRODUCTS = {"US25459Y2072", "LU0290358497"}
 # Swapbasierte Rohstoff-ETCs ohne Lieferanspruch (BMF 14.05.2025 Rn. 57)
-EXPECTED_NO_INVSTG_ETCS = {"JE00B78CGV99", "GB00B15KYG56"}
+EXPECTED_NO_INVSTG_ETCS = {"JE00B78CGV99", "GB00B15KYG56", "GB00B15KYH63"}
 
 
 def test_active_table_contains_only_valid_current_isins():
@@ -134,7 +134,7 @@ def test_history_only_upload_products_are_final_and_evidenced():
 
 def test_transparency_catalog_covers_every_active_classification_once():
     catalog = get_classification_catalog()
-    assert len(catalog) == len(ETF_CLASSIFICATION) == 258
+    assert len(catalog) == len(ETF_CLASSIFICATION) == 259
     assert {row["isin"] for row in catalog} == set(ETF_CLASSIFICATION)
 
     required_fields = {
@@ -171,7 +171,7 @@ def test_transparency_catalog_distinguishes_product_evidence_from_rules():
         if row["evidence_status"] == "standard_classification"
     }
     assert product_verified == set(PRODUCT_CLASSIFICATION_EVIDENCE)
-    assert len(product_verified) == 51
+    assert len(product_verified) == 52
     assert standard == set(ETF_CLASSIFICATION) - product_verified
     assert all(catalog_by_isin[isin]["product_sources"] for isin in product_verified)
     assert all(not catalog_by_isin[isin]["product_sources"] for isin in standard)
@@ -243,9 +243,12 @@ def test_commodity_etcs_without_delivery_claim_are_not_funds():
         assert row["tax_route"] == "Anlage KAP · Topf 2"
         assert "Rn. 48" in row["decision_reason"]
         assert "Rn. 57" in row["decision_reason"]
-        assert all("wisdomtree" in url for _label, url in row["product_sources"])
+        # Emittentenbelege: WisdomTree selbst oder Final Terms im FCA-Archiv.
+        assert all("wisdomtree" in url or "data.fca.org.uk/" in url
+                   for _label, url in row["product_sources"])
         assert {label for label, _url in row["product_sources"]} <= {
             "WisdomTree-Produktseite", "WisdomTree-Produktdokument",
+            "Final Terms (FCA-Archiv)",
         }
 
 
