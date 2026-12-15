@@ -294,7 +294,7 @@ def test_preview_usd_without_bundled_ecb_rates():
     xml = sample_xml(box()).replace('currency="EUR"', 'currency="USD"')
     at = run_app(make_dataset([('missing.xml', xml)]))
     assert_no_exception(at, 'Keine USD-Kurse')
-    assert 'Conversion Rates' in all_markdown(at)
+    assert 'Include Currency Rates?' in all_markdown(at)
     assert 'snapshot' not in at.session_state
     rates = '''<ConversionRates>
         <ConversionRate reportDate="20260101" fromCurrency="EUR" toCurrency="USD" rate="1.25" />
