@@ -220,6 +220,19 @@ class PreviewTests(unittest.TestCase):
         self.assertIsNone(blocked['booked'])
         self.assertIsNone(blocked['groups'][0]['scenario'])
 
+    def test_prior_year_booking_check_uses_booking_day(self):
+        statement = ET.fromstring(
+            '<FlexStatement><Trades>'
+            '<Trade levelOfDetail="EXECUTION" tradeDate="2025-12-29" reportDate="2026-01-02"/>'
+            '<Trade levelOfDetail="CLOSED_LOT" tradeDate="2024-05-02" reportDate="2024-05-02"/>'
+            '</Trades><StmtFunds>'
+            '<StatementOfFundsLine activityDescription="Starting Balance" amount="0" reportDate="2025-12-31"/>'
+            '</StmtFunds></FlexStatement>')
+        self.assertEqual(extract._first_booking_before(statement, 2026), '')
+        ET.SubElement(statement.find('StmtFunds'), 'StatementOfFundsLine',
+                      activityCode='', amount='-12.5', reportDate='2025-12-31')
+        self.assertEqual(extract._first_booking_before(statement, 2026), '2025-12-31')
+
     def test_compact_xml(self):
         xml = sample_xml(box()).replace(END, '20261130').replace(EXPIRY, '20270319')
         rows = extract.extract_open_options(ET.fromstring(xml))

@@ -194,19 +194,24 @@ def find_period_overlaps(accounts):
     """Detect overlapping reporting periods per account.
 
     Compare complete intervals so a cross-year export cannot mask an
-    overlap with a partial year. Disjoint history files remain valid.
+    overlap with a partial year. Disjoint history files remain valid. A
+    period reaching back into the previous year counts from 1 January of
+    its end year: the extraction rejects it if it books anything earlier.
     """
+    def start(x):
+        return max(x['from_date'], x['to_date'][:4] + '-01-01')
+
     errors = []
     for account_id, xmls in accounts.items():
         ordered = sorted(
             (x for x in xmls if x.get('from_date') and x.get('to_date')),
-            key=lambda x: x['from_date'],
+            key=start,
         )
         for prev, cur in zip(ordered, ordered[1:]):
-            if cur['from_date'] <= prev['to_date']:
+            if start(cur) <= prev['to_date']:
                 errors.append({
                     'account_id': account_id,
-                    'year': cur['from_date'][:4],
+                    'year': start(cur)[:4],
                     'files': [prev.get('name', '?'), cur.get('name', '?')],
                     'periods': [
                         f"{prev['from_date']}..{prev['to_date']}",

@@ -10,6 +10,7 @@ from ibkr_dates import (
     is_supported_ibkr_date,
     normalize_ibkr_date,
     normalize_ibkr_row,
+    parse_ibkr_date,
 )
 
 FX_FIELDS = ['date', 'settleDate', 'currency', 'fxRateToBase', 'activityCode',
@@ -39,12 +40,57 @@ def get_statement_period(stmt):
     start, end = normalize_ibkr_date(raw_from), normalize_ibkr_date(raw_to)
     if start and end and start[:4] != end[:4]:
         # A FIFO performance summary has no booking dates to filter by year.
-        raise FlexExportError(
-            f"Der Bericht vom {start} bis {end} umfasst mehrere Kalenderjahre. "
-            "Bitte pro Kalenderjahr eine eigene XML exportieren und die "
-            "Dateien gemeinsam hochladen. Jahressummen sind sonst nicht trennbar."
-        )
+        # A period that only reaches back to opening balances is harmless.
+        earlier = _first_booking_before(stmt, int(end[:4]))
+        if earlier:
+            raise FlexExportError(
+                f"Der Bericht vom {start} bis {end} umfasst mehrere "
+                f"Kalenderjahre und enthält Buchungen vor dem Jahr {end[:4]} "
+                f"(erste am {earlier}). Bitte pro Kalenderjahr eine eigene XML "
+                "exportieren und die Dateien gemeinsam hochladen. "
+                "Jahressummen sind sonst nicht trennbar."
+            )
     return start, end
+
+
+# Elements that carry a booking, with the fields that date it. CLOSED_LOT
+# rows are skipped: their tradeDate is the original purchase date.
+# Booking day first: the engine assigns every row to the year of its
+# reportDate. A trade of 29.12. booked on 02.01. belongs to the new year.
+_BOOKING_DATE_FIELDS = {
+    'Trade': ('reportDate', 'tradeDate', 'dateTime'),
+    'StatementOfFundsLine': ('reportDate', 'date'),
+    'CashTransaction': ('reportDate', 'dateTime'),
+    'CorporateAction': ('reportDate', 'dateTime'),
+    'OptionEAE': ('date',),
+    'FxTransaction': ('reportDate', 'dateTime'),
+    'TransactionTax': ('reportDate', 'date'),
+}
+
+
+def _first_booking_before(stmt, year):
+    """Earliest booking dated before ``year`` as ISO string, else ``''``.
+
+    Cash lines with amount 0 (opening and closing balances) are not
+    bookings; an unparsable amount counts as one. Undated summary rows are
+    ignored; the executions they summarize carry their own dates.
+    """
+    first = ''
+    for row in stmt.iter():
+        fields = _BOOKING_DATE_FIELDS.get(row.tag)
+        if not fields or row.get('levelOfDetail') == 'CLOSED_LOT':
+            continue
+        if row.tag in ('StatementOfFundsLine', 'CashTransaction'):
+            try:
+                if not float(row.get('amount') or 0):
+                    continue
+            except ValueError:
+                pass
+        day = next((d for d in map(parse_ibkr_date, map(row.get, fields)) if d),
+                   None)
+        if day and day.year < year and (not first or day.isoformat() < first):
+            first = day.isoformat()
+    return first
 
 
 class FlexExportError(ValueError):

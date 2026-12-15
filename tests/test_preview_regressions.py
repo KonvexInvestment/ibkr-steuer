@@ -211,6 +211,20 @@ class PreviewRegressions(unittest.TestCase):
         self.assertEqual(len(at.multiselect[0].options), 1)
         self.assertIn('Butterfly', at.multiselect[0].options[0])
 
+    def test_prior_year_opening_balances_only(self):
+        # Zeitraum ab 31.12. des Vorjahres mit dort nur Anfangssalden.
+        x = sample(box())
+        statement = x.find('.//FlexStatement')
+        statement.set('fromDate', '2025-12-31')
+        ET.SubElement(ET.SubElement(statement, 'StmtFunds'), 'StatementOfFundsLine',
+                      accountId='DEMO', currency='EUR', levelOfDetail='BaseCurrency',
+                      activityCode='', activityDescription='Starting Balance',
+                      amount='0', balance='5000', reportDate='2025-12-31',
+                      date='2025-12-31')
+        at = app(x)
+        self.assertNotIn('mehrere Kalenderjahre', all_markdown(at))
+        self.assertEqual(balance(at), balance(app(sample(box()))))
+
     def test_prior_year(self):
         split = balance(app(sample(), prior_gain('2025-12-31')))
         self.assertEqual(split, 0)

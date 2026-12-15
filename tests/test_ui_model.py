@@ -251,6 +251,11 @@ def test_find_period_overlaps():
     assert ui_model.find_period_overlaps(acct(
         ('2024-01-01', '2024-12-31'), ('2025-01-01', '2025-12-31'),
     )) == []
+    # Bericht ab 31.12. des Vorjahres (dort nur Anfangssalden) neben dem
+    # Vorjahresbericht: zählt ab 1. Januar, kein Fehler.
+    assert ui_model.find_period_overlaps(acct(
+        ('2024-01-01', '2024-12-31'), ('2024-12-31', '2025-12-31'),
+    )) == []
 
 
 # ── Cache-Protokoll ──────────────────────────────────────────────────────────
