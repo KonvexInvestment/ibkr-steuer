@@ -848,13 +848,38 @@ def get_no_invstg_summary(report_data, include_tageskurs=False):
     report_data = report_data or {}
     summary = {}
     anlage_so_overrides = set(report_data.get('anlage_so_overrides_applied') or [])
+    no_invstg_overrides = set(report_data.get('no_invstg_overrides_applied') or [])
+
+    def _is_no_invstg(isin):
+        # Gleiche Rangfolge wie _effective_classification in calculate_tax:
+        # Anlage SO vor manueller Topf-2-Zuordnung vor Katalog.
+        if not isin or isin in anlage_so_overrides:
+            return False
+        if isin in no_invstg_overrides:
+            return True
+        return get_routing_classification(isin) == 'no_invstg'
+
+    # Fuer manuell zugeordnete, nicht katalogisierte Produkte Symbol und
+    # Bezeichnung aus dem Export uebernehmen.
+    export_names = {}
+    for row in report_data.get('trade_details', []) or []:
+        if row.get('assetCategory') != 'STK':
+            continue  # Stillhalter-Zeilen tragen das Optionssymbol
+        isin = (row.get('isin') or '').strip()
+        if isin and isin not in export_names and row.get('symbol'):
+            export_names[isin] = (row.get('symbol', ''),
+                                  row.get('description', ''))
 
     def ensure_entry(isin):
         if isin not in summary:
             info = get_etf_info(isin) or {}
+            fallback_ticker, fallback_name = export_names.get(
+                isin, (isin[:12], ''))
             summary[isin] = {
-                'ticker': info.get('ticker', isin[:12]),
-                'name': info.get('name', ''),
+                'ticker': info.get('ticker', fallback_ticker),
+                'name': info.get('name', fallback_name),
+                # Manuell im Bereich Prueffaelle zugeordnet (nicht Katalog)
+                'manual': isin in no_invstg_overrides,
                 'gain': 0.0,
                 'loss': 0.0,
                 'tageskurs': 0.0,
@@ -865,13 +890,11 @@ def get_no_invstg_summary(report_data, include_tageskurs=False):
 
     # Auch reine Käufe ohne realisierten Gewinn sichtbar machen.
     for isin in report_data.get('all_traded_etf_isins', []) or []:
-        if (isin and isin not in anlage_so_overrides
-                and get_routing_classification(isin) == 'no_invstg'):
+        if _is_no_invstg(isin):
             ensure_entry(isin)
 
     for isin, income in (report_data.get('no_invstg_income_by_isin') or {}).items():
-        if (not isin or isin in anlage_so_overrides
-                or get_routing_classification(isin) != 'no_invstg'):
+        if not _is_no_invstg(isin):
             continue
         entry = ensure_entry(isin)
         entry['div'] += safe_float(income.get('div'))
@@ -880,8 +903,7 @@ def get_no_invstg_summary(report_data, include_tageskurs=False):
     for row in report_data.get('trade_details', []) or []:
         isin = (row.get('isin') or '').strip()
         if (row.get('assetCategory') != 'STK' or row.get('topf') != 'Topf2'
-                or not isin or isin in anlage_so_overrides
-                or get_routing_classification(isin) != 'no_invstg'):
+                or not _is_no_invstg(isin)):
             continue
         pnl = safe_float(row.get('pnl_eur'))
         entry = ensure_entry(isin)
@@ -893,9 +915,7 @@ def get_no_invstg_summary(report_data, include_tageskurs=False):
     if include_tageskurs:
         for lot in report_data.get('fx_correction_details', []) or []:
             isin = (lot.get('isin') or '').strip()
-            if (lot.get('topf') != 'Topf2' or not isin
-                    or isin in anlage_so_overrides
-                    or get_routing_classification(isin) != 'no_invstg'):
+            if lot.get('topf') != 'Topf2' or not _is_no_invstg(isin):
                 continue
             ensure_entry(isin)['tageskurs'] += safe_float(lot.get('delta_eur'))
 
@@ -5989,7 +6009,8 @@ def _collect_transaction_tax_adjustments(
 
 def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrides=None,
                   fx_margin_correction_enabled=True,
-                  dba_wht_beta_enabled=False):
+                  dba_wht_beta_enabled=False,
+                  no_invstg_overrides=None):
     # 0. Detect base currency and tax year from account_info.csv
     base_currency = 'EUR'  # default — most IBKR accounts for German tax filers are EUR-based
     account_id = ''
@@ -6112,22 +6133,43 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # 2b. Build ETF lookup from financial_instruments.csv
     from etf_classification import (
         ETF_CLASSIFICATION,
-        get_classification,
         get_etf_info,
         get_foreign_tax_treaty_rate,
         get_routing_classification,
         get_teilfreistellung,
-        is_known_etf,
+        is_known_etf as _catalog_is_known_etf,
         requires_classification_review,
     )
 
     anlage_so_overrides_set = set(anlage_so_overrides or ())
+    # Manuelle Zuordnung "Kein Investmentfonds" (ETC/ETN als Schuldverschreibung
+    # ohne Lieferanspruch, § 20 Abs. 2 S. 1 Nr. 7 EStG -> Topf 2). Gilt nur fuer
+    # nicht katalogisierte ISINs: belegte Katalogeintraege gehen vor, eine
+    # gleichzeitige Anlage-SO-Zuordnung ebenfalls.
+    no_invstg_overrides_set = {
+        isin for isin in (no_invstg_overrides or ())
+        if isin and isin not in anlage_so_overrides_set
+        and get_routing_classification(isin) is None
+    }
+
+    def is_known_etf(isin):
+        # ETP-Erkennung je ISIN: Katalog ODER manuelle Zuordnung (Anlage SO,
+        # Kein Investmentfonds). So greift eine Zuordnung auch in Sektionen,
+        # deren Flex-Felder kein subCategory=ETF mitliefern; die Feldauswahl
+        # ist in der Flex Query je Sektion frei konfigurierbar.
+        return bool(isin) and (
+            _catalog_is_known_etf(isin)
+            or isin in anlage_so_overrides_set
+            or isin in no_invstg_overrides_set
+        )
 
     def _effective_classification(isin):
         # Respects Session-Overrides aus der GUI (Issue #51): Nutzer kann ETFs
         # manuell als Anlage SO markieren, auch wenn sie nicht im Lookup stehen.
         if isin and isin in anlage_so_overrides_set:
             return 'anlage_so'
+        if isin and isin in no_invstg_overrides_set:
+            return 'no_invstg'
         return get_routing_classification(isin)
 
     etf_isins = set()  # all ISINs that IBKR marks as ETF (subCategory)
@@ -9034,6 +9076,11 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                             no_invstg_loss += loss_eur
                             add_topf2_detail('Crypto/Commodity ETPs', gain_eur)
                             add_topf2_detail('Crypto/Commodity ETPs', loss_eur)
+                            # Summary-only-ISIN in all_traded_etf_isins
+                            # fuehren wie bei Trades: Katalog-Transparenz,
+                            # und eine manuelle Zuordnung bleibt waehlbar
+                            # (sonst bereinigt die GUI-Auswahl sie weg).
+                            etf_isins.add(isin)
                         elif cls == 'personengesellschaft':
                             # Auslaendische LP/PTP: pragmatisch in Topf 2 (§20 EStG)
                             # mit separatem K-1/K-3-Pruefhinweis.
@@ -9608,7 +9655,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     etf_div_taxable = 0.0
     etf_unknown_isins = []  # ISINs with subCategory=ETF but not in lookup table
     for isin in etf_isins:
-        if get_classification(isin) is None and isin in etf_by_isin:
+        if _effective_classification(isin) is None and isin in etf_by_isin:
             etf_unknown_isins.append(isin)
 
     for (isin, _date_key, _currency), event in sorted(etf_wht_event_buckets.items()):
@@ -10301,7 +10348,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 if isin not in so_isins:
                     continue
                 sub = t.get('subCategory', '')
-                if sub != 'ETF':
+                # Wie im Routing: Kaeufe ohne subCategory=ETF zaehlen mit,
+                # solange es Wertpapierzeilen der SO-ISIN sind (Feldauswahl
+                # der Flex Query ist je Sektion frei).
+                if sub != 'ETF' and t.get('assetCategory') != 'STK':
                     continue
                 qty = safe_float(t.get('quantity'), 0)
                 buy_sell = t.get('buySell', '')
@@ -10554,6 +10604,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Alle ETF-ISINs, die im Report auftauchen (für GUI-Override-Auswahl)
         "all_traded_etf_isins": all_traded_etf_isins,
         "anlage_so_overrides_applied": sorted(anlage_so_overrides_set),
+        # Manuell als "Kein Investmentfonds" (Topf 2) zugeordnete ISINs
+        "no_invstg_overrides_applied": sorted(no_invstg_overrides_set),
         "classification_review_items": classification_review_items,
         # Trade-level details for FA reporting (Issue #17)
         "trade_details": debug_rows,

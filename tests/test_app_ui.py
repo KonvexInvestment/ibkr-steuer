@@ -1023,8 +1023,62 @@ def test_stock_split_assignment_is_transparent_in_ui():
     assert "PRÜFFALL: Stillhalter-Korrektur nicht zuordenbar" in txt
 
 
+def test_manual_no_invstg_assignment_moves_unknown_etp_to_topf2():
+    """Kundenmeldung 12/2026: ein als ETF gefuehrtes ETC liess sich nur ueber
+    den InvStG-Schalter aus KAP-INV holen und landete dann bei den Aktien.
+    Die manuelle Zuordnung muss es nach Topf 2 bringen, nicht nach Z. 20."""
+    dataset = make_dataset([("synthetic_2025.xml", make_xml())])
+    dataset_id = dataset['dataset_id']
+    isin = 'XX0000000001'
+    nv_key = f"_ui_nv_overrides_{dataset_id[:12]}"
+    so_key = f"_ui_so_overrides_{dataset_id[:12]}"
+
+    at = run_app(dataset, nav='prueffaelle')
+    assert_no_exception(at, "Prüffälle vor Zuordnung")
+    gen_before = at.session_state['compute_generation']
+    picker = at.multiselect(key=nv_key)
+    assert any(isin in str(option) for option in picker.options), \
+        picker.options
+    report_before = at.session_state['snapshot']['payload']['merged']
+    assert isin in report_before['kap_inv']['etf_unknown_isins']
+
+    picker.select(isin)
+    at.run()
+    assert_no_exception(at, "Prüffälle nach Zuordnung")
+    domain = at.session_state['domain'][dataset_id]
+    assert domain['no_invstg_overrides'] == [isin]
+    assert at.session_state['compute_generation'] == gen_before + 1
+
+    report = at.session_state['snapshot']['payload']['merged']
+    assert report['no_invstg_overrides_applied'] == [isin]
+    assert report['kap_inv']['etf_unknown_isins'] == []
+    assert isin not in report['kap_inv'].get('etf_by_isin', {})
+    final = ui_model.build_final_values(report, ui_model.default_toggles())
+    # FAKE: 50 USD x 0,9 = 45 EUR in Topf 2; Z. 20 bleibt bei AAPL (180 EUR).
+    assert abs(final['options_gain'] - 45.0) < 1e-6
+    assert abs(final['topf_2'] - 145.0) < 1e-6
+    assert abs(final['zeile_20'] - 180.0) < 1e-6
+    assert abs(final['zeile_19'] - 325.0) < 1e-6
+
+    rendered = all_markdown(at)
+    assert "Manuell als Kein Investmentfonds zugeordnet" in rendered
+    assert "FAKE (XX0000000001)" in rendered
+    # Gegenseitiger Ausschluss: in Anlage SO nicht mehr waehlbar (ohne
+    # weitere Kandidaten wird die SO-Auswahl gar nicht gerendert).
+    so_pickers = [w for w in at.multiselect if w.key == so_key]
+    so_options = [str(o) for w in so_pickers for o in w.options]
+    assert not any(isin in option for option in so_options), so_options
+
+    at.session_state['nav'] = 'export'
+    at.run()
+    assert_no_exception(at, "Export nach Zuordnung")
+    txt = at.session_state['export_cache']['txt']
+    assert "Manuell als Kein Investmentfonds zugeordnet" in txt
+
+
 if __name__ == '__main__':
     tests = [
+        test_manual_no_invstg_assignment_moves_unknown_etp_to_topf2,
         test_start_screen_without_dataset,
         test_stlite_bundle_includes_date_normalizer,
         test_preview_comparison_navigation_and_provisional_exports,

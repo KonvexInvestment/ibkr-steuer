@@ -271,6 +271,14 @@ def test_input_key_changes_with_every_compute_parameter():
     # Reihenfolge der SO-Overrides ist kanonisch
     assert (ui_model.build_input_key('d1', 'c1', True, False, ['B', 'A'])
             == ui_model.build_input_key('d1', 'c1', True, False, ['A', 'B']))
+    # Manuelle Zuordnung "Kein Investmentfonds" ist ein Compute-Parameter;
+    # sie darf nicht mit derselben ISIN als SO-Override verwechselt werden.
+    assert base == ui_model.build_input_key('d1', 'c1', True, False, ['A'], [])
+    assert base != ui_model.build_input_key('d1', 'c1', True, False, ['A'], ['N'])
+    assert (ui_model.build_input_key('d1', 'c1', True, False, [], ['A'])
+            != ui_model.build_input_key('d1', 'c1', True, False, ['A'], []))
+    assert (ui_model.build_input_key('d1', 'c1', True, False, [], ['B', 'A'])
+            == ui_model.build_input_key('d1', 'c1', True, False, [], ['A', 'B']))
 
 
 def test_view_key_changes_with_every_domain_input():
@@ -505,6 +513,7 @@ def full_trigger_report():
         anlage_so={'by_isin': {'XS': {'total': 1.0}}, 'unknown_gain': 5.0,
                    'unknown_loss': 0.0},
         anlage_so_overrides_applied=[],
+        no_invstg_overrides_applied=['XN'],
         fx_option_a_meta={'open_rows_with_pnl': [{'date': '2025-01-02'}]},
         kap_inv=make_kap_inv_with_unknown(),
         fx_correction_kap_inv_by_isin={},
@@ -590,6 +599,7 @@ NOTICE_REGISTRY = {
     'zufluss_unmatched', 'option_close_open_unresolved',
     'unrouted_asset_categories',
     'unhandled_activity_codes', 'partnership_included_topf2',
+    'no_invstg_manual_assignment',
     'transaction_tax_processed',
     'classification_review', 'etf_unknown_classification',
     'kap_inv_form_warning', 'kap_inv_paid_distributions',
@@ -1030,6 +1040,33 @@ def test_preview_withholding_invariant_to_variante_b_and_split_by_funds():
     ]
     final = dict(final, quellensteuer=25.0, etf_wht=35.0)
     assert tax_preview.withholding_for_estimate(final, report, funds)['quellensteuer'] == 25.0
+
+
+def test_manual_no_invstg_notice_names_symbol_and_target():
+    report = make_report(
+        no_invstg_overrides_applied=['XN0000000001'],
+        trade_details=[{'isin': 'XN0000000001', 'symbol': 'BRNX',
+                        'assetCategory': 'STK', 'topf': 'Topf2'}],
+    )
+    notices = {n['id']: n for n in ui_model.collect_notices(report)}
+    notice = notices['no_invstg_manual_assignment']
+    assert notice['class'] == 'prueffall'
+    assert notice['target'] == 'prueffaelle'
+    assert notice['count'] == 1
+    assert 'BRNX (XN0000000001)' in notice['body']
+    assert 'Topf 2' in notice['body']
+    assert 'Zeile 22' in notice['body']
+    assert '\u2014' not in notice['body']
+    assert 'no_invstg_manual_assignment' not in {
+        n['id'] for n in ui_model.collect_notices(make_report())}
+
+
+def test_unknown_fund_notice_points_to_manual_no_invstg_assignment():
+    report = make_report(kap_inv=make_kap_inv_with_unknown())
+    notices = {n['id']: n for n in ui_model.collect_notices(report)}
+    body = notices['etf_unknown_classification']['body']
+    assert 'Kein Investmentfonds' in body
+    assert 'Prüffälle' in body
 
 
 if __name__ == '__main__':

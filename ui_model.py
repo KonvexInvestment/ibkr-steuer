@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 18  # Vorschau mit Prüffall-Warnung, Kandidatenliste, USD-Kurse wie main.
+SCHEMA_VERSION = 18  # Vorschau mit Prüffall-Warnung und Kandidatenliste, USD-Kurse, ETCs BRNT/AIGI.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 5  # Vorschau-Kandidaten und Warnungen statt Sperre.
 
@@ -224,7 +224,8 @@ def find_period_overlaps(accounts):
 # ── Compute cache protocol ───────────────────────────────────────────────────
 
 def build_input_key(dataset_id, csv_digest, fx_margin_correction_enabled,
-                    dba_wht_beta_enabled, anlage_so_overrides):
+                    dba_wht_beta_enabled, anlage_so_overrides,
+                    no_invstg_overrides=None):
     """Key over every parameter that reaches extraction/calculate_tax()."""
     parts = [
         f"schema={SCHEMA_VERSION}",
@@ -233,6 +234,7 @@ def build_input_key(dataset_id, csv_digest, fx_margin_correction_enabled,
         f"fx_margin={bool(fx_margin_correction_enabled)}",
         f"dba_beta={bool(dba_wht_beta_enabled)}",
         "so=" + ",".join(sorted(anlage_so_overrides or [])),
+        "nv=" + ",".join(sorted(no_invstg_overrides or [])),
     ]
     return hashlib.sha256("|".join(parts).encode('utf-8')).hexdigest()
 
@@ -1277,6 +1279,38 @@ def collect_notices(report, context=None):
             'prueffaelle', len(partnership), sorted(partnership.items()),
         ))
 
+    manual_no_invstg = list(report.get('no_invstg_overrides_applied') or [])
+    if manual_no_invstg:
+        symbols = {}
+        for row in report.get('trade_details', []) or []:
+            if row.get('assetCategory') != 'STK':
+                continue  # Stillhalter-Zeilen tragen das Optionssymbol
+            isin = (row.get('isin') or '').strip()
+            if isin in manual_no_invstg and isin not in symbols \
+                    and row.get('symbol'):
+                symbols[isin] = row['symbol']
+        names = ", ".join(
+            f"{symbols[isin]} ({isin})" if isin in symbols else isin
+            for isin in manual_no_invstg
+        )
+        notices.append(_notice(
+            'no_invstg_manual_assignment', 'prueffall', 'normal',
+            'Manuell als Kein Investmentfonds zugeordnet',
+            f"Berechnet in Anlage KAP, Topf 2: {names}. Die Zuordnung beruht "
+            "auf der manuellen Angabe im Bereich Prüffälle, nicht auf dem "
+            "Produktkatalog. Sie passt für ETCs und ETNs, die als "
+            "Schuldverschreibung ausgegeben sind und nicht physisch gedeckt "
+            "sind oder keinen Lieferanspruch verbriefen: Ergebnis in Zeile "
+            "19, darin enthaltene Verluste zusätzlich in Zeile 22, keine "
+            "Teilfreistellung. Bitte anhand der Emissionsbedingungen prüfen. "
+            "Nicht gedacht für Fonds (Anlage KAP-INV), für US-"
+            "Personengesellschaften (LP) und für ETCs, deren Emittent das "
+            "Kapital nahezu vollständig in den hinterlegten Rohstoff anlegt "
+            "und nur Lieferung oder Auszahlung des Verkaufserlöses schuldet "
+            "(dann ggf. Anlage SO).",
+            'prueffaelle', len(manual_no_invstg), manual_no_invstg,
+        ))
+
     review_items = report.get('classification_review_items', []) or []
     if review_items:
         names = ", ".join(
@@ -1304,7 +1338,11 @@ def collect_notices(report, context=None):
             "Deren Gewinne, Ausschüttungen und Quellensteuer sind bis zur "
             "Bestätigung in keiner Formularzeile enthalten; ohne Bestätigung "
             "wird zu wenig erklärt. Zuordnung im Bereich Anlage KAP-INV "
-            "bestätigen.",
+            "bestätigen. Ist ein Produkt kein Investmentfonds (z. B. ein "
+            "ETC oder ETN als Schuldverschreibung), es stattdessen im "
+            "Bereich Prüffälle zuordnen: ohne physische Deckung oder ohne "
+            "Lieferanspruch als Kein Investmentfonds, physisch hinterlegt "
+            "mit Lieferanspruch ggf. als Anlage SO.",
             'kap_inv', len(unknown_isins), list(unknown_isins),
         ))
 
