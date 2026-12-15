@@ -1068,8 +1068,9 @@ def get_rate_for_date(target_date, rates_map):
                 return rates_map[prior]
     raise FxCurrencyError(
         f"Kein USD/EUR-Kurs für {target_date} oder die sieben Tage davor. "
-        "Bitte die täglichen Conversion Rates für den gesamten Zeitraum "
-        "und ggf. die XML des Eröffnungsjahres ergänzen."
+        "Bitte in der Flex Query unter General Configuration „Include "
+        "Currency Rates?“ auf Yes stellen, für den gesamten Zeitraum neu "
+        "exportieren und ggf. die XML des Eröffnungsjahres ergänzen."
     )
 
 
@@ -6124,8 +6125,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         if not any(day.year == tax_year for day in usd_to_eur_rates):
             raise FxCurrencyError(
                 f"Keine USD/EUR-Wechselkurse verfügbar für Steuerjahr {tax_year}. "
-                "Bitte in der Flex Query die täglichen Umrechnungskurse "
-                "(Conversion Rates) für EUR/USD aktivieren und neu exportieren."
+                "Bitte in der Flex Query unter General Configuration „Include "
+                "Currency Rates?“ auf Yes stellen und neu exportieren."
             )
     else:
         print(f"Base currency is {base_currency} — no USD→EUR rate map needed.")
@@ -7607,7 +7608,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         if not math.isfinite(fx) or fx <= 0:
             raise FxCurrencyError(
                 f"Eröffnungsverkauf {sell.get('symbol')} am {_option_day(sell)} "
-                "ohne Wechselkurs. Bitte fxRateToBase oder Conversion Rates ergänzen."
+                "ohne Wechselkurs. Bitte fxRateToBase oder die Tageskurse der "
+                "Flex Query („Include Currency Rates?“) ergänzen."
             )
         price = safe_float(sell.get('tradePrice'))
         if price <= 0 or not math.isfinite(price):

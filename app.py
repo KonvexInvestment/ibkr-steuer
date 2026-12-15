@@ -1829,11 +1829,16 @@ def _render_uploaders(scope):
     if scope == 'start':
         with st.expander("Flex-Query-XML in IBKR erstellen", expanded=False):
             st.caption(
-                "IBKR → Performance & Berichte → Flex-Abfragen → XML "
-                "exportieren. Für die Steuervorschau vom Jahresanfang bis "
-                "zum Stichtag exportieren und Open Positions mit Summary "
-                "und Lot sowie allen Feldern aktivieren. Bei jahresübergreifenden Optionen zusätzlich "
-                "die Vorjahres-XMLs gemeinsam auswählen."
+                "IBKR → Performance & Berichte → Flex-Abfragen: alle "
+                "Sektionen aktivieren, überall alle Felder auswählen, Format "
+                "XML. Bei Trades unter Levels of Detail Executions und Closed "
+                "Lots wählen, bei Open Positions Summary und Lot. Unter General "
+                "Configuration „Include Currency Rates?“ auf Yes stellen: Die "
+                "Tageskurse braucht die Tageskurs-Methode, bei USD-Basiskonten "
+                "ab dem Steuerjahr 2026 auch die Umrechnung in Euro. Für die "
+                "Steuervorschau vom Jahresanfang bis zum Stichtag exportieren. "
+                "Bei jahresübergreifenden Optionen zusätzlich die Vorjahres-XMLs "
+                "gemeinsam auswählen."
             )
         csv_context = st.expander(
             "Erweiterte Prüfung mit IBKR-CSV · optional", expanded=False,
@@ -1860,7 +1865,9 @@ def _render_uploaders(scope):
                 "FX-Fallback für EUR-Basiskonten ohne FxTransactions-Sektion. "
                 "Erstellen: IBKR → Performance & Berichte → Kontoauszüge → "
                 "Übersicht: realisierter G&V → CSV. Nur bei einem einzelnen "
-                "Konto aktiv."
+                "Konto aktiv. Als FX-Fallback müssen Konto und Berichtszeitraum "
+                "der CSV genau zur XML passen, sonst ist die Berechnung nicht "
+                "möglich."
             ),
         )
 
@@ -5185,8 +5192,10 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 | `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
 | `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION` |
 | `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |
-| `<AccountInformation>` | Basiswährung (`currency`), Kontotyp | Einzelner Eintrag; fehlt die Sektion, wird die Basiswährung aus den Kontostandszeilen der Buchungen abgeleitet, sonst bricht die Verarbeitung mit einer Fehlermeldung ab |
-| `<FlexStatement>` | Berichtszeitraum → Steuerjahr aus `toDate` | Automatisch erkannt, auch ohne `<AccountInformation>` |
+| `<ConversionRates>` | IBKR-Tageskurse je Währung (Flex Query: General Configuration, „Include Currency Rates?“) | Kursquelle der Tageskurs-Methode; bei USD-Basis Ergänzung der USD/EUR-Kurse |
+| `<OpenPositions>` | Offene Positionen am Stichtag (Summary und Lot) | Nur Optionen, nur für die Steuervorschau eines Teiljahres; fließen in keine Formularzeile und keinen Export |
+| `<AccountInformation>` | Basiswährung (`currency`), Kontotyp, Eröffnungs-, Einzahlungs- und Schließungsdatum | Einzelner Eintrag; fehlt die Sektion, wird die Basiswährung aus den Kontostandszeilen der Buchungen abgeleitet, sonst bricht die Verarbeitung mit einer Fehlermeldung ab. Die Kontodaten begrenzen den Zeitraum, den ein Teiljahr abdecken muss |
+| `<FlexStatement>` | Berichtszeitraum → Steuerjahr aus `toDate` | Automatisch erkannt, auch ohne `<AccountInformation>`. Ein Zeitraum über zwei Kalenderjahre wird nur angenommen, wenn vor dem letzten Jahr nichts gebucht ist, sonst je Kalenderjahr eine eigene XML. Endet der Export vor dem 31.12. oder fehlen Zeiträume, gilt das Jahr als Teiljahr (Steuervorschau, vorläufige Exporte) |
 
 **Multi-XML (Vorjahre):** Trades aus allen XMLs werden in eine gemeinsame `trades.csv` zusammengeführt (für Stillhalter-Matching über Jahresgrenzen). Kapitalmaßnahmen aus Vorjahres-XMLs werden ebenfalls übernommen, damit ein Split nach einer Vorjahres-Andienung erkannt wird; fehlt die Sektion in einem Vorjahres-XML, gilt sie für den Hinweis als fehlend. FX-Kontobewegungen werden chronologisch gemergt; als Duplikat gilt dabei eine Zeile, bei der alle sechs Schlüsselfelder übereinstimmen: Währung, Datum, `transactionID`, Buchungstext, Betrag und Saldo. Ein Schlüssel allein aus `transactionID` wäre falsch: IBKR vergibt dieselbe ID für jede Folgebuchung derselben Position, etwa für alle täglichen Abrechnungen eines Futures.
 
@@ -5198,7 +5207,7 @@ IBKR liefert in einigen Sektionen Duplikate:
 
 | Quelle | Duplikat-Ursache | Deduplizierungs-Schlüssel |
 |---|---|---|
-| **Trades** | Erweiterte Flex Queries enthalten ORDER + EXECUTION für denselben Trade | `tradeID` (wenn vorhanden) oder `(dateTime, isin, buySell, quantity, closePrice, fifoPnlRealized)` |
+| **Trades** | Wiederholte Zeilen derselben Ausführung, etwa aus überlappenden Exporten | Nur eine nichtleere `tradeID` gilt als Wiederholung. Ausführungen ohne `tradeID` bleiben alle erhalten, auch bei gleichen Attributen, weil gleiche Werte keinen doppelten Fill belegen. Wiederholungen über mehrere Dateien erkennt bereits die Zusammenführung in Schritt 1 |
 | **StmtFunds** | Mehrfachansichten und überlappende Exporte können dieselbe Buchung wiederholen | `(transactionID, activityDescription)`. Der Buchungstext gehört zum Schlüssel, weil IBKR unter einer `transactionID` mehrere verschiedene Vorgänge bündeln kann. Ohne `transactionID` wird die vollständige CSV-Zeile verglichen |
 
 ---
@@ -5318,7 +5327,7 @@ Buchungscodes außerhalb dieser Tabelle werden nicht stillschweigend übergangen
 
 ### Schritt 6: Währungsumrechnung
 
-{"**Konto: EUR-Basis.** Alle Beträge in `statement_of_funds` und `fifoPnlRealized × fxRateToBase` sind direkt in EUR. Es wird kein separater Tageskurs-Lookup benötigt." if base_curr == "EUR" else "**Konto: USD-Basis.** Die App rechnet Beträge zuerst mit `fxRateToBase` in USD um und danach zum Tageskurs in EUR. EUR-Buchungen und Trades liefern die Kurse. Die App ergänzt fehlende Tage aus den eingebetteten EZB-Kursen oder, für Jahre ohne EZB-Daten, aus den Conversion Rates der XML."}
+{"**Konto: EUR-Basis.** Alle Beträge in `statement_of_funds` und `fifoPnlRealized × fxRateToBase` sind direkt in EUR. Es wird kein separater Tageskurs-Lookup benötigt." if base_curr == "EUR" else "**Konto: USD-Basis.** Die App rechnet Beträge zuerst mit `fxRateToBase` in USD um und danach zum Tageskurs in EUR. Die Kurse stammen aus EUR-Buchungen und Trades; fehlende Tage ergänzen die eingebetteten EZB-Kurse und danach die Tageskurse der XML („Include Currency Rates?“; für Jahre ohne eingebettete EZB-Kurse, also ab 2026, sind sie nötig). Fehlt der Kurs eines Tages, gilt der jüngste Kurs der sieben Tage davor; gibt es keinen, ist die Berechnung nicht möglich. Liegt der Handelstag im Jahr vor der Buchung und fehlt dafür ein Kurs, gilt näherungsweise der Kurs des Buchungstags."}
 
 | Szenario | Formel |
 |---|---|
@@ -5340,7 +5349,7 @@ Fremdwährungsgewinne/-verluste entstehen durch Kursänderungen auf verzinsliche
 | Priorität | Quelle | Genauigkeit | Wann verfügbar |
 |---|---|---|---|
 | 1. | **XML `<FxTransactions>`** | Exakt (IBKR-internes FIFO, `realizedPL` pro Transaktion) | Wenn in Flex Query aktiviert |
-| 2. | **IBKR Standard-Bericht (CSV)** | Aggregierter IBKR-FIFO-Rohwert; keine Prüfung einzelner Schuldtilgungen möglich | Manuell erstellt und über den CSV-Uploader geladen; nur für EUR-Basiskonten und nur bei einem einzelnen Konto als FX-Quelle |
+| 2. | **IBKR Standard-Bericht (CSV)** | Aggregierter IBKR-FIFO-Rohwert; keine Prüfung einzelner Schuldtilgungen möglich | Manuell erstellt und über den CSV-Uploader geladen; nur für EUR-Basiskonten und nur bei einem einzelnen Konto als FX-Quelle; Konto und Berichtszeitraum der CSV müssen genau mit der XML übereinstimmen, sonst ist die Berechnung nicht möglich |
 | 3. | **FIFO-Approximation** | Näherung aus den Kontobewegungen | Bei EUR-Basiskonten, wenn keine vorrangige Quelle greift |
 
 Nur Quelle 1 enthält einzelne Buchungen: Dort filtert das Tool bei aktiver Saldo-Korrektur Schuldtilgungen heraus; Abflüsse bleiben ungekürzt, weil IBKR bei nur teilweise gedeckten Buchungen bereits allein das Ergebnis des gedeckten Teils ausweist. Quelle 2 ist aggregiert und kann diese Prüfung nicht leisten. Bei negativem Währungssaldo und aktiver Korrektur wird der CSV-Wert deshalb nicht verwendet, sondern auf Quelle 3 zurückgefallen. Ist die Korrektur deaktiviert, wird der CSV-Rohwert bewusst unverändert übernommen.
