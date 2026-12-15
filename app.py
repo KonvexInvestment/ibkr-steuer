@@ -2651,11 +2651,22 @@ def _preview_balance():
     base = preview['booked']
     if base is None:
         st.markdown(notice_html({
-            'class': 'prueffall', 'title': 'Reststeuer derzeit nicht verlässlich schätzbar',
-            'body': 'Bitte zuerst die kritischen Prüffälle klären. '
-                    + ' · '.join(preview['blockers']),
+            'class': 'prueffall', 'title': 'Reststeuer derzeit nicht schätzbar',
+            'body': 'Das Fremdwährungsergebnis ist nicht ermittelbar, weil IBKR es '
+                    'für dieses Konto in USD statt EUR ausweist. Topf 2 ist deshalb '
+                    'unvollständig. Details im Bereich Prüffälle.',
+            'target': 'prueffaelle',
         }), unsafe_allow_html=True)
         return
+    if preview['cautions']:
+        st.markdown(notice_html({
+            'class': 'prueffall', 'severity': 'kritisch',
+            'title': (f"Schätzung mit {len(preview['cautions'])} offenen "
+                      f"{'Punkt' if len(preview['cautions']) == 1 else 'Punkten'}"),
+            'body': 'Reststeuer und Vergleich können abweichen, bis diese Punkte '
+                    'geklärt sind.\n\n' + '\n\n'.join(preview['cautions']),
+            'target': 'prueffaelle',
+        }), unsafe_allow_html=True)
     st.markdown(metric_grid(
         metric_card("Reststeuer am Stichtag · geschätzt", base['balance'], "saldo"),
         metric_card("Steuerpflichtige Erträge", base['taxable'], "info"),
@@ -2686,6 +2697,46 @@ def _preview_balance():
             "Vergleich bereits berücksichtigt. Angenommen sind Barausgleich "
             "zur Strike-Differenz und unveränderte Wechselkurse."
         )
+
+
+def _preview_candidates(limit=None):
+    """Every group held beyond year-end whose close lowers this year's tax."""
+    candidates = preview['candidates']
+    if not candidates:
+        return
+    shown = candidates[:limit] if limit else candidates
+    lines = []
+    for index in shown:
+        group = preview['groups'][index]
+        cash = group['cash']
+        flow = (f"zahlt {fmt(-cash)}" if cash < 0 else f"bringt {fmt(cash)}")
+        expiry = _dt.strptime(group['expiry'], '%Y-%m-%d')
+        lines.append(
+            f"Gruppe {index + 1} · {group['account']} · {group['trading_class']} "
+            f"{group['pattern']}, Verfall {expiry:%d.%m.%Y}: Glattstellung {flow}, "
+            f"geschätzte Reststeuer {steuerjahr} sinkt um "
+            f"{fmt(abs(group['scenario']['difference']))}."
+        )
+    if len(candidates) > len(shown):
+        lines.append(f"Weitere {len(candidates) - len(shown)} Gruppen unter Steuervorschau.")
+    lines.append(
+        "Die Minderung entsteht, weil Rückkaufpreis oder Verlust schon in diesem "
+        "Jahr anfallen. Ohne Glattstellung fallen sie erst im Jahr der späteren "
+        "Glattstellung oder des Verfalls an; verfällt ein Short wertlos, entsteht "
+        "gar kein Aufwand. Jeder Betrag gilt für die Gruppe allein, für den "
+        "gemeinsamen Effekt die Gruppen zusammen auswählen."
+    )
+    lines.append(
+        "Gerechnet wird nach Handelstag. Ob bei Rückkäufen von Stillhaltern der "
+        "Abrechnungstag maßgeblich ist, ist eine Auslegungsfrage. Ein Rückkauf am "
+        "letzten Handelstag kann erst im Januar abgerechnet werden."
+    )
+    st.markdown(notice_html({
+        'title': f"Glattstellung bis zum letzten Handelstag senkt die Reststeuer · "
+                 f"{len(candidates)} {'Gruppe' if len(candidates) == 1 else 'Gruppen'}",
+        'body': '\n\n'.join(lines),
+        'target': None if limit is None else 'preview',
+    }), unsafe_allow_html=True)
 
 
 def _preview_widget(field):
@@ -2802,16 +2853,8 @@ def render_preview():
         "Vergleich je Gruppe mit dem Halten. Ein negatives Δ bedeutet eine Minderung. "
         "Für den Gesamteffekt Gruppen gemeinsam auswählen und die Legs prüfen."
     )
-    if preview['impact'] is not None and not preview['chosen']:
-        index = preview['impact']
-        group = groups[index]
-        st.markdown(notice_html({
-            'title': f"Größte rechnerische Minderung bei Verfall im Folgejahr oder später · Gruppe {index + 1}",
-            'body': f"{group['trading_class']} · {group['pattern']} mit Verfall "
-                    f"{group['expiry']}. Bei Glattstellung im Steuerjahr sinkt die "
-                    f"geschätzte Reststeuer um {fmt(abs(group['scenario']['difference']))}. "
-                    "Die Belastung kann sich ins Folgejahr verschieben.",
-        }), unsafe_allow_html=True)
+    if not preview['chosen']:
+        _preview_candidates()
     settings = _dom['preview']
     st.multiselect(
         "Gruppen gemeinsam schließen", range(len(groups)), format_func=_group_label,
@@ -2891,6 +2934,7 @@ def render_overview():
 
     if preview:
         _preview_balance()
+        _preview_candidates(limit=3)
         st.button("Annahmen und offene Optionen prüfen", icon=":material/query_stats:",
                   on_click=_select_nav, args=('preview',), key="_ui_show_preview")
 
@@ -6107,7 +6151,9 @@ _PAGE_RENDERERS = {
 if preview:
     st.markdown(notice_html({
         'class': 'prueffall', 'title': preview['status'],
-        'body': ' '.join(preview['warnings'] + [
+        # Unproven shorts appear with the estimate (cautions), not twice.
+        'body': ' '.join([w for w in preview['warnings']
+                          if w not in preview['blockers']] + [
             'Nur die geladenen Buchungen zählen. Es erfolgt keine Hochrechnung bis Jahresende.',
         ]),
     }), unsafe_allow_html=True)

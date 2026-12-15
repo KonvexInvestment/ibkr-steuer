@@ -202,14 +202,14 @@ class PreviewRegressions(unittest.TestCase):
                 at = app(x)
                 self.assertIn('Bestand unvollständig', all_markdown(at))
                 self.assertFalse(at.multiselect)
-                self.assertNotIn('Größte rechnerische Minderung', all_markdown(at))
+                self.assertNotIn('Glattstellung bis zum letzten Handelstag senkt', all_markdown(at))
 
     def test_fragment_december(self):
         x = sample(box('2026-12-18') + butterfly())
         del x.find('.//OpenPosition').attrib['expiry']
         at = app(x)
         self.assertIn('Mögliche Index-Box', all_markdown(at))
-        self.assertNotIn('Größte rechnerische Minderung', all_markdown(at))
+        self.assertNotIn('Glattstellung bis zum letzten Handelstag senkt', all_markdown(at))
         self.assertEqual(len(at.multiselect[0].options), 1)
         self.assertIn('Butterfly', at.multiselect[0].options[0])
 
@@ -285,9 +285,10 @@ class PreviewRegressions(unittest.TestCase):
         self.assertFalse(at.multiselect)
         self.assertEqual(balance(at), 590.80)
 
-    def test_unknown_short_blocks_balance_and_flags_export(self):
+    def test_unknown_short_warns_and_flags_export(self):
         at = app(sample(box(), trades=False))
-        self.assertIsNone(balance(at))
+        self.assertIsNotNone(balance(at))
+        self.assertIn('Schätzung mit', all_markdown(at))
         self.assertIn('Eröffnungsverkauf nicht belegt', all_markdown(at))
         at.session_state['nav'] = 'export'
         at.run()

@@ -76,9 +76,12 @@ def _leg(row, end, base, usd_rates, sales, purchases):
     delta = value * fx
     if qty < 0:
         lots = sales[key]
+        if not lots:
+            raise ValueError("Eröffnungsverkauf nicht belegt, ggf. Vorjahres-XML ergänzen")
         if (not isclose(sum(lot['quantity'] for lot in lots), -qty)
                 or any(not lot['date'] or lot['date'] > day.isoformat() for lot in lots)):
-            raise ValueError("Eröffnungsverkauf nicht belegt, ggf. Vorjahres-XML ergänzen")
+            raise ValueError("Menge weicht von den belegten Eröffnungen ab, "
+                             "z. B. nach Split oder Übertrag")
         premium = sum(lot['premium_eur'] for lot in lots)
     elif currency == 'EUR':
         delta -= basis
@@ -278,9 +281,17 @@ def build_context(accounts, reports):
             key = row['assetCategory'], row['conid'], row['currency']
             if (row['levelOfDetail'] == 'SUMMARY' and qty and qty < 0
                     and not isclose(quantities[key], -qty)):
-                blockers.append(f"{account} · Eröffnungsverkauf nicht belegt. "
-                                "Bitte Trades und ggf. Vorjahres-XML ergänzen.")
-                break
+                label = row.get('symbol') or row['conid']
+                if quantities[key]:
+                    blockers.append(
+                        f"{account} · {label}: offene Short-Menge {-qty:g} weicht von "
+                        f"den belegten Eröffnungen ({quantities[key]:g}) ab, z. B. nach "
+                        "Split oder Übertrag. Prämien dieser Position sind ungeprüft.")
+                else:
+                    blockers.append(
+                        f"{account} · {label}: Eröffnungsverkauf nicht belegt. "
+                        "Die Prämie fehlt womöglich in der Schätzung. Bitte Trades "
+                        "und ggf. Vorjahres-XML ergänzen.")
         settlement_unknown |= unknown
         groups.extend(positions)
         issues.extend(f"{account} · {problem}" for problem in problems)
@@ -303,25 +314,39 @@ def build_context(accounts, reports):
 
 
 def withholding_for_estimate(final, report, funds):
-    """Apply §32d(5) per distribution without changing filing values."""
+    """Apply §32d(5) per distribution without changing filing values.
+
+    The credit never exceeds what the form declares, separately for fund
+    distributions (KAP-INV share of Zeile 41) and other income, so neither
+    part fills a gap of the other. Variante B is a form reclassification:
+    German withholding stays a prepayment and is taken out of Zeile 41.
+    """
     events = report.get('audit', {}).get('preview_distributions', [])
-    credit = 0.0
-    unverified = 0.0
+    credit = {True: 0.0, False: 0.0}
+    unverified = {True: 0.0, False: 0.0}
     for event in events:
         isin = event['isin']
+        is_fund = isin in funds
         gross = event['gross'] if event['unidentified_payments'] <= 1 else 0
         result = core.calculate_creditable_foreign_tax(
             gross, event['withheld'], event['refunded'],
             funds.get(isin, {}).get('tfs_rate', 0), get_foreign_tax_treaty_rate(isin))
-        credit += result['creditable_tax_eur']
+        credit[is_fund] += result['creditable_tax_eur']
         if result['status'] == 'dba_unverified':
-            unverified += result['creditable_tax_eur']
-    # Variante B is a form reclassification. German withholding remains
-    # a prepayment, never a foreign tax credit limited by the gross tax.
-    return dict(final, quellensteuer=min(credit, final['quellensteuer']),
-                unverified_credit=unverified,
-                zeile_37=report.get('zeile_37_kapitalertragsteuer_eur', final['zeile_37']),
-                zeile_38=report.get('zeile_38_solidaritaetszuschlag_eur', final['zeile_38']))
+            unverified[is_fund] += result['creditable_tax_eur']
+    zeile_37 = report.get('zeile_37_kapitalertragsteuer_eur', final['zeile_37'])
+    zeile_38 = report.get('zeile_38_solidaritaetszuschlag_eur', final['zeile_38'])
+    moved = zeile_37 + zeile_38 - final['zeile_37'] - final['zeile_38']
+    # Signed form parts: a refund surplus in one part reduces only that part.
+    # estimate() floors the total at zero.
+    fund_form = final.get('etf_wht', 0) if funds else 0.0
+    other_form = final['quellensteuer'] - moved - fund_form
+    fund_credit = min(credit[True], fund_form)
+    other_credit = min(credit[False], other_form)
+    return dict(final, quellensteuer=fund_credit + other_credit,
+                unverified_credit=(min(unverified[True], max(0.0, fund_credit))
+                                   + min(unverified[False], max(0.0, other_credit))),
+                zeile_37=zeile_37, zeile_38=zeile_38)
 
 
 def estimate(final, settings, delta=0.0):
@@ -347,11 +372,15 @@ def estimate(final, settings, delta=0.0):
     }
 
 
-def compare(final, context, settings, blockers=()):
-    """Compare each group and the combined selection to one common baseline."""
-    blockers = [*blockers, *context.get('blockers', [])]
+def compare(final, context, settings, prueffaelle=()):
+    """Compare each group and the combined selection to one common baseline.
+
+    Open Prüffälle and unproven short positions do not hide the estimate.
+    They are returned as cautions and shown next to it.
+    """
+    cautions = [*prueffaelle, *context.get('blockers', [])]
     settlement = sum(g['settlement'] for g in context['pending'])
-    booked = None if blockers else estimate(final, settings)
+    booked = estimate(final, settings)
     baseline = (estimate(final, settings, settlement)
                 if booked and not context.get('settlement_unknown') else None)
 
@@ -374,14 +403,17 @@ def compare(final, context, settings, blockers=()):
               if leg['group'] in selected or
               (i in chosen_legs and not groups[leg['group']]['is_box'])]
     delta = sum(leg['delta'] for leg in chosen)
-    # Groups are sorted by change in Topf 2. Compare only positions which
-    # can actually be held beyond year-end.
-    impact = next((i for i, g in enumerate(groups) if not g['expires_this_year']
-                   and g['scenario'] and g['scenario']['difference'] < 0), None)
+    # Only positions which can actually be held beyond year-end, largest
+    # reduction of this year's tax first. Effects of several groups do not
+    # simply add up; the user selects them together for the joint effect.
+    candidates = sorted(
+        (i for i, g in enumerate(groups) if not g['expires_this_year']
+         and g['scenario'] and g['scenario']['difference'] < 0),
+        key=lambda i: (groups[i]['scenario']['difference'], i))
     return {
         **context, 'groups': groups, 'legs': legs, 'baseline': baseline,
-        'booked': booked, 'settlement': settlement, 'blockers': blockers,
+        'booked': booked, 'settlement': settlement, 'cautions': cautions,
         'chosen': chosen, 'cash': sum(leg['cash'] for leg in chosen),
         'delta': delta, 'scenario': scenario(delta),
-        'impact': impact,
+        'candidates': candidates,
     }

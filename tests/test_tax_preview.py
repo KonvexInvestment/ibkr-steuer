@@ -137,7 +137,7 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(result['settlement_unknown'])
         self.assertEqual(result['booked']['taxable'], 11000)
         self.assertIsNone(result['scenario'])
-        self.assertIsNone(result['impact'])
+        self.assertEqual(result['candidates'], [])
 
     def test_other_strikes_and_trading_classes(self):
         extra = option(8, 205, 'C', 1, 1, 100)
@@ -212,13 +212,28 @@ class PreviewTests(unittest.TestCase):
     def test_no_tax_effect_when_income_already_offset(self):
         ctx = context(box())
         sim = tax_preview.compare(final(0), ctx, {'groups': [0]})
-        self.assertIsNone(sim['impact'])
+        self.assertEqual(sim['candidates'], [])
         self.assertEqual(sim['scenario']['difference'], 0)
         self.assertEqual(sim['scenario']['excess'], 10250)
-        self.assertEqual(tax_preview.compare(final(12000), ctx, {})['impact'], 0)
-        blocked = tax_preview.compare(final(12000), ctx, {}, ['Fondsart bestätigen'])
-        self.assertIsNone(blocked['booked'])
-        self.assertIsNone(blocked['groups'][0]['scenario'])
+        self.assertEqual(tax_preview.compare(final(12000), ctx, {})['candidates'], [0])
+        # An open Prüffall is shown next to the estimate, it does not hide it.
+        warned = tax_preview.compare(final(12000), ctx, {}, ['Fondsart bestätigen'])
+        self.assertEqual(warned['cautions'], ['Fondsart bestätigen'])
+        self.assertEqual(warned['booked'], tax_preview.compare(final(12000), ctx, {})['booked'])
+        self.assertEqual(warned['candidates'], [0])
+
+    def test_candidates_list_every_reducing_group_by_saving(self):
+        result = tax_preview.compare(final(12000), context(box() + butterfly()), {})
+        diffs = [result['groups'][i]['scenario']['difference']
+                 for i in result['candidates']]
+        self.assertEqual(len(diffs), 2)
+        self.assertTrue(all(d < 0 for d in diffs))
+        self.assertEqual(diffs, sorted(diffs))
+        december = tax_preview.compare(
+            final(12000), context(box('2026-12-18') + butterfly()), {})
+        self.assertEqual(
+            [december['groups'][i]['pattern'] for i in december['candidates']],
+            ['Butterfly'])
 
     def test_statement_gaps_respect_funding_and_closing(self):
         from datetime import date

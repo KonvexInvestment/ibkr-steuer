@@ -988,6 +988,50 @@ def test_estimate_loss_restriction_withholding_and_incomplete_fx():
     assert tax_preview.estimate(final, {}) is None
 
 
+def test_preview_withholding_invariant_to_variante_b_and_split_by_funds():
+    import tax_preview
+    report = make_report(
+        zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur=100.0,
+        zeile_37_kapitalertragsteuer_eur=25.0,
+        zeile_38_solidaritaetszuschlag_eur=1.375,
+        zeile_41_withholding_tax_eur=5.0,  # e.g. after a refund booked separately
+    )
+    report['audit'] = {'preview_distributions': [dict(
+        isin='US0378331005', gross=100.0, withheld=15.0, refunded=0.0,
+        unidentified_payments=1)]}
+    off = all_toggles_off()
+    plain = tax_preview.withholding_for_estimate(
+        ui_model.build_final_values(report, off), report, {})
+    moved = tax_preview.withholding_for_estimate(
+        ui_model.build_final_values(report, dict(off, variante_b=True)), report, {})
+    # Variante B moves German KESt into Zeile 41 on the form. It stays a
+    # prepayment in the estimate and never becomes a foreign tax credit.
+    assert plain['quellensteuer'] == moved['quellensteuer'] == 5.0
+    assert tax_preview.estimate(plain, {}) == tax_preview.estimate(moved, {})
+
+    # Fund and other credits are capped separately against the form values.
+    report['audit']['preview_distributions'] = [
+        dict(isin='US78462F1030', gross=100.0, withheld=15.0, refunded=0.0,
+             unidentified_payments=1),
+        dict(isin='US0378331005', gross=100.0, withheld=0.0, refunded=0.0,
+             unidentified_payments=1),
+    ]
+    final = dict(ui_model.build_final_values(report, off), quellensteuer=15.0,
+                 etf_wht=5.0)
+    funds = {'US78462F1030': {'tfs_rate': 0.3}}
+    assert tax_preview.withholding_for_estimate(final, report, funds)['quellensteuer'] == 5.0
+
+    # A refund surplus reduces only its own part: Zeile 41 = 35 (fund) - 10.
+    report['audit']['preview_distributions'] = [
+        dict(isin='US78462F1030', gross=1000.0, withheld=35.0, refunded=0.0,
+             unidentified_payments=1),
+        dict(isin='US0378331005', gross=0.0, withheld=0.0, refunded=10.0,
+             unidentified_payments=1),
+    ]
+    final = dict(final, quellensteuer=25.0, etf_wht=35.0)
+    assert tax_preview.withholding_for_estimate(final, report, funds)['quellensteuer'] == 25.0
+
+
 if __name__ == '__main__':
     failures = 0
     for name, fn in sorted(globals().items()):

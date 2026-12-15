@@ -156,10 +156,11 @@ def test_preview_comparison_navigation_and_provisional_exports():
     assert 'Teiljahr · 30.11.2026' in rendered
     assert 'Die Formularwerte zum Übertragen' not in rendered
     assert '11.500,00 €' in rendered and '3.033,12 €' in rendered
+    assert 'Glattstellung bis zum letzten Handelstag senkt die Reststeuer' in rendered
     generation = at.session_state['compute_generation']
     at.button(key='_ui_show_preview').click().run()
     assert_no_exception(at, 'Steuervorschau')
-    assert 'Größte rechnerische Minderung' in all_markdown(at)
+    assert 'Glattstellung bis zum letzten Handelstag senkt die Reststeuer' in all_markdown(at)
     assert 'Box-Spread' in at.multiselect[0].options[0]
     assert 'Butterfly' in at.multiselect[0].options[1]
     assert len(at.multiselect[1].options) == 3  # keine einzelnen Box-Legs
@@ -247,7 +248,8 @@ def test_preview_only_after_fund_confirmation():
     dataset = make_dataset([('fund.xml', make_xml(to_date='2025-11-28'))])
     at = run_app(dataset, nav='preview')
     assert_no_exception(at, 'Teiljahr mit ungeklärter Fondsart')
-    assert 'Reststeuer derzeit nicht verlässlich schätzbar' in all_markdown(at)
+    assert 'Reststeuer am Stichtag' in all_markdown(at)
+    assert 'Schätzung mit 1 offenen Punkt' in all_markdown(at)
     assert 'Fondsart bestätigen' in all_markdown(at)
     at.session_state['nav'] = 'kap_inv'
     at.run()
@@ -256,6 +258,7 @@ def test_preview_only_after_fund_confirmation():
     at.run()
     assert_no_exception(at, 'Teiljahr nach Fondsbestätigung')
     assert 'Reststeuer am Stichtag' in all_markdown(at)
+    assert 'Schätzung mit' not in all_markdown(at)
 
 
 def test_preview_invalid_periods_and_untrusted_values():

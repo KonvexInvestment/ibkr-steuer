@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 18  # USD-Kurse direkt nach EUR, Buchungstag als Rückfall.
+SCHEMA_VERSION = 18  # Vorschau mit Prüffall-Warnung, Kandidatenliste, USD-Kurse wie main.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 4  # Vorläufige Teilberichte in TXT und XLSX.
+VIEW_SCHEMA_VERSION = 5  # Vorschau-Kandidaten und Warnungen statt Sperre.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -1665,12 +1665,13 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
     # Interactive assumptions never enter the booked values or export cache.
     preview = None
     if ctx.get('preview'):
-        blockers = [n['title'] for n in notices if n['class'] == 'prueffall'
-                    and n['severity'] == 'kritisch']
+        # Critical Prüffälle stay next to the estimate instead of hiding it.
+        prueffaelle = [f"{n['title']}: {n['body']}" for n in notices
+                       if n['class'] == 'prueffall' and n['severity'] == 'kritisch']
         estimate_values = tax_preview.withholding_for_estimate(
             final, d, etf_by_isin if toggles['invstg'] else {})
         preview = tax_preview.compare(
-            estimate_values, ctx['preview'], domain.get('preview', {}), blockers,
+            estimate_values, ctx['preview'], domain.get('preview', {}), prueffaelle,
         )
     pages = visible_pages(has_kap_inv_page, has_so_page, bool(preview))
 
