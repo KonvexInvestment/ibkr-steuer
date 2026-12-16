@@ -6,7 +6,7 @@ Automatische Berechnung von Anlage KAP, KAP-INV und SO aus Interactive Brokers F
 
 ## Features
 
-- **Steuervorschau im laufenden Jahr** mit geschätzter Reststeuer und Vergleich für offene Optionen, vertikale Spreads, Butterflies und Box-Spreads
+- **Steuervorschau im laufenden Jahr** mit geschätzter Reststeuer und Vergleich für offene Optionen und gängige Strategien wie Spreads, Butterflies, Iron Condors, Strangles und Box Spreads
 - **Zwei-Töpfe-Berechnung** (Aktien vs. Sonstiges) gemäß §20 Abs. 6 EStG mit Aufschlüsselung nach Gattungen
 - **EUR- und USD-Basiswährung**: USD-Konten werden über EZB-Referenzkurse (offline) in EUR umgerechnet
 - **InvStG ETF-Klassifizierung**: Teilfreistellung (30 %, 15 %, 60 %, 80 %, 0 %) und Anlage KAP-INV mit den ELSTER-Rohwerten vor Teilfreistellung; ein durchsuchbarer Transparenzkatalog zeigt Zuordnung, Begründung, Nachweisstatus und Quellen und lässt sich als CSV exportieren

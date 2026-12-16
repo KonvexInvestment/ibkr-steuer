@@ -2975,7 +2975,7 @@ def _group_label(index):
 def _leg_label(index):
     leg = preview['legs'][index]
     return (f"Gruppe {leg['group'] + 1} · {leg['qty']:+g} × {leg['symbol']} "
-            f"· {leg['pc']} {leg['strike']:g}")
+            f"· {leg['pc']} {tax_preview.strike_text(leg['strike'])}")
 
 
 def _preview_selection():
@@ -3054,7 +3054,7 @@ def render_preview():
         return
     if any(g['is_box'] and not g['expires_this_year'] for g in groups):
         st.warning(
-            "Box-Spread über den Jahreswechsel. Prämie und Rückkauf können in "
+            "Box Spread über den Jahreswechsel. Prämie und Rückkauf können in "
             "verschiedene Steuerjahre fallen. Die Simulation schließt Boxen "
             "nur als Ganzes, weil einzelne Legs ein offenes Marktrisiko erzeugen."
         )
