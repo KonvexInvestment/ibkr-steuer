@@ -159,8 +159,8 @@ def test_preview_comparison_navigation_and_provisional_exports():
     # Jahreswechsel-Block: alle Positionen, Gesamteffekt und Frist.
     assert 'Vor dem Jahreswechsel schließen: Steuer 2026 sinkt um bis zu' in rendered
     assert 'Schließt du alle bis 30.12.2026, zahlst du zusammen 9.700,00 €' in rendered
-    assert 'SPX Box-Spread 100/200' in rendered and '9.900,00 € zahlen' in rendered
-    assert 'ABC Butterfly: Call 90 long, 2× Call 100 short, Call 110 long' in rendered
+    assert 'SPX Box Spread 100/200' in rendered and '9.900,00 € zahlen' in rendered
+    assert 'ABC Long Call Butterfly: Call 90 long, 2× Call 100 short, Call 110 long' in rendered
     assert '200,00 € erhalten' in rendered
     assert 'Keine Anlage- oder Steuerberatung' in rendered
     assert at.button(key='_ui_show_preview').label == 'Auswahl anpassen und gemeinsam rechnen'
@@ -171,7 +171,7 @@ def test_preview_comparison_navigation_and_provisional_exports():
     prefix = '_ui_preview_close_'
     boxes = [c for c in at.checkbox if (c.key or '').startswith(prefix)]
     assert [c.label.split(':')[0] for c in boxes] == [
-        'SPX Box-Spread 100/200', 'ABC Butterfly']
+        'SPX Box Spread 100/200', 'ABC Long Call Butterfly']
     assert not any(c.value for c in boxes)
     # Beide Gruppen sind Kandidaten, es bleibt nur die Auswahl einzelner Legs.
     assert [m.label for m in at.multiselect] == ['Einzelne Legs schließen']

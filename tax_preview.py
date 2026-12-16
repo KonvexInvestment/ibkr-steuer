@@ -109,40 +109,143 @@ def _leg(row, end, base, usd_rates, sales, purchases, prior=frozenset()):
     }
 
 
+_RIGHT = {'C': 'Call', 'P': 'Put'}
+UNNAMED = 'Optionsgruppe'
+
+
 def _pattern(legs):
-    """Describe exact leg ratios, without inferring an order or intent."""
-    if len(legs) == 1:
-        return 'Short' if legs[0]['qty'] < 0 else 'Long'
+    """Name the holdings of one expiry by their exact geometry.
+
+    Usual English strategy names, only for exact structures: ordered
+    strikes, equal or 1:2 quantities, one side per contract. A group can
+    combine independent trades, so the name describes the resulting
+    holdings, not an intent. Anything else stays an ``UNNAMED`` group.
+    """
+    legs = sorted(legs, key=lambda leg: (leg['strike'], leg['pc']))
+    long = [leg['qty'] > 0 for leg in legs]
+    qty = [abs(leg['qty']) for leg in legs]
+    pcs = [leg['pc'] for leg in legs]
     strikes = [leg['strike'] for leg in legs]
-    qty = [leg['qty'] for leg in legs]
-    if len({leg['pc'] for leg in legs}) == 1:
-        if len(legs) == 2 and strikes[0] < strikes[1] and sum(qty) == 0:
-            return 'Vertikaler Spread'
-        if (len(legs) == 3 and strikes[0] < strikes[1] < strikes[2]
-                and isclose(strikes[1] - strikes[0], strikes[2] - strikes[1])
-                and qty == [qty[0], -2 * qty[0], qty[0]]):
-            return 'Butterfly'
-    return 'Optionsgruppe'
+    side = 'Long' if long[0] else 'Short'
+    same_qty = len(set(qty)) == 1
+    if len(legs) == 1:
+        return f"{side} {_RIGHT[pcs[0]]}"
+
+    if len(legs) == 2 and pcs[0] != pcs[1]:
+        put, call = (legs[0], legs[1]) if pcs[0] == 'P' else (legs[1], legs[0])
+        if long[0] != long[1]:
+            return UNNAMED
+        if same_qty:
+            if put['strike'] == call['strike']:
+                return f"{side} Straddle"
+            return f"{side} {'Strangle' if put['strike'] < call['strike'] else 'Guts'}"
+        if put['strike'] == call['strike']:
+            # Strip: two puts per call; Strap: two calls per put.
+            if abs(put['qty']) == 2 * abs(call['qty']):
+                return f"{side} Strip"
+            if abs(call['qty']) == 2 * abs(put['qty']):
+                return f"{side} Strap"
+        return UNNAMED
+
+    if len(legs) == 2:
+        right = _RIGHT[pcs[0]]
+        if long[0] == long[1]:
+            return UNNAMED
+        if same_qty:
+            # Lower strike bought: bullish, for calls and puts alike.
+            return f"{'Bull' if long[0] else 'Bear'} {right} Spread"
+        buy, sell = (legs[0], legs[1]) if long[0] else (legs[1], legs[0])
+        # Calls: the long leg below the short one; puts: above it.
+        buy_inside = (buy['strike'] < sell['strike']) == (pcs[0] == 'C')
+        if abs(sell['qty']) == 2 * abs(buy['qty']) and buy_inside:
+            return f"{right} Ratio Spread"
+        if abs(buy['qty']) == 2 * abs(sell['qty']) and not buy_inside:
+            return f"{right} Backspread"
+        # Two long legs inside one short (e.g. a ZEBRA) stay unnamed: the
+        # name would claim an extrinsic offset the snapshot cannot show.
+        return UNNAMED
+
+    if len(legs) == 3 and len(set(pcs)) == 1:
+        right = _RIGHT[pcs[0]]
+        if (strikes[0] < strikes[1] < strikes[2]
+                and qty[0] == qty[2] and qty[1] == 2 * qty[0]
+                and long[0] == long[2] != long[1]):
+            if isclose(strikes[1] - strikes[0], strikes[2] - strikes[1]):
+                return f"{side} {right} Butterfly"
+            return f"{'' if long[0] else 'Short '}{right} Broken-Wing Butterfly"
+        return UNNAMED
+
+    if len(legs) == 3 and same_qty:
+        shorts = {leg['pc']: leg for leg in legs if leg['qty'] < 0}
+        wing = [leg for leg in legs if leg['qty'] > 0]
+        if len(shorts) == 2 and len(wing) == 1:
+            put, call, wing = shorts['P'], shorts['C'], wing[0]
+            if put['strike'] <= call['strike']:
+                kind = 'Big' if put['strike'] == call['strike'] else 'Jade'
+                if wing['pc'] == 'C' and wing['strike'] > call['strike']:
+                    return f"{kind} Lizard"
+                if wing['pc'] == 'P' and wing['strike'] < put['strike']:
+                    return f"Reverse {kind} Lizard"
+        return UNNAMED
+
+    if len(legs) == 4 and same_qty and len(set(pcs)) == 1:
+        if long[0] == long[3] != long[1] == long[2]:
+            return f"{side} {_RIGHT[pcs[0]]} Condor"
+        return UNNAMED
+
+    if len(legs) == 4 and same_qty and pcs.count('P') == 2:
+        puts = [leg for leg in legs if leg['pc'] == 'P']
+        calls = [leg for leg in legs if leg['pc'] == 'C']
+        sides = [puts[0]['qty'] > 0, puts[1]['qty'] > 0,
+                 calls[0]['qty'] > 0, calls[1]['qty'] > 0]
+        inner = puts[1]['strike'] - calls[0]['strike']
+        if sides not in ([True, False, False, True], [False, True, True, False]) \
+                or inner > 0:
+            return UNNAMED
+        credit = sides[0]
+        if inner < 0:
+            return 'Iron Condor' if credit else 'Reverse Iron Condor'
+        return 'Iron Butterfly' if credit else 'Long Iron Butterfly'
+
+    return UNNAMED
+
+
+def strike_text(strike):
+    """German strike text; up to ten significant digits keep FOP strikes
+    such as 100.0625. Shared by group and leg labels."""
+    return (f"{strike:.10g}" if strike.is_integer() or round(strike, 2) != strike
+            else f"{strike:.2f}").replace('.', ',')
 
 
 def position_label(group):
-    """Readable legs, e.g. 'XYZ Put 50 short' or
-    'XYZ Vertikaler Spread: Put 40 short, Put 45 long'."""
+    """Readable legs, e.g. 'XYZ Put 50 short',
+    'XYZ Bull Put Spread: Put 40 short, Put 45 long' or
+    'XYZ 2× Iron Condor 30/35/50/55'."""
     legs = group['legs']
-    strikes = [(f"{leg['strike']:g}" if leg['strike'].is_integer()
-                or round(leg['strike'], 2) != leg['strike']
-                else f"{leg['strike']:.2f}").replace('.', ',') for leg in legs]
+    strikes = [strike_text(leg['strike']) for leg in legs]
+    unique = '/'.join(strike_text(k) for k in sorted({leg['strike'] for leg in legs}))
+    sizes = {abs(leg['qty']) for leg in legs}
+    unit = next(iter(sizes)) if len(sizes) == 1 else 1
+    count = f"{unit:g}× " if unit != 1 else ''
     if group['is_box']:
-        return f"{group['trading_class']} Box-Spread {strikes[0]}/{strikes[-1]}"
+        if len(legs) > 4:
+            # Several boxes of one expiry: name the whole structure, since
+            # the split into single boxes is not unique.
+            return f"{group['trading_class']} Box Spreads aus {len(legs)} Legs {unique}"
+        low, high = min(leg['strike'] for leg in legs), max(leg['strike'] for leg in legs)
+        return (f"{group['trading_class']} {count}Box Spread "
+                f"{strike_text(low)}/{strike_text(high)}")
     if len(legs) > 3:
-        return f"{group['trading_class']} {group['pattern']} aus {len(legs)} Legs"
+        if group['pattern'] == UNNAMED:
+            return f"{group['trading_class']} {UNNAMED} aus {len(legs)} Legs"
+        return f"{group['trading_class']} {count}{group['pattern']} {unique}"
     parts = []
     for leg, strike in zip(legs, strikes):
-        count = abs(leg['qty'])
-        parts.append(f"{f'{count:g}× ' if count != 1 else ''}"
-                     f"{'Put' if leg['pc'] == 'P' else 'Call'} {strike} "
+        n = abs(leg['qty'])
+        parts.append(f"{f'{n:g}× ' if n != 1 else ''}"
+                     f"{_RIGHT[leg['pc']]} {strike} "
                      f"{'short' if leg['qty'] < 0 else 'long'}")
-    named = '' if group['pattern'] in ('Short', 'Long', 'Optionsgruppe') \
+    named = '' if len(legs) == 1 or group['pattern'] == UNNAMED \
         else f"{group['pattern']}: "
     return f"{group['trading_class']} {named}" + ', '.join(parts)
 
@@ -266,7 +369,7 @@ def _option_groups(account, latest, lots, bases, prior=frozenset()):
             group = {
                 'account': account, 'underlying': underlying, 'expiry': expiry,
                 'trading_class': trading_class,
-                'pattern': 'Box-Spread' if is_box else _pattern(members),
+                'pattern': 'Box Spread' if is_box else _pattern(members),
                 'legs': members, 'expires_this_year': expiry[:4] == str(end.year),
                 'is_box': is_box,
             }

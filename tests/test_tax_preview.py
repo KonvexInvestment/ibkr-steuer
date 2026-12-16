@@ -103,7 +103,7 @@ class PreviewTests(unittest.TestCase):
         rows.append(dict(rows[0], levelOfDetail='LOT'))
         ctx = context(rows)
         self.assertEqual(ctx['issues'], [])
-        self.assertEqual([g['pattern'] for g in ctx['groups']], ['Box-Spread', 'Butterfly'])
+        self.assertEqual([g['pattern'] for g in ctx['groups']], ['Box Spread', 'Long Call Butterfly'])
         group, fly = ctx['groups']
         self.assertEqual(group['cash'], -9900)
         self.assertEqual(group['pnl'], -50)
@@ -143,7 +143,7 @@ class PreviewTests(unittest.TestCase):
     def test_other_strikes_and_trading_classes(self):
         extra = option(8, 205, 'C', 1, 1, 100)
         rows = box() + [extra]
-        self.assertEqual([g['pattern'] for g in context(rows)['groups']], ['Box-Spread', 'Long'])
+        self.assertEqual([g['pattern'] for g in context(rows)['groups']], ['Box Spread', 'Long Call'])
         rows[0]['symbol'] = 'SPXW 270319C100'
         self.assertFalse(any(g['is_box'] for g in context(rows)['groups']))
         rows = box()
@@ -238,7 +238,7 @@ class PreviewTests(unittest.TestCase):
             final(12000), context(box('2026-12-18') + butterfly()), {})
         self.assertEqual(
             [december['groups'][i]['pattern'] for i in december['candidates']],
-            ['Butterfly'])
+            ['Long Call Butterfly'])
 
     def test_close_all_is_the_joint_effect_with_deadline(self):
         ctx = context(box() + butterfly())
@@ -271,17 +271,96 @@ class PreviewTests(unittest.TestCase):
             return {'trading_class': 'X', 'pattern': pattern, 'is_box': is_box,
                     'legs': [{'qty': q, 'pc': pc, 'strike': k} for q, pc, k in legs]}
         label = tax_preview.position_label
-        self.assertEqual(label(group([(-1, 'P', 50.0)], 'Short')), 'X Put 50 short')
-        self.assertEqual(label(group([(-3, 'P', 20.0)], 'Short')), 'X 3× Put 20 short')
+        self.assertEqual(label(group([(-1, 'P', 50.0)], 'Short Put')), 'X Put 50 short')
+        self.assertEqual(label(group([(-3, 'P', 20.0)], 'Short Put')), 'X 3× Put 20 short')
         self.assertEqual(label(group([(-1, 'P', 1.2), (1, 'C', 1.25)], 'Optionsgruppe')),
                          'X Put 1,20 short, Call 1,25 long')
-        self.assertEqual(label(group([(-1, 'P', 40.0), (1, 'P', 45.0)],
-                                     'Vertikaler Spread')),
-                         'X Vertikaler Spread: Put 40 short, Put 45 long')
-        self.assertEqual(label(group([(1, 'C', 2.375)], 'Long')), 'X Call 2,375 long')
+        self.assertEqual(label(group([(-1, 'P', 40.0), (1, 'P', 45.0)], 'Bear Put Spread')),
+                         'X Bear Put Spread: Put 40 short, Put 45 long')
+        self.assertEqual(label(group([(1, 'C', 2.375)], 'Long Call')), 'X Call 2,375 long')
         legs = [(1, 'C', 1.0), (-1, 'C', 2.0), (1, 'C', 3.0), (-1, 'P', 4.0)]
         self.assertEqual(label(group(legs, 'Optionsgruppe')), 'X Optionsgruppe aus 4 Legs')
-        self.assertEqual(label(group(legs, 'Box-Spread', True)), 'X Box-Spread 1/4')
+        self.assertEqual(label(group(legs, 'Box Spread', True)), 'X Box Spread 1/4')
+        legs = [(2, 'P', 30.0), (-2, 'P', 35.0), (-2, 'C', 50.0), (2, 'C', 55.0)]
+        self.assertEqual(label(group(legs, 'Iron Condor')), 'X 2× Iron Condor 30/35/50/55')
+        legs = [(1, 'P', 30.0), (-1, 'P', 40.0), (-1, 'C', 40.0), (1, 'C', 50.0)]
+        self.assertEqual(label(group(legs, 'Iron Butterfly')), 'X Iron Butterfly 30/40/50')
+        legs = [(3, 'C', 100.0), (-3, 'P', 100.0), (-3, 'C', 200.0), (3, 'P', 200.0)]
+        self.assertEqual(label(group(legs, 'Box Spread', True)), 'X 3× Box Spread 100/200')
+        legs = [(2, 'C', 5000.0), (-2, 'P', 5000.0), (-2, 'C', 5100.0), (2, 'P', 5100.0),
+                (2, 'C', 5400.0), (-2, 'P', 5400.0), (-2, 'C', 5500.0), (2, 'P', 5500.0)]
+        self.assertEqual(label(group(legs, 'Box Spread', True)),
+                         'X Box Spreads aus 8 Legs 5000/5100/5400/5500')
+        legs = [(1, 'P', 99.9375), (-1, 'P', 100.0625), (-1, 'C', 100.1875), (1, 'C', 100.3125)]
+        self.assertEqual(label(group(legs, 'Iron Condor')),
+                         'X Iron Condor 99,9375/100,0625/100,1875/100,3125')
+        self.assertEqual(label(group([(1, 'P', 100.0625)], 'Long Put')), 'X Put 100,0625 long')
+        legs = [(3, 'P', 6750.0), (-6, 'P', 6900.0), (3, 'P', 7000.0)]
+        self.assertEqual(label(group(legs, 'Put Broken-Wing Butterfly')),
+                         'X Put Broken-Wing Butterfly: 3× Put 6750 long, '
+                         '6× Put 6900 short, 3× Put 7000 long')
+
+    def test_strategy_names(self):
+        # Exact structures only, one expiry per group; legs in any order.
+        def name(*legs):
+            return tax_preview._pattern(
+                [{'qty': q, 'pc': pc, 'strike': float(k)} for q, pc, k in legs])
+        cases = {
+            'Short Put': [(-2, 'P', 50)],
+            'Long Call': [(1, 'C', 50)],
+            'Bull Put Spread': [(1, 'P', 40), (-1, 'P', 45)],
+            'Bear Put Spread': [(-1, 'P', 40), (1, 'P', 45)],
+            'Bull Call Spread': [(3, 'C', 40), (-3, 'C', 45)],
+            'Bear Call Spread': [(-1, 'C', 40), (1, 'C', 45)],
+            'Put Ratio Spread': [(-4, 'P', 40), (2, 'P', 45)],
+            'Call Ratio Spread': [(1, 'C', 40), (-2, 'C', 45)],
+            'Put Backspread': [(2, 'P', 40), (-1, 'P', 45)],
+            'Call Backspread': [(-1, 'C', 40), (2, 'C', 45)],
+            'Short Straddle': [(-1, 'P', 50), (-1, 'C', 50)],
+            'Long Strangle': [(1, 'P', 45), (1, 'C', 55)],
+            'Short Strangle': [(-10, 'P', 5400), (-10, 'C', 6200)],
+            'Long Guts': [(1, 'C', 45), (1, 'P', 55)],
+            'Long Strip': [(2, 'P', 50), (1, 'C', 50)],
+            'Short Strap': [(-1, 'P', 50), (-2, 'C', 50)],
+            'Long Call Butterfly': [(5, 'C', 600), (-10, 'C', 620), (5, 'C', 640)],
+            'Short Put Butterfly': [(-1, 'P', 90), (2, 'P', 100), (-1, 'P', 110)],
+            'Put Broken-Wing Butterfly': [(3, 'P', 6750), (-6, 'P', 6900), (3, 'P', 7000)],
+            'Short Call Broken-Wing Butterfly': [(-1, 'C', 90), (2, 'C', 100), (-1, 'C', 120)],
+            'Jade Lizard': [(-1, 'P', 95), (-1, 'C', 105), (1, 'C', 110)],
+            'Big Lizard': [(-1, 'P', 100), (-1, 'C', 100), (1, 'C', 105)],
+            'Reverse Jade Lizard': [(1, 'P', 93), (-1, 'P', 95), (-1, 'C', 105)],
+            'Reverse Big Lizard': [(1, 'P', 95), (-1, 'P', 100), (-1, 'C', 100)],
+            'Long Put Condor': [(1, 'P', 90), (-1, 'P', 95), (-1, 'P', 105), (1, 'P', 110)],
+            'Short Call Condor': [(-1, 'C', 90), (1, 'C', 95), (1, 'C', 105), (-1, 'C', 110)],
+            'Iron Condor': [(2, 'P', 2300), (-2, 'P', 2350), (-2, 'C', 2800), (2, 'C', 2850)],
+            'Reverse Iron Condor': [(-1, 'P', 90), (1, 'P', 95), (1, 'C', 105), (-1, 'C', 110)],
+            'Iron Butterfly': [(1, 'P', 90), (-1, 'P', 100), (-1, 'C', 100), (1, 'C', 110)],
+            'Long Iron Butterfly': [(-1, 'P', 90), (1, 'P', 100), (1, 'C', 100), (-1, 'C', 110)],
+        }
+        for expected, legs in cases.items():
+            with self.subTest(expected):
+                self.assertEqual(name(*legs), expected)
+                self.assertEqual(name(*reversed(legs)), expected)
+        unnamed = [
+            [(1, 'P', 40), (1, 'P', 45)],                      # two longs
+            [(1, 'P', 40), (-3, 'P', 45)],                     # 1:3
+            [(-2, 'C', 40), (1, 'C', 45)],                     # short below long, 2:1
+            [(2, 'C', 110), (-1, 'C', 120)],                   # 2:1 inside, ZEBRA unproven
+            [(-1, 'P', 40), (2, 'P', 45)],                     # same for puts
+            [(1, 'P', 50), (-1, 'C', 50)],                     # synthetic, no box
+            [(1, 'P', 45), (2, 'C', 55)],                      # strangle 1:2
+            [(1, 'C', 90), (-2, 'C', 100), (2, 'C', 110)],     # 1:2:2
+            [(1, 'C', 90), (-1, 'C', 100), (1, 'C', 110)],     # 1:1:1
+            [(-1, 'P', 105), (-1, 'C', 95), (1, 'C', 110)],    # put above call
+            [(-1, 'P', 95), (-1, 'C', 105), (1, 'C', 100)],    # wing inside
+            [(1, 'P', 90), (-1, 'P', 105), (-1, 'C', 95), (1, 'C', 110)],  # crossed
+            [(1, 'P', 90), (-2, 'P', 95), (-1, 'C', 105), (1, 'C', 110)],  # unequal
+            [(1, 'C', 90), (-1, 'C', 95), (1, 'C', 105), (-1, 'C', 110)],  # alternating
+            [(1, 'C', 90), (-1, 'C', 95), (1, 'C', 100), (-1, 'C', 105), (1, 'C', 110)],
+        ]
+        for legs in unnamed:
+            with self.subTest(legs=legs):
+                self.assertEqual(name(*legs), tax_preview.UNNAMED)
 
     def test_prior_year_shorts_are_compared_with_a_hint(self):
         none = {'audit': {'open_short_lots': []}}
@@ -435,7 +514,7 @@ class PreviewTests(unittest.TestCase):
         rows = extract.extract_open_options(ET.fromstring(xml))
         self.assertEqual(rows[0]['expiry'], EXPIRY)
         self.assertEqual(rows[0]['reportDate'], END)
-        self.assertEqual(context(rows)['groups'][0]['pattern'], 'Box-Spread')
+        self.assertEqual(context(rows)['groups'][0]['pattern'], 'Box Spread')
 
 
 if __name__ == '__main__':
