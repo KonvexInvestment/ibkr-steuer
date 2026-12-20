@@ -121,6 +121,17 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(sim['scenario']['excess'], 550)
         self.assertEqual(sim['scenario']['difference'], -2901.25)
 
+    def test_fx_gap_is_always_a_caution(self):
+        # compare() itself guarantees the caution, whoever calls it.
+        ctx = context(box() + butterfly())
+        gap = dict(final(11000), fx_incomplete=True)
+        result = tax_preview.compare(gap, ctx, {})
+        self.assertEqual(result['cautions'], [tax_preview.FX_CAUTION])
+        self.assertEqual(result['booked']['taxable'], 11000)
+        result = tax_preview.compare(gap, ctx, {}, fx_caution='FX ungeklärt (Konto A)')
+        self.assertEqual(result['cautions'], ['FX ungeklärt (Konto A)'])
+        self.assertEqual(tax_preview.compare(final(11000), ctx, {})['cautions'], [])
+
     def test_pending_box_settles_only_once(self):
         ctx = context(box('2026-12-18') + butterfly())
         self.assertEqual(len(ctx['groups']), 1)

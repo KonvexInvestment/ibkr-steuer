@@ -233,7 +233,9 @@ def test_preview_history_account_separation_and_missing_fx():
     assert 'B · 2 Short-Position(en) vor 2026 eröffnet' in all_markdown(at)
     assert 'DEMO · 2 Short-Position(en)' not in all_markdown(at)
     assert 'Vorläufige Teilberechnung' in all_markdown(at)
-    assert 'Reststeuer am Stichtag' not in all_markdown(at)
+    # The estimate stays, with the FX gap as a caution next to it.
+    assert 'Reststeuer am Stichtag' in all_markdown(at)
+    assert 'FX ungeklärt (Konto B): Das Fremdwährungsergebnis' in all_markdown(at)
     at.session_state['nav'] = 'export'
     at.run()
     assert_no_exception(at, 'Teiljahr mit FX-Lücke')
@@ -273,8 +275,8 @@ def test_preview_year_end_checkboxes_and_further_groups_share_one_selection():
 
 
 def test_preview_fx_gap_keeps_short_warning():
-    # Without an estimate (FX unresolved) the banner keeps the warning
-    # about a missing opening sale; it is not moved to the estimate.
+    # With an FX gap the estimate is still shown. The warning about a missing
+    # opening sale and the FX gap both appear as cautions next to it.
     from tests.test_tax_preview import box, sample_xml
     dated = dict(box()[0], levelOfDetail='LOT', openDateTime='2026-03-02 10:00:00')
     xml = sample_xml(box() + [dated], trades=False)
@@ -285,8 +287,15 @@ def test_preview_fx_gap_keeps_short_warning():
     at = run_app(make_dataset([('ytd.xml', xml)]), nav='overview')
     assert_no_exception(at, 'FX-Lücke mit unbelegtem Short')
     assert at.session_state['snapshot']['payload']['preview']['blockers']
-    assert 'Reststeuer am Stichtag' not in all_markdown(at)
-    assert 'Eröffnungsverkauf nicht belegt. Die Prämie fehlt' in all_markdown(at)
+    assert 'Reststeuer am Stichtag' in all_markdown(at)
+    assert all_markdown(at).count('Eröffnungsverkauf nicht belegt. Die Prämie fehlt') == 1
+    assert 'FX ungeklärt (Konto' in all_markdown(at)
+    # Pages without the estimate keep the warning in the global banner.
+    for page in ('prueffaelle', 'kap'):
+        at.session_state['nav'] = page
+        at.run()
+        assert_no_exception(at, page)
+        assert all_markdown(at).count('Eröffnungsverkauf nicht belegt. Die Prämie fehlt') == 1, page
 
 
 def test_preview_usd_without_bundled_ecb_rates():

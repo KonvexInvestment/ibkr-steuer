@@ -188,6 +188,30 @@ class PreviewRegressions(unittest.TestCase):
         self.assertNotIn('snapshot', missing.session_state)
         self.assertIn('Kein USD/EUR-Kurs', all_markdown(missing))
 
+    def test_usd_account_fx_gap_in_preview_and_exports(self):
+        # USD base: the FX section stays open (Issue #123). The preview keeps
+        # its estimate with a caution; exports are marked provisional.
+        at = app(usd_account(True), nav='overview')
+        markdown = all_markdown(at)
+        self.assertEqual(balance(at), 2152.20)
+        self.assertIn('FX ungeklärt (Konto DEMO): Das Fremdwährungsergebnis', markdown)
+        self.assertIn('USD-Guthaben und weitere Fremdwährungsguthaben', markdown)
+        at.session_state['nav'] = 'export'
+        at.run()
+        assert_no_exception(at, 'USD-Export')
+        exports = at.session_state['export_cache']
+        self.assertIn('Kontobasiswährung USD, Steuerjahr 2026', exports['txt'])
+        self.assertNotIn('functionalCurrency=', exports['txt'])
+        import io
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(exports['xlsx']))
+        self.assertEqual(wb.active.title, 'FX-Prüfhinweis')
+        topf_2 = [row for ws in wb.worksheets for row in ws.values
+                  if row and row[0] == 'Topf 2' and len(row) > 1
+                  and str(row[1]).endswith('Wert')]
+        self.assertEqual([row[1] for row in topf_2], ['Vorläufiger Wert'])
+        self.assertIn('FX-Sektion betroffener Konten fehlt', topf_2[0][3])
+
     def test_missing_opening_price(self):
         x = sample(box())
         del x.find('.//Trade').attrib['tradePrice']

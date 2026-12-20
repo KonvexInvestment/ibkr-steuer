@@ -994,8 +994,9 @@ def test_estimate_loss_restriction_withholding_and_incomplete_fx():
     assert tax_preview.estimate(final, {}, -950)['balance'] == -26.38
     final.update(topf_1=1500, topf_2=-600, quellensteuer=0)
     assert tax_preview.estimate(final, {})['taxable'] == 1000
+    # An FX gap is a caution next to the estimate, not a reason to hide it.
     final.update(fx_incomplete=True)
-    assert tax_preview.estimate(final, {}) is None
+    assert tax_preview.estimate(final, {})['taxable'] == 1000
 
 
 def test_preview_withholding_invariant_to_variante_b_and_split_by_funds():

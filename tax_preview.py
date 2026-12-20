@@ -543,9 +543,11 @@ def withholding_for_estimate(final, report, funds):
 
 
 def estimate(final, settings, delta=0.0):
-    """Simple §32d estimate, no church tax, no personal-rate income."""
-    if final['fx_incomplete']:
-        return None
+    """Simple §32d estimate, no church tax, no personal-rate income.
+
+    An unresolved FX section is missing from topf_2 and therefore from the
+    estimate; compare() always adds a caution for it.
+    """
     # Stock losses cannot reduce premiums or other non-stock gains.
     stocks = max(0, final['topf_1'] - settings.get('stock_loss', 0))
     other = (final['topf_2'] + final['zeile_7'] + final['etf_net_taxable']
@@ -565,17 +567,23 @@ def estimate(final, settings, delta=0.0):
     }
 
 
-def compare(final, context, settings, prueffaelle=()):
+FX_CAUTION = ('FX ungeklärt: Das Fremdwährungsergebnis ist nicht ermittelt und fehlt '
+              'in dieser Schätzung. Es kann die Reststeuer erhöhen oder senken.')
+
+
+def compare(final, context, settings, prueffaelle=(), fx_caution=''):
     """Compare each group and the combined selection to one common baseline.
 
-    Open Prüffälle and unproven short positions do not hide the estimate.
-    They are returned as cautions and shown next to it.
+    Open Prüffälle, unproven short positions and an unresolved FX section do
+    not hide the estimate. They are returned as cautions and shown next to it.
     """
     cautions = [*prueffaelle, *context.get('blockers', [])]
+    if final.get('fx_incomplete'):
+        cautions.insert(0, fx_caution or FX_CAUTION)
     settlement = sum(g['settlement'] for g in context['pending'])
     booked = estimate(final, settings)
-    baseline = (estimate(final, settings, settlement)
-                if booked and not context.get('settlement_unknown') else None)
+    baseline = (None if context.get('settlement_unknown')
+                else estimate(final, settings, settlement))
 
     def scenario(delta):
         if baseline is None:
