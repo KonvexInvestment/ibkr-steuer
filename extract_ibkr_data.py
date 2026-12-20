@@ -19,6 +19,11 @@ FX_FIELDS = ['date', 'settleDate', 'currency', 'fxRateToBase', 'activityCode',
               'buySell', 'tradeQuantity', 'tradePrice', 'tradeGross',
               'tradeCommission']
 
+# trades.csv column: base currency of the prior-year export a merged row comes
+# from, set only where it differs from the tax year's base. Read by
+# calculate_tax_report._source_base_currency.
+HISTORY_BASE_FIELD = '__base_currency__'
+
 
 def get_statement_period(stmt):
     """Return a validated, ISO-normalized FlexStatement period."""
@@ -402,6 +407,31 @@ def extract_fx_multi_xml(xml_files, output_dir):
     base_curr = account_info_from_root(
         root, os.path.basename(main_xml))['currency']
 
+    # 2b. Base currency of every prior-year XML. An account can switch its
+    # base between EUR and USD; fxRateToBase of a prior-year row then converts
+    # into that year's base, not into the tax year's. Its trade rows carry
+    # the source base (HISTORY_BASE_FIELD) so the core converts them with
+    # their own rate, and its FX rows describe balances in another base and
+    # stay out of the FX history.
+    history_bases = {}
+    for xml_path in history_xmls:
+        history_root = ET.parse(xml_path).getroot()
+        name = os.path.basename(xml_path)
+        # Validate here: the merge loop below only logs its errors.
+        validate_trade_fields(history_root, name)
+        history_base = account_info_from_root(history_root, name)['currency']
+        if history_base != base_curr and history_base not in ('EUR', 'USD'):
+            raise FlexExportError(
+                f"Basiswährung {history_base} im Vorjahresexport ({name}) "
+                "wird nicht unterstützt. Bitte das Vorjahr mit Basiswährung "
+                "EUR oder USD exportieren."
+            )
+        history_bases[xml_path] = history_base
+        if history_base != base_curr:
+            print(f"  {name}: Basiswährung {history_base} (Steuerjahr "
+                  f"{base_curr}); Vorjahreszeilen werden mit ihrem eigenen "
+                  "Kurs umgerechnet.")
+
     # 3. Merge trades from history XMLs into trades.csv (for Stillhalter matching)
     if history_xmls:
         # Load existing trades from main XML
@@ -427,7 +457,8 @@ def extract_fx_multi_xml(xml_files, output_dir):
                     # gehoeren nicht zur Identitaet der XML-Trade-Zeile.
                     fingerprint = tuple(sorted(
                         (field, value) for field, value in row.items()
-                        if field not in ('__source_section__', 'tradeID')
+                        if field not in ('__source_section__', 'tradeID',
+                                         HISTORY_BASE_FIELD)
                         and value not in ('', None)
                     ))
                     occurrences[fingerprint] += 1
@@ -437,12 +468,8 @@ def extract_fx_multi_xml(xml_files, output_dir):
         existing_keys = {key for _, key in trade_occurrence_keys(existing_trades)}
         added_history_trades = 0
 
-        # Validate outside the try below: that loop only logs its errors.
         for xml_path in history_xmls:
-            validate_trade_fields(ET.parse(xml_path).getroot(),
-                                  os.path.basename(xml_path))
-
-        for xml_path in history_xmls:
+            history_base = history_bases[xml_path]
             try:
                 t = ET.parse(xml_path)
                 r = t.getroot()
@@ -452,6 +479,8 @@ def extract_fx_multi_xml(xml_files, output_dir):
                     if key not in existing_keys:
                         existing_keys.add(key)
                         row['__source_section__'] = 'Trades'
+                        if history_base != base_curr:
+                            row[HISTORY_BASE_FIELD] = history_base
                         existing_trades.append(row)
                         added_history_trades += 1
             except Exception as e:
@@ -459,6 +488,8 @@ def extract_fx_multi_xml(xml_files, output_dir):
 
         if added_history_trades > 0:
             existing_headers.add('__source_section__')
+            if any(base != base_curr for base in history_bases.values()):
+                existing_headers.add(HISTORY_BASE_FIELD)
             sorted_h = sorted(existing_headers)
             with open(trades_path, 'w', newline='', encoding='utf-8') as f:
                 writer = csv.DictWriter(f, fieldnames=sorted_h)
@@ -524,8 +555,21 @@ def extract_fx_multi_xml(xml_files, output_dir):
                     writer.writerow(acct_rows[0])
 
     # 4. Merge FX transactions from ALL XMLs
+    # Balances of another base are no FX lots of this one. The FX history
+    # starts after the last prior year with another base (older years of the
+    # same base do not connect); without it, from the tax year's opening
+    # balance, as without any prior-year export.
+    last_switch = max((i for i, path in enumerate(xml_files)
+                       if history_bases.get(path, base_curr) != base_curr),
+                      default=-1)
     all_fx = []
-    for xml_path in xml_files:
+    for index, xml_path in enumerate(xml_files):
+        if index <= last_switch:
+            history_base = history_bases.get(xml_path, base_curr)
+            print(f"  {os.path.basename(xml_path)}: FX-Einträge übersprungen "
+                  f"(Basiswährung {history_base} statt {base_curr} "
+                  "oder vor einem Basiswechsel)")
+            continue
         try:
             t = ET.parse(xml_path)
             r = t.getroot()

@@ -57,6 +57,7 @@ SYNTHETIC_TESTS = [
     ("Cross-Year-Series-Tests", "tests/test_cross_year_series.py"),
     ("Aktiensplit-bei-Andienungen", "tests/test_stock_split_assignments.py"),
     ("Quarterly-History-Extraction", "tests/test_quarterly_history_extraction.py"),
+    ("Vorjahr-mit-anderer-Basiswaehrung", "tests/test_history_base_currency.py"),
     ("KAP-INV-WHT", "tests/test_kap_inv_wht.py"),
     ("KAP-INV-Tageskurs-TFS", "tests/test_kap_inv_tageskurs.py"),
     ("KAP-INV-Put-ROC-Basis", "tests/test_kap_inv_put_roc_basis.py"),
