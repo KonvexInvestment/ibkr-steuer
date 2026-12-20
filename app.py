@@ -2735,15 +2735,6 @@ def _inline_marker(page_id):
 
 def _preview_balance():
     base = preview['booked']
-    if base is None:
-        st.markdown(notice_html({
-            'class': 'prueffall', 'title': 'Reststeuer derzeit nicht schätzbar',
-            'body': 'Das Fremdwährungsergebnis ist nicht ermittelbar, weil IBKR es '
-                    'für dieses Konto in USD statt EUR ausweist. Topf 2 ist deshalb '
-                    'unvollständig. Details im Bereich Prüffälle.',
-            'target': 'prueffaelle',
-        }), unsafe_allow_html=True)
-        return
     if preview['cautions']:
         st.markdown(notice_html({
             'class': 'prueffall', 'severity': 'kritisch',
@@ -3017,8 +3008,7 @@ def render_preview():
     if rows:
         _close_block_select(rows)
     _preview_selection()
-    if preview['booked']:
-        _preview_assumptions()
+    _preview_assumptions()
     with st.expander("Berichtszeiträume und offene Prämien"):
         for period in preview['periods']:
             st.text(period)
@@ -5100,7 +5090,7 @@ Beim Halten von Fremdwährungsguthaben (z.B. USD) auf einem verzinslichen Konto 
 - **FIFO-Methode**: die zuerst erworbenen Beträge werden zuerst veräußert
 - **Rechtsgrundlage**: §20 Abs. 2 S. 1 Nr. 7 EStG, Anlage KAP, Topf 2
 
-**Datenquellen:** Enthält die Flex Query `<FxTransactions>`, verwendet das Tool IBKRs FIFO-Ergebnis pro Buchung und kann Schuldtilgungen einzeln prüfen. Bei EUR-Basiskonten dient andernfalls ein hochgeladener IBKR-Standardbericht als aggregierter FIFO-Rohwert (CSV-Upload beim Start oder über "Daten ändern" in der Sidebar; nur bei einem einzelnen Konto aktiv); einzelne Schuldtilgungen sind darin nicht erkennbar. Fehlen beide Quellen, rechnet das Tool bei EUR-Basiskonten selbst eine FIFO-Näherung aus den Kontobewegungen. Vorjahres-XMLs vervollständigen dabei die Lot-Historie, beseitigen aber nicht die Kursnäherung. Ohne Vorjahres-XMLs wird zusätzlich der Jahresanfangsbestand vereinfachend zum 01.01.-Kurs angesetzt. Für USD-Basiskonten ist ohne `<FxTransactions>` weder der CSV- noch der FIFO-Fallback verfügbar.
+**Datenquellen:** Bei EUR-Basiskonten gilt: Enthält die Flex Query `<FxTransactions>`, verwendet das Tool IBKRs FIFO-Ergebnis pro Buchung und kann Schuldtilgungen einzeln prüfen. Bei EUR-Basiskonten dient andernfalls ein hochgeladener IBKR-Standardbericht als aggregierter FIFO-Rohwert (CSV-Upload beim Start oder über "Daten ändern" in der Sidebar; nur bei einem einzelnen Konto aktiv); einzelne Schuldtilgungen sind darin nicht erkennbar. Fehlen beide Quellen, rechnet das Tool bei EUR-Basiskonten selbst eine FIFO-Näherung aus den Kontobewegungen. Vorjahres-XMLs vervollständigen dabei die Lot-Historie, beseitigen aber nicht die Kursnäherung. Ohne Vorjahres-XMLs wird zusätzlich der Jahresanfangsbestand vereinfachend zum 01.01.-Kurs angesetzt. Bei USD-Basiskonten misst IBKR Währungsergebnisse aus Sicht des Dollars; als Fremdwährung gilt dort zum Beispiel der Euro. Das passt nicht zur deutschen Sicht, die das USD-Guthaben in Euro bewertet. Die App setzt dieses Ergebnis deshalb nicht an und ermittelt das Ergebnis auf das USD-Guthaben bisher nicht: Der FX-Teil eines USD-Kontos gilt als nicht ermittelt, Topf 2, Zeile 19 und Zeile 22 sind dann vorläufig.
 
 ---
 
@@ -5190,7 +5180,7 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 | `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid` und bei Optionen `underlyingSymbol`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur und Zuordnung von Put-Andienungen zu späteren Verkäufen) |
 | `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Bei einer einzelnen XML-Datei vollständig übernommen; Split-/Quartals-XMLs werden bereits beim Merge dedupliziert. Die Berechnung dedupliziert anschließend nochmals defensiv (Schritt 2) |
 | `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
-| `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION` |
+| `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION`; bei USD-Basis nur Währungsprüfung, kein Steuerwert |
 | `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |
 | `<ConversionRates>` | IBKR-Tageskurse je Währung (Flex Query: General Configuration, „Include Currency Rates?“) | Kursquelle der Tageskurs-Methode; bei USD-Basis Ergänzung der USD/EUR-Kurse |
 | `<OpenPositions>` | Offene Positionen am Stichtag (Summary und Lot) | Nur Optionen, nur für die Steuervorschau eines Teiljahres; fließen in keine Formularzeile und keinen Export |
@@ -5248,7 +5238,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 | `BOND` | | Kapitalforderung, Anleihe (§20 Abs. 2 Nr. 7) | Topf 2 |
 | `WAR` | | Optionsschein, verbriefte Kapitalforderung (§20 Abs. 2 Nr. 7) | Topf 2 |
 | `CFD` | | Termingeschäft (§20 Abs. 2 Nr. 3) | Topf 2 |
-| `CASH` | | Devisenumsatz; wird von der FX-Rechnung erfasst, hier keine zweite Zuordnung | keine |
+| `CASH` | | Devisenumsatz; wird von der FX-Rechnung erfasst (bei USD-Basis offen), hier keine zweite Zuordnung | keine |
 
 Kategorien außerhalb dieser Tabelle werden nicht stillschweigend verworfen: Taucht eine unbekannte `assetCategory` mit einem Ergebnis auf, meldet das Tool sie als Prüffall.
 
@@ -5314,7 +5304,7 @@ Aus `statement_of_funds.csv` werden Cash-Positionen nach `activityCode` zugeordn
 | `TTAX` | Transaktionssteuer | Nach §20 Abs. 4 EStG ergebniswirksam. IBKR bucht Finanztransaktionssteuern (French Daily Trade Charge Tax 0,3 %, seit 1. April 2025 0,4 %; Spanish Daily Trade Charge Tax 0,2 %) als Tagesaggregat pro Wertpapier. Die Stückzahl der Buchung (Feld `tradeQuantity`, ersatzweise Ende des Buchungstexts) ist die Summe der Kauf-Fills des Tages, bei Käufen und Verkäufen am selben Tag der Nettoerwerb (Käufe abzüglich Verkäufe); der Betrag wird nach Transaktionswert auf die Kauf-Fills verteilt. Verkaufssteuer mindert den Schluss-Trade sofort, Kaufsteuer wird über das geschlossene Lot anteilig bis zum Verkauf getragen; mehrere Schluss-Fills zur selben Sekunde teilen sich ein Lot mengenproportional. Bereits in `Trade.taxes` enthaltene Beträge werden nicht doppelt abgezogen. Prüffall bleiben Buchungen ohne konsistente Zuordnung (Stückzahl passt nicht, gemischte Richtungen, Verkauf ohne CLOSED_LOT-Beleg, Export ohne CLOSED_LOT-Zeilen), Steuern auf Stillhalter-Eröffnungen (Zufluss im Eröffnungsjahr, §11 EStG) sowie Instrumente mit eigenem Rechenweg (Anlage SO). Jede Buchung steht mit Status und Grund im Bereich Rechenwege |
 | `BUY` / `SELL` / `ADJ` / `ASSIGN` / `EXE` | Trade- und Settlement-Buchungen | Übersprungen; das realisierte Ergebnis kommt aus den Trade-Daten |
 | `DEP` / `WITH` | Ein- und Auszahlungen | Übersprungen; kein eigener Kapitalertrag |
-| `FOREX` | Devisenumsatz | Übersprungen; das Ergebnis kommt aus der separaten FX-Rechnung |
+| `FOREX` | Devisenumsatz | Übersprungen; das Ergebnis kommt aus der separaten FX-Rechnung (bei USD-Basis offen) |
 | `CORP` | Kapitalmaßnahme | Wird derzeit übersprungen. Bei T-Bill-Fälligkeiten kommt das Ergebnis aus den Kapitalmaßnahmen (Typ TM); Return-of-Capital-Buchungen sind noch nicht automatisch verarbeitet und müssen geprüft werden |
 
 Buchungscodes außerhalb dieser Tabelle werden nicht stillschweigend übergangen, sondern als Prüffall gemeldet.
@@ -5348,13 +5338,13 @@ Fremdwährungsgewinne/-verluste entstehen durch Kursänderungen auf verzinsliche
 
 | Priorität | Quelle | Genauigkeit | Wann verfügbar |
 |---|---|---|---|
-| 1. | **XML `<FxTransactions>`** | Exakt (IBKR-internes FIFO, `realizedPL` pro Transaktion) | Wenn in Flex Query aktiviert |
+| 1. | **XML `<FxTransactions>`** | Exakt (IBKR-internes FIFO, `realizedPL` pro Transaktion) | Wenn in Flex Query aktiviert; nur für EUR-Basiskonten |
 | 2. | **IBKR Standard-Bericht (CSV)** | Aggregierter IBKR-FIFO-Rohwert; keine Prüfung einzelner Schuldtilgungen möglich | Manuell erstellt und über den CSV-Uploader geladen; nur für EUR-Basiskonten und nur bei einem einzelnen Konto als FX-Quelle; Konto und Berichtszeitraum der CSV müssen genau mit der XML übereinstimmen, sonst ist die Berechnung nicht möglich |
 | 3. | **FIFO-Approximation** | Näherung aus den Kontobewegungen | Bei EUR-Basiskonten, wenn keine vorrangige Quelle greift |
 
 Nur Quelle 1 enthält einzelne Buchungen: Dort filtert das Tool bei aktiver Saldo-Korrektur Schuldtilgungen heraus; Abflüsse bleiben ungekürzt, weil IBKR bei nur teilweise gedeckten Buchungen bereits allein das Ergebnis des gedeckten Teils ausweist. Quelle 2 ist aggregiert und kann diese Prüfung nicht leisten. Bei negativem Währungssaldo und aktiver Korrektur wird der CSV-Wert deshalb nicht verwendet, sondern auf Quelle 3 zurückgefallen. Ist die Korrektur deaktiviert, wird der CSV-Rohwert bewusst unverändert übernommen.
 
-FX-Gewinne/-Verluste fließen in **Topf 2**.
+FX-Gewinne/-Verluste fließen in **Topf 2**. Bei USD-Basiskonten bleibt die FX-Sektion offen: IBKR misst dort aus Sicht des Dollars, das Ergebnis auf das USD-Guthaben in Euro ermittelt die App noch nicht; Topf 2, Zeile 19 und Zeile 22 sind dann vorläufig.
 
 ---
 
@@ -5683,7 +5673,9 @@ def _build_excel(trade_details, trades_by_topf, export_context):
         ("Topf 1", "Finaler Wert", f['topf_1'], "GUI/TXT/Excel-Summary"),
         ("Topf 1", "Trade-Details", trade_topf1_reconciled, kap_inv_reintegration_note or "Nachweis-Sheet"),
         ("Topf 1", "Differenz", f['topf_1'] - trade_topf1_reconciled, "Kontrollwert; Abweichungen können aus PnL-Summary-Fallbacks, Rundung oder Toggle-Reintegration stammen"),
-        ("Topf 2", "Finaler Wert", f['topf_2'], "inkl. Dividenden, Zinsen, FX, Stillhalter"),
+        ("Topf 2", "Vorläufiger Wert" if f.get('fx_incomplete') else "Finaler Wert", f['topf_2'],
+         "inkl. Dividenden, Zinsen, Stillhalter; FX-Sektion betroffener Konten fehlt (siehe FX-Prüfhinweis)"
+         if f.get('fx_incomplete') else "inkl. Dividenden, Zinsen, FX, Stillhalter"),
         ("Topf 2", "Trade-Details", trade_topf2_reconciled, "Trades und Korrekturen"),
         ("Topf 2", "Nicht-Trade-Anteil", f['topf_2'] - trade_topf2_reconciled, "Cash-Erträge/Korrekturen, z.B. Dividenden und Zinsen"),
         ("Anlage KAP", "Zeile 19 minus Topf 1 minus Topf 2", f['zeile_19'] - (f['topf_1'] + f['topf_2']), "sollte 0 sein"),
@@ -6458,11 +6450,11 @@ _PAGE_RENDERERS = {
 if preview:
     st.markdown(notice_html({
         'class': 'prueffall', 'title': preview['status'],
-        # Unproven shorts appear with the estimate (cautions), not twice.
-        # Without an estimate (FX unresolved) they stay here.
+        # Unproven shorts appear with the estimate (cautions) on the pages
+        # that show it; every other page keeps them in this banner.
         'body': ' '.join([w for w in preview['warnings']
-                          if preview['booked'] is None
-                          or w not in preview['blockers']] + [
+                          if w not in preview['blockers']
+                          or _nav_current not in ('overview', 'preview')] + [
             'Nur die geladenen Buchungen zählen. Es erfolgt keine Hochrechnung bis Jahresende.',
         ]),
     }), unsafe_allow_html=True)

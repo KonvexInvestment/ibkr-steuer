@@ -68,6 +68,7 @@ SYNTHETIC_TESTS = [
     ("Stillhalter-Row-Korrektur", "tests/test_stillhalter_row_correction.py"),
     ("Trade-Funds-Dedupe", "tests/test_dedupe.py"),
     ("FX-Rate-Parse-Ausfaelle", "tests/test_fx_rate_parse_failures.py"),
+    ("FX-USD-Basiskonto", "tests/test_fx_usd_base.py"),
     ("Options-Event-Sammlung", "tests/test_option_event_collection.py"),
     ("Options-Eroeffnung-Schliessung", "tests/test_option_open_close_indicator.py"),
     ("Tageskurs-Korrektur-Maps", "tests/test_tageskurs_adjustment_maps.py"),

@@ -1087,6 +1087,72 @@ def _source_base_currency(row, base_currency):
     return (row.get('__base_currency__') or '').strip() or base_currency
 
 
+def _raise_fx_currency_error(rd, functional_currency, curr, base_currency):
+    """FX-Zeile mit fehlenden oder unpassenden Waehrungsfeldern stoppt laut."""
+    if not functional_currency or not curr:
+        explanation = (
+            "Währungsangaben fehlen in der FX-Sektion. Ohne "
+            "functionalCurrency (Ergebniswährung) und fxCurrency "
+            "(betroffene Währung) lassen sich die Beträge nicht "
+            "verlässlich zuordnen. Bitte beim Ersteller einen "
+            "Flex-Export mit vollständig ausgewählten Währungsfeldern "
+            "anfordern; die Angaben nicht im XML ergänzen oder umbenennen."
+        )
+    elif functional_currency != base_currency and base_currency == 'USD':
+        explanation = (
+            "Bei einem Konto mit Basiswährung USD weist IBKR FX-Ergebnisse in "
+            f"USD aus; diese Zeile nennt {functional_currency}. Die Währungsangaben "
+            "sind damit nicht schlüssig. Das Währungsergebnis eines USD-Kontos "
+            "ermittelt der Rechner derzeit ohnehin nicht, die Zeile würde also "
+            "nicht gebucht. Bitte den Ersteller des Exports die Felder "
+            "functionalCurrency und fxCurrency prüfen lassen; die Angaben nicht "
+            "im XML umbenennen."
+        )
+    elif functional_currency != base_currency:
+        explanation = (
+            f"Der Export ist deshalb nicht zwingend fehlerhaft: IBKR "
+            f"weist die FX-Gewinne und -Verluste hier in "
+            f"{functional_currency} aus, die übrige Kontorechnung "
+            f"verwendet {base_currency}. Diese Konstellation kann die "
+            "App derzeit nicht zuverlässig berechnen. Den FX-Gewinn "
+            "einfach in EUR umzurechnen reicht nicht: Auch die "
+            "zugrunde liegenden Währungsbestände und Anschaffungen "
+            "müssen aus EUR-Sicht ermittelt werden.\n\n"
+            "Was für eine verlässliche Berechnung benötigt wird: "
+            "ein Export mit zur Kontobasis passender FX-Ergebniswährung "
+            "oder eine gesonderte EUR-FIFO-Ermittlung aus vollständigen "
+            "Kontobewegungen. Für bereits vorhandene Anfangsbestände "
+            "werden dabei die ursprünglichen Anschaffungskosten in EUR "
+            "benötigt, etwa aus Vorjahresexporten oder einem belegten "
+            "Anfangsbestand je Anschaffung. Ein Stichtagskurs ersetzt "
+            "diese Historie nicht.\n\n"
+            "Bitte diese Unterlagen beim Ersteller des Exports "
+            "anfordern und die FX-Ermittlung gegebenenfalls fachlich "
+            "prüfen lassen. Währungsfelder nicht im XML umbenennen. "
+            "Weitere Daten allein genügen derzeit nicht: Das Hochladen "
+            "zusätzlicher Vorjahre hebt diese Sperre nicht automatisch "
+            "auf; ein solcher Ersatzrechenweg ist noch nicht implementiert."
+        )
+    else:
+        explanation = (
+            "Die FX-Zeile nennt dieselbe Währung wie die Kontobasis "
+            "als Fremdwährung. Die Währungsangaben sind damit für "
+            "diesen Rechenweg nicht schlüssig. Bitte den Ersteller "
+            "des Exports die Felder functionalCurrency und fxCurrency "
+            "prüfen lassen; die Angaben nicht im XML umbenennen."
+        )
+    raise FxCurrencyError(
+        f"FX-Ergebniswährung nicht kompatibel: FxTransactions "
+        f"({rd}) meldet functionalCurrency="
+        f"{functional_currency or 'fehlend'}, fxCurrency="
+        f"{curr or 'fehlend'} bei Kontobasiswährung {base_currency}.\n\n"
+        "Die Berechnung wurde gestoppt, damit keine falschen "
+        "EUR-Steuerwerte ausgegeben werden. Das bedeutet nicht, "
+        "dass das FX-Ergebnis null ist. Kein automatischer FIFO-Fallback."
+        f"\n\n{explanation}"
+    )
+
+
 def _usd_to_eur_rate(day, usd_to_eur_rates):
     """USD/EUR rate for a row quoted to USD, never a silent 1:1.
 
@@ -6082,6 +6148,13 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     tax_year = int(detected)
     if tax_year is None:
         tax_year = 2025  # fallback
+    if base_currency and base_currency not in ('EUR', 'USD'):
+        # Die Umrechnung kennt nur EUR- und USD-Konten; jede andere Basis
+        # wuerde Betraege still als EUR ausgeben.
+        raise FxCurrencyError(
+            f"Kontobasiswährung {base_currency} wird nicht unterstützt. Der Rechner "
+            "verarbeitet Konten mit Basiswährung EUR oder USD. Bitte den Export "
+            "mit einer dieser Basiswährungen erstellen.")
     print(f"Base currency: {base_currency}, Steuerjahr: {tax_year}")
 
     # 1. Load and Deduplicate Trades
@@ -9372,10 +9445,48 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     fx_pnl_path = os.path.join(ib_tax_dir, 'fx_realized_pnl.csv')
     fx_option_a_meta = {}
     fx_unresolved = []  # Offene Konto-FX-Sektion; Nullen unten sind nur Summanden.
-    if not fx_results and os.path.exists(fx_pnl_path):
+    if base_currency == 'USD':
+        # IBKR misst FX-Ergebnisse eines USD-Kontos aus Dollar-Sicht
+        # (functionalCurrency USD, Fremdwaehrung z.B. EUR). Fuer die deutsche
+        # Steuer zaehlt das Fremdwaehrungsguthaben (USD) in EUR; das weist IBKR
+        # nicht aus und die App ermittelt es nicht. Wie beim EUR-Konto mit
+        # USD-Ergebniswaehrung bleibt die FX-Sektion offen, nicht null.
+        usd_base_rows = []
+        if os.path.exists(fx_pnl_path):
+            usd_base_rows = [
+                row for row in load_csv(fx_pnl_path)
+                if getattr(parse_date(row.get('reportDate')), 'year', None) == tax_year]
+        # Unvollstaendige oder widerspruechliche Waehrungsfelder bleiben ein
+        # lauter Eingabefehler, auch wenn die Zeilen nicht gebucht werden.
+        for row in usd_base_rows:
+            functional = (row.get('functionalCurrency') or '').strip().upper()
+            foreign = (row.get('fxCurrency') or '').strip().upper()
+            if functional != 'USD' or not foreign or foreign == 'USD':
+                _raise_fx_currency_error(parse_date(row.get('reportDate')),
+                                         functional, foreign, base_currency)
+        fx_unresolved.append({
+            'reason': 'usd_base',
+            'account_id': account_id,
+            'base_currency': base_currency,
+            'functional_currency': 'USD',
+            'fx_currencies': sorted({
+                (row.get('fxCurrency') or '').strip().upper()
+                for row in usd_base_rows} - {''}),
+            'row_count': len(usd_base_rows),
+            'excluded_row_count': len(usd_base_rows),
+            'first_report_date': min(
+                (str(parse_date(row.get('reportDate'))) for row in usd_base_rows),
+                default=''),
+            'tax_year': tax_year,
+        })
+        fx_source = 'unresolved'
+        print('WARNUNG: Konto-FX-Sektion nicht ermittelt (USD-Konto: IBKR misst '
+              'FX aus Dollar-Sicht, Ergebnis auf das USD-Guthaben in EUR fehlt). '
+              'Topf 2 / Zeile 19 / Zeile 22 bleiben vorlaeufig.')
+    if not fx_results and not fx_unresolved and os.path.exists(fx_pnl_path):
         fx_pnl_rows = load_csv(fx_pnl_path)
         tax_fx_rows = [row for row in fx_pnl_rows
-                       if (parse_date(row.get('reportDate')) or date.min).year == tax_year]
+                       if getattr(parse_date(row.get('reportDate')), 'year', None) == tax_year]
         usd_fx_rows = [row for row in tax_fx_rows
                        if base_currency == 'EUR'
                        and (row.get('functionalCurrency') or '').strip().upper() == 'USD'
@@ -9384,6 +9495,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # Vorab pruefen, damit auch fruehere kompatible Zeilen desselben
             # Kontos nicht als vermeintlich vollstaendiger FX-Teilwert bleiben.
             fx_unresolved.append({
+                'reason': 'functional_currency',
                 'account_id': account_id,
                 'base_currency': base_currency,
                 'functional_currency': 'USD',
@@ -9417,60 +9529,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # Kontobasiswaehrung. Auch Null-/Opening-Zeilen pruefen: Eine andere
             # Referenzwaehrung bedeutet einen anderen FIFO-Bestand. Weder eine
             # blosse Umrechnung noch ein stiller Option-C-Fallback behebt das.
-            if (functional_currency != base_currency or not curr
-                    or curr == base_currency):
-                if not functional_currency or not curr:
-                    explanation = (
-                        "Währungsangaben fehlen in der FX-Sektion. Ohne "
-                        "functionalCurrency (Ergebniswährung) und fxCurrency "
-                        "(betroffene Währung) lassen sich die Beträge nicht "
-                        "verlässlich zuordnen. Bitte beim Ersteller einen "
-                        "Flex-Export mit vollständig ausgewählten Währungsfeldern "
-                        "anfordern; die Angaben nicht im XML ergänzen oder umbenennen."
-                    )
-                elif functional_currency != base_currency:
-                    explanation = (
-                        f"Der Export ist deshalb nicht zwingend fehlerhaft: IBKR "
-                        f"weist die FX-Gewinne und -Verluste hier in "
-                        f"{functional_currency} aus, die übrige Kontorechnung "
-                        f"verwendet {base_currency}. Diese Konstellation kann die "
-                        "App derzeit nicht zuverlässig berechnen. Den FX-Gewinn "
-                        "einfach in EUR umzurechnen reicht nicht: Auch die "
-                        "zugrunde liegenden Währungsbestände und Anschaffungen "
-                        "müssen aus EUR-Sicht ermittelt werden.\n\n"
-                        "Was für eine verlässliche Berechnung benötigt wird: "
-                        "ein Export mit zur Kontobasis passender FX-Ergebniswährung "
-                        "oder eine gesonderte EUR-FIFO-Ermittlung aus vollständigen "
-                        "Kontobewegungen. Für bereits vorhandene Anfangsbestände "
-                        "werden dabei die ursprünglichen Anschaffungskosten in EUR "
-                        "benötigt, etwa aus Vorjahresexporten oder einem belegten "
-                        "Anfangsbestand je Anschaffung. Ein Stichtagskurs ersetzt "
-                        "diese Historie nicht.\n\n"
-                        "Bitte diese Unterlagen beim Ersteller des Exports "
-                        "anfordern und die FX-Ermittlung gegebenenfalls fachlich "
-                        "prüfen lassen. Währungsfelder nicht im XML umbenennen. "
-                        "Weitere Daten allein genügen derzeit nicht: Das Hochladen "
-                        "zusätzlicher Vorjahre hebt diese Sperre nicht automatisch "
-                        "auf; ein solcher Ersatzrechenweg ist noch nicht implementiert."
-                    )
-                else:
-                    explanation = (
-                        "Die FX-Zeile nennt dieselbe Währung wie die Kontobasis "
-                        "als Fremdwährung. Die Währungsangaben sind damit für "
-                        "diesen Rechenweg nicht schlüssig. Bitte den Ersteller "
-                        "des Exports die Felder functionalCurrency und fxCurrency "
-                        "prüfen lassen; die Angaben nicht im XML umbenennen."
-                    )
-                raise FxCurrencyError(
-                    f"FX-Ergebniswährung nicht kompatibel: FxTransactions "
-                    f"({rd}) meldet functionalCurrency="
-                    f"{functional_currency or 'fehlend'}, fxCurrency="
-                    f"{curr or 'fehlend'} bei Kontobasiswährung {base_currency}.\n\n"
-                    "Die Berechnung wurde gestoppt, damit keine falschen "
-                    "EUR-Steuerwerte ausgegeben werden. Das bedeutet nicht, "
-                    "dass das FX-Ergebnis null ist. Kein automatischer FIFO-Fallback."
-                    f"\n\n{explanation}"
-                )
+            if (functional_currency != base_currency or not functional_currency
+                    or not curr or curr == base_currency):
+                _raise_fx_currency_error(rd, functional_currency, curr, base_currency)
             if fx_unresolved:
                 continue
             pnl_raw = safe_float(row.get('realizedPL'), 0)
@@ -9499,14 +9560,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 debt_repayments += 1
             pnl_corrected_raw = 0.0 if is_debt_repayment else pnl_raw
 
-            # Ergebniswaehrung wurde oben gegen die Kontobasiswaehrung validiert.
-            if base_currency == 'EUR':
-                pnl = pnl_corrected_raw
-                pnl_raw_eur = pnl_raw
-            else:
-                rate_eur = get_rate_for_date(rd, usd_to_eur_rates)
-                pnl = pnl_corrected_raw * rate_eur
-                pnl_raw_eur = pnl_raw * rate_eur
+            # Ergebniswaehrung wurde oben validiert; Option A laeuft nur bei
+            # EUR-Basis (die FX-Sektion eines USD-Kontos bleibt offen).
+            pnl = pnl_corrected_raw
+            pnl_raw_eur = pnl_raw
             if is_debt_repayment:
                 debt_repayment_pnl += pnl_raw_eur
             if curr not in fx_by_curr:
@@ -9592,8 +9649,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             elif debt_repayments and not fx_margin_correction_enabled:
                 print(f"  Schuldtilgungs-Filter deaktiviert: IBKR-Rohwerte uebernommen "
                       f"({debt_repayments} Buchungen, {debt_repayment_pnl:+.2f} EUR waeren betroffen).")
-            if base_currency == 'USD':
-                print(f"  USD-Konto: FX-Gewinne/-Verluste aus EUR-Transaktionen (IBKR trackt EUR als Fremdwährung).")
 
     # Option B: Exact FX from IBKR CSV report (same data as XML FxTransactions)
     # Achtung: Aggregierter Wert ohne Saldo-Differenzierung. Bei negativer Balance

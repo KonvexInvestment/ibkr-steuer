@@ -883,7 +883,9 @@ def tc31_fx_currency_gate_only_checks_tax_year():
     print("TC31 OK — passende Ergebniswaehrung unveraendert, Vorjahr ignoriert")
 
 
-def tc32_usd_functional_currency_keeps_existing_conversion():
+def tc32_usd_base_fx_section_stays_open():
+    """USD-Konto: IBKRs FX-Ergebnis aus Dollar-Sicht wird nicht umgerechnet
+    uebernommen, die FX-Sektion bleibt offen (Issue #123)."""
     with tempfile.TemporaryDirectory() as tmp:
         write_csv(os.path.join(tmp, "account_info.csv"), [
             {"currency": "USD", "tax_year": str(TAX_YEAR)}
@@ -896,9 +898,10 @@ def tc32_usd_functional_currency_keeps_existing_conversion():
                 'calculate_tax_report.fetch_ecb_rates',
                 return_value={date(2025, 6, 2): 0.8}):
             report = calculate_tax(tmp, tax_year=TAX_YEAR)
-    assert report["fx_source"] == "xml"
-    assert approx(report["fx_total_gain"], 8)
-    print("TC32 OK — passendes USD-Konto behaelt seine USD/EUR-Umrechnung")
+    assert report["fx_source"] == "unresolved"
+    assert report["fx_total_gain"] == 0 and report["fx_results"] == {}
+    assert [i["reason"] for i in report["fx_unresolved"]] == ["usd_base"]
+    print("TC32 OK — USD-Konto: FX-Sektion offen statt Dollar-Sicht umgerechnet")
 
 
 def tc33_usd_fx_section_is_excluded_but_other_income_survives():
@@ -986,7 +989,7 @@ def run_all():
              tc29_opening_row_with_pnl_is_reported,
              tc30_incompatible_fx_currency_stops_computation,
              tc31_fx_currency_gate_only_checks_tax_year,
-             tc32_usd_functional_currency_keeps_existing_conversion,
+             tc32_usd_base_fx_section_stays_open,
              tc33_usd_fx_section_is_excluded_but_other_income_survives,
              tc34_partial_year_stops_at_statement_end]
     failed = 0
