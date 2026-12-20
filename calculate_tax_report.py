@@ -997,6 +997,9 @@ def get_exchange_rates(trades, funds):
 
     # trades second — overwrite any fund rate for the same date (trades are more reliable)
     for r in trades:
+        if _source_base_currency(r, 'USD') != 'USD':
+            # EUR-base prior-year row: fxRateToBase of an EUR trade is 1.
+            continue
         curr = r.get('currency')
         fx = r.get('fxRateToBase')
         date_str = r.get('date') or r.get('dateTime') or r.get('reportDate')
@@ -1072,6 +1075,32 @@ def get_rate_for_date(target_date, rates_map):
         "Currency Rates?“ auf Yes stellen, für den gesamten Zeitraum neu "
         "exportieren und ggf. die XML des Eröffnungsjahres ergänzen."
     )
+
+
+def _source_base_currency(row, base_currency):
+    """Base currency of the export a trade row comes from.
+
+    A prior-year export may use another base than the tax year (account
+    switched between EUR and USD). Its fxRateToBase converts into that base;
+    the extraction marks such rows with ``__base_currency__``.
+    """
+    return (row.get('__base_currency__') or '').strip() or base_currency
+
+
+def _usd_to_eur_rate(day, usd_to_eur_rates):
+    """USD/EUR rate for a row quoted to USD, never a silent 1:1.
+
+    The series is only empty in an EUR tax year whose USD-base prior-year
+    export carries no rates.
+    """
+    if not usd_to_eur_rates:
+        raise FxCurrencyError(
+            f"Kein USD/EUR-Kurs für {day}: Ein Vorjahres-XML mit "
+            "Basiswährung USD enthält keine Wechselkurse. Bitte das Vorjahr "
+            "mit der Einstellung „Include Currency Rates?“ = Yes neu "
+            "exportieren."
+        )
+    return get_rate_for_date(day, usd_to_eur_rates)
 
 
 def get_rate_for_booking(day, booking_day, rates_map):
@@ -1501,6 +1530,9 @@ def calculate_fx_gains(trades, fx_transactions, tax_year, base_currency='EUR',
     # --- Build daily rate maps per currency from trades.csv ---
     daily_rates_raw = defaultdict(lambda: defaultdict(list))
     for t in trades:
+        if _source_base_currency(t, base_currency) != base_currency:
+            # Prior-year export in another base: its rates quote to that base.
+            continue
         curr = t.get('currency', '')
         fx = safe_float(t.get('fxRateToBase'), 0)
         dt = (t.get('dateTime') or '')[:10]
@@ -1747,7 +1779,7 @@ def _consume_open_sells_fifo(originals_state, a_qty, mult, base_currency='EUR', 
 
 def _consume_assignment_fifo_matches(matches, assignment_multiplier,
                                      base_currency='EUR',
-                                     usd_to_eur_rates=None):
+                                     usd_to_eur_rates=None, raw_only=False):
     """Berechnet die Prämie aus splitfaehig vorab zugeordneten SELL-Slices.
 
     Die Praemie verwendet Menge und Multiplikator des urspruenglichen SELLs.
@@ -1778,7 +1810,7 @@ def _consume_assignment_fifo_matches(matches, assignment_multiplier,
         sell_multiplier = int(sell_multiplier_value)
         components = _premium_components_for_consumed_sell(
             sell, sell_qty, sell_multiplier,
-            base_currency, usd_to_eur_rates,
+            base_currency, usd_to_eur_rates, raw_only=raw_only,
         )
         if components is None:
             continue
@@ -1799,8 +1831,13 @@ def _consume_assignment_fifo_matches(matches, assignment_multiplier,
     )
 
 
-def _premium_components_for_consumed_sell(orig, consume, mult, base_currency='EUR', usd_to_eur_rates=None):
-    """Return premium components for a consumed SELL slice."""
+def _premium_components_for_consumed_sell(orig, consume, mult, base_currency='EUR',
+                                          usd_to_eur_rates=None, raw_only=False):
+    """Return premium components for a consumed SELL slice.
+
+    raw_only: the caller needs trade-currency amounts only; premium_eur is 0
+    and no USD/EUR rate is looked up.
+    """
     price = safe_float(orig.get('tradePrice')) or safe_float(orig.get('closePrice'))
     if price <= 0 or consume <= 0:
         return None
@@ -1810,12 +1847,15 @@ def _premium_components_for_consumed_sell(orig, consume, mult, base_currency='EU
     premium_raw = price * mult * consume
     net_raw = premium_raw + comm_share
     fx = safe_float(orig.get('fxRateToBase'), 1.0)
-    if base_currency == 'EUR':
+    # A prior-year SELL converts with the base of its own export: the amount
+    # taxed in the selling year, also after a switch between EUR and USD.
+    if raw_only:
+        premium_eur = 0.0
+    elif _source_base_currency(orig, base_currency) == 'EUR':
         premium_eur = net_raw * fx
     else:
         sd = parse_date(orig.get('tradeDate') or orig.get('dateTime') or orig.get('reportDate'))
-        r_eur = get_rate_for_date(sd, usd_to_eur_rates) if usd_to_eur_rates else 1.0
-        premium_eur = net_raw * fx * r_eur
+        premium_eur = net_raw * fx * _usd_to_eur_rate(sd, usd_to_eur_rates)
     return {
         'quantity': consume,
         'premium_raw': premium_raw,
@@ -3627,10 +3667,10 @@ def _open_long_option_bases(trades, base, usd_rates, eur_rates):
             rate = eur_rates.get((currency, day))
             if rate is None:
                 rate = safe_float(t.get('fxRateToBase'))
-                if base == 'USD':
+                if _source_base_currency(t, base) == 'USD':
                     # Same USD/EUR series and holiday rule as booked values.
                     try:
-                        rate *= get_rate_for_date(parse_date(day), usd_rates)
+                        rate *= _usd_to_eur_rate(parse_date(day), usd_rates)
                     except FxCurrencyError:
                         rate = 0
             size = abs(safe_float(t.get('quantity')))
@@ -5044,7 +5084,7 @@ def _resolve_future_assignment(ctx, case):
         return
     (premium_raw, commission_raw, _fx_weighted, _premium_eur,
      _sells, consumed_qty) = _consume_assignment_fifo_matches(
-        case.matches, case.mult or 1.0)
+        case.matches, case.mult or 1.0, raw_only=True)
     if abs(consumed_qty - case.qty) > _FUTURE_EPSILON:
         ctx.review(case, 'future_assignment_partial_short_match',
                    premium_raw + commission_raw, case.qty)
@@ -5236,14 +5276,18 @@ def _normalize_ibkr_timestamp(value):
 def _trade_value_eur(value_raw, trade, base_currency, usd_to_eur_rates):
     """Rechnet ein Trade-Rohfeld (z.B. ``taxes``) nach EUR um."""
     value = safe_float(value_raw, 0.0)
+    if not value:
+        return 0.0
     fx_to_base = safe_float(trade.get('fxRateToBase'), 1.0)
-    if base_currency == 'EUR':
+    if _source_base_currency(trade, base_currency) == 'EUR':
         return value * fx_to_base
     trade_date = (
         parse_date(trade.get('dateTime'))
         or parse_date(trade.get('tradeDate'))
         or parse_date(trade.get('reportDate'))
     )
+    if not usd_to_eur_rates:
+        return value * fx_to_base * _usd_to_eur_rate(trade_date, usd_to_eur_rates)
     return value * fx_to_base * get_rate_for_booking(
         trade_date, parse_date(trade.get('reportDate')), usd_to_eur_rates)
 
@@ -6052,14 +6096,21 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     to_eur = _daily_conversion_rates(conversion_rows, 'EUR', inverse=False)
     to_base = (to_eur if base_currency == 'EUR' else
                _daily_conversion_rates(conversion_rows, base_currency))
+    # Rows of a prior-year export with another base quote into that base.
+    to_base_by_currency = {base_currency: to_base, 'EUR': to_eur}
     for t in trades:
         if t.get('assetCategory') not in ('OPT', 'FOP', 'FSFOP'):
             continue
         currency = t.get('currency')
         fx = safe_float(t.get('fxRateToBase'))
         if fx <= 0 or not math.isfinite(fx):
-            rate = (1.0 if currency == base_currency
-                    else to_base.get((currency, _option_day(t))))
+            row_base = _source_base_currency(t, base_currency)
+            if row_base not in to_base_by_currency:
+                to_base_by_currency[row_base] = _daily_conversion_rates(
+                    conversion_rows, row_base)
+            rate = (1.0 if currency == row_base
+                    else to_base_by_currency[row_base].get(
+                        (currency, _option_day(t))))
             if rate:
                 t['fxRateToBase'] = str(rate)
     print(f"Loaded {len(all_trades)} trade rows. Removed {duplicates_count} duplicates. Unique trades: {len(trades)}")
@@ -6129,7 +6180,31 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 "Currency Rates?“ auf Yes stellen und neu exportieren."
             )
     else:
-        print(f"Base currency is {base_currency} — no USD→EUR rate map needed.")
+        # A USD-base prior-year export (account switched to EUR) quotes its
+        # rows to USD: same USD/EUR sources and priority as in that year
+        # (its EUR trades, then ECB, then ConversionRates), for those years
+        # only. Its StmtFunds are not merged. Without any rate, only a row
+        # that needs one fails (_usd_to_eur_rate).
+        usd_history_rows = [t for t in trades
+                            if _source_base_currency(t, base_currency) == 'USD']
+        usd_history_years = {
+            day.year for t in usd_history_rows
+            if (day := parse_date(t.get('tradeDate') or t.get('dateTime')
+                                  or t.get('reportDate')))}
+        if usd_history_rows:
+            usd_to_eur_rates, _ = get_exchange_rates(usd_history_rows, [])
+        for year in sorted(usd_history_years | {y - 1 for y in usd_history_years}):
+            for day, rate in fetch_ecb_rates(year).items():
+                if day not in usd_to_eur_rates:
+                    usd_to_eur_rates[day] = rate
+                    ecb_rates_used = True
+            for day, rate in usd_conversion_rates(conversion_rows, year).items():
+                usd_to_eur_rates.setdefault(day, rate)
+        if usd_history_years:
+            print(f"Vorjahresexport mit Basis USD: {len(usd_to_eur_rates)} "
+                  "USD/EUR-Tageskurse für dessen Zeilen.")
+        else:
+            print(f"Base currency is {base_currency} — no USD→EUR rate map needed.")
 
     # 2b. Build ETF lookup from financial_instruments.csv
     from etf_classification import (
@@ -9808,13 +9883,14 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             if (trade.get('transactionType') == 'TradeCancel'
                     or trade.get('assetCategory') == 'CASH'):
                 continue
-            if base_currency == 'USD':
+            if _source_base_currency(trade, base_currency) == 'USD':
                 # fxRateToBase is currency -> USD, not currency -> EUR.
+                # Rows of an EUR-base prior-year export already quote to EUR.
                 trade_day = parse_date(dt)
                 if trade_day is None:
                     continue
                 try:
-                    fx *= get_rate_for_date(trade_day, usd_to_eur_rates)
+                    fx *= _usd_to_eur_rate(trade_day, usd_to_eur_rates)
                 except FxCurrencyError:
                     # No USD/EUR rate for this (history) day. A lot opened
                     # that day gets the substitute rate and the Prüffall

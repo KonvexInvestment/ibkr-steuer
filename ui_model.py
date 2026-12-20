@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 22  # Vorschau: Strategienamen der Optionsgruppen.
+SCHEMA_VERSION = 23  # Vorjahresexport mit anderer Basiswährung.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 6  # Vorschau: Gesamteffekt und Frist zum Jahreswechsel.
 
