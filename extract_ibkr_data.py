@@ -342,6 +342,69 @@ def extract_corporate_actions_from_root(root):
     return rows, headers
 
 
+# Depotüberträge (Sektion Transfers) von Optionen. Das empfangende Konto
+# braucht Eröffnungstag und Kostenbasis übertragener Shorts: ihre Prämie hat
+# das abgebende Konto vereinnahmt, IBKRs Ergebnis im empfangenden Konto
+# enthält sie beim Rückkauf trotzdem.
+TRANSFER_CATEGORIES = ('OPT', 'FOP', 'FSFOP')
+TRANSFERS_CSV = 'transfers.csv'
+
+
+def extract_option_transfers_from_root(root):
+    """Transfer- und TransferLot-Zeilen der Optionen aus dem ersten FlexStatement."""
+    stmt = root.find('.//FlexStatement')
+    node = (stmt if stmt is not None else root).find('.//Transfers')
+    if node is None:
+        return []
+    rows = []
+    for row in node:
+        if row.tag not in ('Transfer', 'TransferLot'):
+            continue
+        attrib = normalize_ibkr_row(row.attrib)
+        if attrib.get('assetCategory') in TRANSFER_CATEGORIES:
+            # Ohne levelOfDetail im Export trägt nur der Tag die Zeilenart;
+            # sonst zählte ein Eingang doppelt (Transfer und Lot).
+            if not attrib.get('levelOfDetail'):
+                attrib['levelOfDetail'] = (
+                    'LOT' if row.tag == 'TransferLot' else 'TRANSFER')
+            rows.append(attrib)
+    return rows
+
+
+def merge_option_transfers(row_groups):
+    """Vereint die Übertragszeilen mehrerer Exporte, je Gruppe ein Export.
+
+    TransferLot-Zeilen tragen keine transactionID. Zwei gleiche Zeilen eines
+    Exports sind zwei Lots; dieselbe Zeile aus einem überlappenden Export ist
+    ein Duplikat. Schlüssel: alle nichtleeren Felder plus Vorkommenszähler.
+    """
+    seen, merged = set(), []
+    for rows in row_groups:
+        occurrences = Counter()
+        for row in rows:
+            fingerprint = tuple(sorted(
+                (field, value) for field, value in row.items()
+                if value not in ('', None) and not field.startswith('__')))
+            occurrences[fingerprint] += 1
+            key = (fingerprint, occurrences[fingerprint])
+            if key not in seen:
+                seen.add(key)
+                merged.append(row)
+    return merged
+
+
+def write_option_transfers(output_dir, rows):
+    """Schreibt transfers.csv immer, auch leer: kein veralteter Rest im Ordner."""
+    headers = sorted({field for row in rows for field in row}) or ['assetCategory']
+    path = os.path.join(output_dir, TRANSFERS_CSV)
+    with open(path, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.DictWriter(f, fieldnames=headers)
+        writer.writeheader()
+        writer.writerows(rows)
+    if rows:
+        print(f"  Saved {len(rows)} Options-Übertragszeilen to {TRANSFERS_CSV}")
+
+
 def extract_fx_multi_xml(xml_files, output_dir):
     """Extract and merge FX transactions and trades from multiple XML files (multi-year).
 
@@ -554,6 +617,28 @@ def extract_fx_multi_xml(xml_files, output_dir):
                     writer.writeheader()
                     writer.writerow(acct_rows[0])
 
+    # 3c. Options-Überträge aus Vorjahren: ein im Vorjahr übertragener Short,
+    # der im Steuerjahr geschlossen wird, braucht seinen Übertrag als Beleg.
+    if history_xmls:
+        transfers_path = os.path.join(output_dir, TRANSFERS_CSV)
+        groups = []
+        if os.path.exists(transfers_path):
+            with open(transfers_path, 'r', encoding='utf-8') as f:
+                groups.append(list(csv.DictReader(f)))
+        for xml_path in history_xmls:
+            try:
+                rows = extract_option_transfers_from_root(
+                    ET.parse(xml_path).getroot())
+                # Kurs der Zeile gilt für die Basis ihres eigenen Exports.
+                history_base = history_bases.get(xml_path, base_curr)
+                if history_base != base_curr:
+                    for row in rows:
+                        row[HISTORY_BASE_FIELD] = history_base
+                groups.append(rows)
+            except (OSError, ET.ParseError) as e:
+                print(f"  FEHLER bei Transfers aus {xml_path}: {e}")
+        write_option_transfers(output_dir, merge_option_transfers(groups))
+
     # 4. Merge FX transactions from ALL XMLs
     # Balances of another base are no FX lots of this one. The FX history
     # starts after the last prior year with another base (older years of the
@@ -714,6 +799,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
     fx_trans_count = 0
     statement_periods = []
     documents_seen = set()
+    transfer_groups = []
 
     def occurrence_key(attrib, occurrences, period):
         # Ohne eindeutige ID sind auch zwei vollstaendig identische Zeilen
@@ -916,6 +1002,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
         # ── FX currency transactions + ConversionRates ──
         all_fx_currency.extend(extract_fx_from_root(root, base_curr))
         all_conv_rates.extend(extract_conversion_rates(root))
+        transfer_groups.append(extract_option_transfers_from_root(root))
 
     # ═══════════════════════════════════════════════════════════════════════
     # Write all merged CSVs
@@ -957,6 +1044,8 @@ def extract_quarterly_xmls(xml_files, output_dir):
     # CorporateActions
     corp_headers.add('__source_section__')
     _write_csv('corporate_actions.csv', corp_rows, corp_headers)
+
+    write_option_transfers(output_dir, merge_option_transfers(transfer_groups))
 
     # PnL Summary (aggregated)
     pnl_rows = list(pnl_agg.values())
@@ -1314,6 +1403,8 @@ def parse_ibkr_xml(xml_file_path, output_dir):
         writer.writeheader()
         writer.writerow(acct_data)
     print(f"Saved account info (base currency: {acct_data.get('currency', '?')}) to {acct_path}")
+    write_option_transfers(
+        output_dir, merge_option_transfers([extract_option_transfers_from_root(root)]))
 
 if __name__ == "__main__":
     if len(sys.argv) > 2:

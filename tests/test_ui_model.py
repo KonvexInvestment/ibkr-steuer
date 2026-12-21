@@ -570,6 +570,18 @@ def full_trigger_report():
                 {'assignment_symbol': 'FFF P100', 'future_symbol': 'FFF',
                  'mode': 'deferred_close', 'quantity': 1.0,
                  'amount_eur': 12.5, 'assignment_commission_raw': -2.47}],
+            'account_ids': ['U2'],
+            'option_transfers_in': [
+                {'from_account': 'U1', 'transfer_date': '2025-12-04',
+                 'open_date': '2025-10-12', 'side': 'short', 'quantity': 1},
+                {'from_account': 'U1', 'transfer_date': '2025-12-04',
+                 'open_date': '2025-12-04', 'side': 'long', 'quantity': 1,
+                 'open_estimated': True, 'cost_known': True}],
+            'transfer_zufluss_details': [
+                {'symbol': 'GGG', 'from_account': 'U1', 'premium_eur': 10.0,
+                 'transfer_date': '2025-12-04', 'lot_unmatched': True}],
+            'option_transfer_assignments': [
+                {'symbol': 'HHH', 'from_account': 'U1', 'quantity': 1}],
         },
     )
 
@@ -615,6 +627,9 @@ NOTICE_REGISTRY = {
     'closing_execution_unlinked', 'corporate_actions_missing',
     'tageskurs_kaufkurs_ersatz', 'prior_year_withholding', 'withholding_refund_surplus',
     'withholding_year_unresolved',
+    'option_transfers', 'option_transfer_source_missing',
+    'option_transfer_estimated', 'option_transfer_lot_unmatched',
+    'option_transfer_assigned',
 }
 
 

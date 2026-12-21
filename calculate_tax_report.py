@@ -3697,20 +3697,36 @@ def _option_day(t):
     return (t.get('tradeDate') or t.get('dateTime') or t.get('reportDate') or '')[:10]
 
 
-def _open_long_option_bases(trades, base, usd_rates, eur_rates):
+def _open_long_option_bases(trades, base, usd_rates, eur_rates, transfers=()):
     """Reconstruct remaining FIFO purchases. The snapshot must confirm both
     quantity and original-currency cost before a basis can be used.
+
+    ``transfers``: incoming long transfers (TransferIn BUY, original opening
+    day and cost) and outgoing ones (TransferOut SELL) from
+    _option_transfer_events. Ein Eingang zählt erst ab dem Übertrag und
+    reiht sich dann nach seinem Eröffnungstag in den Bestand ein.
     """
     inventory = defaultdict(deque)
-    options = (t for t in trades if t.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+    options = (t for t in list(trades) + list(transfers)
+               if t.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
                and t.get('currency') != 'EUR' and t.get('conid')
-               and t.get('transactionType') in ('ExchTrade', 'BookTrade'))
-    for t in sorted(options, key=lambda t: (_option_day(t), t.get('dateTime') or '')):
+               and t.get('transactionType') in (
+                   'ExchTrade', 'BookTrade', 'TransferIn', 'TransferOut'))
+
+    def order(t):
+        transfer = t.get('_transfer_in')
+        if transfer:
+            arrived = transfer['available_from'] or ''
+            day = parse_date(arrived)
+            return (day.isoformat() if day else _option_day(t), arrived)
+        return (_option_day(t), t.get('dateTime') or '')
+
+    for t in sorted(options, key=order):
         key = (t['assetCategory'], t['conid'], t.get('currency'))
         lots = inventory[key]
         opening, closing = _option_opening_closing_quantities(t)
         if t.get('buySell') == 'SELL':
-            if t.get('transactionType') == 'BookTrade':
+            if t.get('transactionType') in ('BookTrade', 'TransferOut'):
                 closing = abs(safe_float(t.get('quantity')))
             while lots and closing > 0:
                 used = min(lots[0][0], closing)
@@ -3719,8 +3735,12 @@ def _open_long_option_bases(trades, base, usd_rates, eur_rates):
                 if not lots[0][0]:
                     lots.popleft()
         elif (t.get('buySell') == 'BUY' and opening > 0
-              and t.get('transactionType') == 'ExchTrade'):
-            lots.append([opening, t])
+              and t.get('transactionType') in ('ExchTrade', 'TransferIn')):
+            position = len(lots)
+            if t.get('_transfer_in'):
+                while position and _option_day(lots[position - 1][1]) > _option_day(t):
+                    position -= 1
+            lots.insert(position, [opening, t])
 
     bases = []
     for (category, conid, currency), lots in inventory.items():
@@ -3857,19 +3877,369 @@ def _option_close_open_unresolved(trades, tax_year):
     return unresolved
 
 
-def _collect_option_series_events(trades, tax_year):
+def _option_transfer_rate(currency, day, base_currency, to_base):
+    """Kurs Handelswährung → Basis am Tag oder bis zu sieben Tage davor.
+
+    Ohne Währung kein Kurs: eine stille 1:1-Umrechnung wäre bei einem
+    Fremdwährungskontrakt falsch.
+    """
+    if not currency:
+        return None
+    if currency == base_currency:
+        return 1.0
+    for back in range(8):
+        rate = to_base.get((currency, (day - timedelta(days=back)).isoformat()))
+        if rate and math.isfinite(rate) and rate > 0:
+            return rate
+    return None
+
+
+def _option_transfer_events(rows, account_id, base_currency, to_base, tax_year,
+                            currency_by_conid=None, account_by_conid=None,
+                            conid_by_symbol=None):
+    """Optionsüberträge zwischen Konten als Ereignisse dieses Kontos.
+
+    Ein übertragener Short wurde beim abgebenden Konto verkauft; dort ist die
+    Prämie zugeflossen (§11 EStG, BMF Rn. 25). IBKR führt die Kostenbasis
+    fort, ein Rückkauf im empfangenden Konto enthält die Prämie im Ergebnis
+    (fifoPnlRealized) deshalb noch einmal.
+
+    Eingang: Quelle je Lot sind die TransferLot-Zeilen (Eröffnungstag,
+    Kostenbasis). Fehlen sie, fehlt ein Feld oder decken sie die Menge der
+    Transfer-Zeilen nicht, gilt die Transfer-Zeile mit dem Übertragstag als
+    Eröffnung (``open_estimated``). Kurs: ConversionRate des Eröffnungstags
+    oder der sieben Tage davor, sonst der Kurs der Übertragszeile
+    (``fx_estimated``), aber nur, wenn die Zeile aus einem Export derselben
+    Basis stammt. Fehlt die Währung, gilt die der Trades derselben conid
+    (``currency_by_conid``); ohne beides fehlt der Kurs (``fx_missing``).
+    Kontraktnummer und Konto der Ereignisse folgen den Trades derselben conid
+    (``conid_by_symbol``, ``account_by_conid``), damit Übertrag und
+    Ausführungen auch bei reduzierten Feldsets im selben FIFO landen.
+    Ausgang: die Transfer-Zeile zum Übertragszeitpunkt.
+
+    Reine Funktion. Rückgabe dict mit Zeilen im Schema von trades.csv:
+      - ``shorts_in``: Verkäufe (``transactionType='TransferIn'``,
+        ``_transfer_in``) für den Zufluss-FIFO,
+      - ``longs_in``: Käufe für die Kostenbasis der Steuervorschau,
+      - ``outs``: abgehende Positionen (``transactionType='TransferOut'``,
+        ``_transfer_out``), Short als BUY, Long als SELL.
+    Sie gehören nie in ``trades``: kein Ergebnis, keine Tageskurs-Korrektur.
+    """
+    def own(row):
+        return (row.get('direction') in ('IN', 'OUT')
+                and row.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+                and (not account_id or not row.get('accountId')
+                     or row.get('accountId') == account_id)
+                and safe_float(row.get('quantity')) != 0)
+
+    def position(row):
+        # TransferLot: Menge des Lots (Short negativ). Transfer: Änderung
+        # im eigenen Konto, beim Ausgang also mit umgekehrtem Vorzeichen.
+        qty = safe_float(row.get('quantity'))
+        if (row.get('levelOfDetail') or '') != 'LOT' and row.get('direction') == 'OUT':
+            return -qty
+        return qty
+
+    def identity(row):
+        return (row.get('direction'), row.get('conid') or '',
+                row.get('dateTime') or row.get('date') or '', row.get('account') or '')
+
+    def base_event(row, qty):
+        event = {
+            field: row.get(field, '') for field in (
+                'assetCategory', 'subCategory', 'symbol', 'description', 'conid',
+                'underlyingSymbol', 'underlyingConid', 'strike', 'expiry',
+                'putCall', 'currency', 'isin', 'listingExchange')
+        }
+        conid = event['conid'] or (conid_by_symbol or {}).get(event['symbol'], '')
+        accounts = account_by_conid or {}
+        event.update({
+            'conid': conid,
+            'accountId': (accounts[conid] if conid in accounts
+                          else row.get('accountId') or account_id),
+            'multiplier': row.get('multiplier') or '100',
+            'quantity': str(qty),
+            'ibCommission': '0',
+            'fifoPnlRealized': '0',
+        })
+        return event
+
+    transfers, lots = defaultdict(list), defaultdict(list)
+    for row in rows:
+        if not own(row):
+            continue
+        level = row.get('levelOfDetail') or ''
+        if level == 'LOT':
+            lots[identity(row)].append(row)
+        elif level in ('TRANSFER', ''):
+            transfers[identity(row)].append(row)
+
+    result = {'shorts_in': [], 'longs_in': [], 'outs': []}
+    for key in sorted(set(transfers) | set(lots)):
+        moved, parts = transfers.get(key, []), lots.get(key, [])
+        transfer_time = next((r.get('dateTime') or r.get('date') or r.get('reportDate')
+                              for r in moved + parts), '')
+        transfer_day = parse_date(transfer_time)
+        if not transfer_day or transfer_day.year > tax_year:
+            continue
+        if key[0] == 'OUT':
+            qty = sum(position(r) for r in moved) if moved else sum(
+                position(r) for r in parts)
+            if not qty:
+                continue
+            event = base_event(moved[0] if moved else parts[0], abs(qty))
+            event.update({
+                'buySell': 'BUY' if qty < 0 else 'SELL',
+                'openCloseIndicator': 'C',
+                'transactionType': 'TransferOut',
+                'dateTime': transfer_time,
+                'tradeDate': transfer_day.isoformat(),
+                'reportDate': transfer_day.isoformat(),
+                '_transfer_out': {'to_account': key[3],
+                                  'transfer_date': transfer_day.isoformat()},
+            })
+            result['outs'].append(event)
+            continue
+
+        lots_complete = bool(parts) and all(
+            row.get('cost') not in ('', None) and parse_date(row.get('openDateTime'))
+            for row in parts)
+        if lots_complete and moved:
+            lots_complete = abs(sum(position(r) for r in parts)
+                                - sum(position(r) for r in moved)) < 1e-9
+        for row in (parts if lots_complete else (moved or parts)):
+            qty = position(row)
+            cost_known = row.get('cost') not in ('', None)
+            cost = safe_float(row.get('cost')) if cost_known else 0.0
+            mult = safe_float(row.get('multiplier'), 0.0) or 100.0
+            open_day = parse_date(row.get('openDateTime')) if lots_complete else None
+            open_time = row.get('openDateTime') if open_day else transfer_time
+            open_day = open_day or transfer_day
+            currency = (row.get('currency')
+                        or (currency_by_conid or {}).get(row.get('conid') or '')
+                        or '')
+            fx = _option_transfer_rate(currency, open_day, base_currency, to_base)
+            fx_estimated = fx is None and open_day != transfer_day
+            if (fx is None and currency
+                    and _source_base_currency(row, base_currency) == base_currency):
+                row_fx = safe_float(row.get('fxRateToBase'))
+                fx = row_fx if math.isfinite(row_fx) and row_fx > 0 else None
+            event = base_event(row, qty)
+            event.update({
+                'currency': currency,
+                'buySell': 'SELL' if qty < 0 else 'BUY',
+                'openCloseIndicator': 'O',
+                'transactionType': 'TransferIn',
+                'cost': str(cost) if cost_known else '',
+                'proceeds': str(-cost) if cost_known else '',
+                'tradePrice': (str(abs(cost) / (abs(qty) * mult)) if cost_known else ''),
+                'fxRateToBase': str(fx) if fx else '',
+                'dateTime': open_time,
+                'tradeDate': open_day.isoformat(),
+                'reportDate': open_day.isoformat(),
+                '_transfer_in': {
+                    'from_account': key[3],
+                    'type': row.get('type', ''),
+                    'delivering_broker': row.get('deliveringBroker', ''),
+                    'transfer_date': transfer_day.isoformat(),
+                    'available_from': transfer_time,
+                    'open_estimated': not lots_complete,
+                    'fx_estimated': fx_estimated,
+                    'fx_missing': fx is None,
+                    'cost_known': cost_known,
+                },
+            })
+            result['shorts_in' if qty < 0 else 'longs_in'].append(event)
+    return result
+
+
+def _execution_closed_lots(closed_lots, close_event, trades=()):
+    """CLOSED_LOT-Zeilen genau einer schließenden Ausführung.
+
+    Zuordnung über ``closingTransactionID``; ohne das Feld nur, wenn genau
+    eine Ausführung dieser conid und Seite zur selben Sekunde schließt.
+    Reine Funktion; ``None``, wenn die Zuordnung nicht eindeutig ist.
+    """
+    conid = close_event.get('conid') or ''
+    close_time = close_event.get('dateTime') or ''
+    transaction = (close_event.get('transactionID') or '').strip()
+    rows = [lot for lot in closed_lots
+            if transaction
+            and (lot.get('closingTransactionID') or '').strip() == transaction]
+    if rows:
+        return rows
+    same_second = [t for t in trades
+                   if t.get('conid') == conid and t.get('dateTime') == close_time
+                   and t.get('buySell') == close_event.get('buySell')
+                   and (_option_buy_close_quantity(t) > 0
+                        or t.get('transactionType') == 'BookTrade')]
+    if not conid or not close_time or len(same_second) > 1:
+        return None
+    return [lot for lot in closed_lots
+            if lot.get('conid') == conid and lot.get('dateTime') == close_time
+            and not (lot.get('closingTransactionID') or '').strip()]
+
+
+def _transfer_lot_key(lot):
+    """Identität einer CLOSED_LOT-Zeile über getrennt geladene Listen hinweg."""
+    return tuple((lot.get(field) or '') for field in (
+        'closingTransactionID', 'conid', 'dateTime', 'openDateTime', 'cost',
+        'quantity'))
+
+
+def _transfer_close_adjustments(trades, tax_year, transfer_events, closed_lots):
+    """Prämie übertragener Shorts in den Schließungen des Steuerjahres.
+
+    IBKR führt beim Übertrag die Kostenbasis fort; Rückkauf oder Verfall im
+    empfangenden Konto enthalten im ``fifoPnlRealized`` deshalb die Prämie,
+    die beim abgebenden Konto zugeflossen ist. Sie wird wie bei der
+    FOP-Andienung an der schließenden Ausführung abgezogen, bevor das
+    Ergebnis in Gewinn oder Verlust einsortiert wird, und der übertragene Lot
+    geht mit dieser Basis in die Tageskurs-Korrektur. Im empfangenden Konto
+    zählt so nur der Rückkaufpreis zum Kurs des Rückkauftags.
+
+    Zuordnung wie im Zufluss-FIFO (_run_zufluss_fifo). Betrag je verbrauchtem
+    Lot-Anteil: die fortgeführte Kostenbasis aus der CLOSED_LOT-Zeile der
+    Schließung (eröffnet bis zum Übertragstag; mit Lot-Angaben des Übertrags
+    zusätzlich gleicher Eröffnungstag und gleiche Kostenbasis je Kontrakt).
+    Fehlt sie, gilt die Kostenbasis der Übertragszeile; sonst
+    IncompleteReportError. Ohne Lot-Angaben des Übertrags und mit eigenen
+    Verkäufen derselben Serie bis zum Übertragstag ist die CLOSED_LOT-Zeile
+    nicht eindeutig und wird nicht genutzt.
+
+    Reine Funktion. Rückgabe dict:
+      - ``pnl_raw``: id(Schließung) -> Abzug in Handelswährung,
+      - ``lot_raw``: _transfer_lot_key -> [Abzug je Lot-Anteil, ...],
+      - ``matches``: je Lot-Anteil Schließung, Übertrag, Menge, Abzug,
+        Eröffnungstag, Beleg (``closed_lot``/``transfer_lot``) und
+        ``lot_unmatched`` (CLOSED_LOT vorhanden oder die Ausführung nicht
+        eindeutig, aber kein passender Lot).
+    """
+    result = {'pnl_raw': defaultdict(float), 'lot_raw': defaultdict(list),
+              'matches': []}
+    if not any(t.get('_transfer_in') and t.get('buySell') == 'SELL'
+               for t in transfer_events):
+        return result
+    series_events, _ = _collect_option_series_events(
+        trades, tax_year, transfer_events)
+    found = []
+    _run_zufluss_fifo(
+        series_events, tax_year,
+        on_prior_close=lambda *args: None,
+        on_current_open=lambda *args: None,
+        on_transfer_close=lambda key, sell, take, close: found.append(
+            (key, sell, take, close)))
+
+    executions, ambiguous, lot_sums = {}, set(), {}
+    for key, sell, take, close in found:
+        transfer = sell['_transfer_in']
+        transfer_day = parse_date(transfer['transfer_date'])
+        if id(close) not in executions:
+            rows = _execution_closed_lots(closed_lots, close, trades)
+            if rows is None:
+                ambiguous.add(id(close))
+            executions[id(close)] = [
+                [lot, abs(safe_float(lot.get('quantity')))] for lot in rows or []]
+        entries = executions[id(close)]
+        lot_qty = abs(safe_float(sell.get('quantity')))
+        hint_day = (None if transfer['open_estimated']
+                    else parse_date(sell.get('tradeDate')))
+        hint_cost = (abs(safe_float(sell.get('cost'))) / lot_qty
+                     if transfer['cost_known'] and lot_qty else None)
+        identity = _option_match_identity(sell)
+        own_before = any(
+            _option_match_identity(t) == identity and _option_is_sell_open(t)
+            and (parse_date(_option_day(t)) or transfer_day) <= transfer_day
+            for t in trades)
+
+        def usable(lot):
+            open_day = parse_date(lot.get('openDateTime'))
+            qty = abs(safe_float(lot.get('quantity')))
+            if (not open_day or not transfer_day or open_day > transfer_day
+                    or lot.get('cost') in ('', None) or not qty):
+                return False
+            if hint_day and hint_cost is not None:
+                return (open_day == hint_day and abs(
+                    abs(safe_float(lot.get('cost'))) / qty - hint_cost) <= 0.01)
+            return not own_before
+
+        candidates = sorted(
+            (entry for entry in entries if entry[1] > 1e-9 and usable(entry[0])),
+            key=lambda entry: entry[0].get('openDateTime') or '')
+        parts = []
+        if sum(entry[1] for entry in candidates) + 1e-9 >= take:
+            need = take
+            for entry in candidates:
+                part = min(entry[1], need)
+                if part <= 1e-9:
+                    continue
+                entry[1] -= part
+                need -= part
+                parts.append((entry[0], part))
+                if need <= 1e-9:
+                    break
+        if parts:
+            premium_raw, open_day = 0.0, None
+            for lot, part in parts:
+                amount = -safe_float(lot.get('cost')) * part / abs(
+                    safe_float(lot.get('quantity')))
+                lot_sums[id(lot)] = lot_sums.get(id(lot), 0.0) + amount
+                premium_raw += amount
+                lot_day = parse_date(lot.get('openDateTime'))
+                open_day = min(open_day, lot_day) if open_day else lot_day
+            evidence, lot_unmatched = 'closed_lot', False
+        elif transfer['cost_known'] and lot_qty:
+            premium_raw = abs(safe_float(sell.get('cost'))) * take / lot_qty
+            open_day = parse_date(sell.get('tradeDate'))
+            evidence = 'transfer_lot'
+            lot_unmatched = bool(entries) or id(close) in ambiguous
+        else:
+            raise IncompleteReportError(
+                f"Übertragene Short-Option {sell.get('symbol')} (Übertrag am "
+                f"{transfer['transfer_date']}) wurde geschlossen, aber weder der "
+                "Übertrag noch die Closed Lots der Schließung belegen ihre "
+                "Kostenbasis. Die vom abgebenden Konto vereinnahmte Prämie lässt "
+                "sich so nicht aus dem Ergebnis herausrechnen. Bitte die Flex "
+                "Query mit den Sektionen Transfers und Trades samt Closed Lots "
+                "für den gesamten Zeitraum neu exportieren.")
+        result['pnl_raw'][id(close)] += premium_raw
+        result['matches'].append({
+            'key': key, 'sell': sell, 'close': close, 'quantity': take,
+            'premium_raw': premium_raw, 'open_day': open_day,
+            'evidence': evidence, 'lot_unmatched': lot_unmatched,
+            'open_estimated': evidence == 'transfer_lot' and transfer['open_estimated'],
+        })
+    # Je Zeilenvorkommen genau ein Abzug, in der Reihenfolge der Datei; gleiche
+    # Zeilen bleiben getrennt (der Tageskurs-Pfad verbraucht sie der Reihe nach).
+    for lot in closed_lots:
+        if id(lot) in lot_sums:
+            result['lot_raw'][_transfer_lot_key(lot)].append(lot_sums[id(lot)])
+    return result
+
+
+def _collect_option_series_events(trades, tax_year, transfer_events=()):
     """Sammelt die Zufluss-FIFO-relevanten Options-Events pro Series-Key.
 
     Drei Event-Klassen bis einschliesslich Steuerjahresende: SELL-to-open
     (ExchTrade SELL mit eröffnendem Anteil laut openCloseIndicator),
     ExchTrade-BUY-Close (schließender Anteil) und BookTrade-BUY
     (Assignment ODER Verfall — die Unterscheidung trifft erst die FIFO-Loop
-    anhand des PnL). Reine Funktion: liefert
+    anhand des PnL). Dazu Short-Überträge (_option_transfer_events):
+    ein Eingang zählt wie eine Eröffnung, deren Prämie beim abgebenden Konto
+    zugeflossen ist, ein Ausgang wie eine Schließung ohne Ergebnis. Reine
+    Funktion: liefert
     (series_events: dict key -> [rows in trades-Reihenfolge],
      all_sell_open_keys: Set der Keys mit mindestens einem SELL-to-open).
     """
     series_events = defaultdict(list)
     all_sell_open_keys = set()
+    for t in transfer_events:
+        key = _option_key(t)
+        if t.get('_transfer_in') and t.get('buySell') == 'SELL':
+            all_sell_open_keys.add(key)
+        elif not (t.get('_transfer_out') and t.get('buySell') == 'BUY'):
+            continue
+        series_events[key].append(t)
     for t in trades:
         if t.get('assetCategory') not in ('OPT', 'FOP', 'FSFOP'):
             continue
@@ -3886,14 +4256,16 @@ def _collect_option_series_events(trades, tax_year):
     return series_events, all_sell_open_keys
 
 
-def _detect_zufluss_unmatched(trades, tax_year, all_sell_open_keys):
+def _detect_zufluss_unmatched(trades, tax_year, all_sell_open_keys, transfer_events=()):
     """Erkennt Glattstellungen ohne Eroeffnungs-SELL (fehlendes Vorjahres-XML).
 
     Close-Definition identisch zu is_buy_close im Zufluss-FIFO
     (_option_buy_close_is_realized): Börsen-Rückkauf laut openCloseIndicator
     oder BookTrade-Verfall; Assignments (PnL ≈ 0) zählen nicht.
     Familien-Check analog zum FIFO: ein Close unter einer OCC-umbenannten Serie (MMM1) gilt als gematcht, wenn
-    die Original-Serie (MMM) einen Eroeffnungs-SELL hat. Ohne Vorjahres-XML
+    die Original-Serie (MMM) einen Eroeffnungs-SELL hat. Ein eingehender
+    Short-Übertrag zählt wie ein Eroeffnungs-SELL, aber erst für
+    Schließungen nach dem Übertrag. Ohne Vorjahres-XML
     bleibt die Praemie doppelt versteuert — deshalb die Warnung.
 
     Reine Funktion: liefert die Liste der Warn-Eintraege (dedupliziert pro
@@ -3902,6 +4274,9 @@ def _detect_zufluss_unmatched(trades, tax_year, all_sell_open_keys):
     zufluss_unmatched = []
     all_sell_open_family_keys = {_occ_family_key(k) for k in all_sell_open_keys}
     open_sells_by_identity = defaultdict(list)
+    for t in transfer_events:
+        if t.get('_transfer_in') and t.get('buySell') == 'SELL':
+            open_sells_by_identity[_option_match_identity(t)].append(t)
     for t in trades:
         if t.get('assetCategory') not in ('OPT', 'FOP', 'FSFOP'):
             continue
@@ -3910,6 +4285,12 @@ def _detect_zufluss_unmatched(trades, tax_year, all_sell_open_keys):
             continue
         if _option_is_sell_open(t):
             open_sells_by_identity[_option_match_identity(t)].append(t)
+
+    def _available(open_trade, close):
+        # Ein übertragener Short belegt erst Schließungen nach dem Übertrag.
+        transfer = open_trade.get('_transfer_in')
+        return (not transfer
+                or _option_sort_key(close) >= transfer['available_from'])
 
     for t in trades:
         if t.get('assetCategory') not in ('OPT', 'FOP', 'FSFOP'):
@@ -3925,6 +4306,7 @@ def _detect_zufluss_unmatched(trades, tax_year, all_sell_open_keys):
         if identity[0] == 'CONID':
             matched = any(
                 _option_split_terms_compatible(open_trade, t)
+                and _available(open_trade, t)
                 for open_trade in open_sells_by_identity.get(identity, [])
             )
         else:
@@ -4391,7 +4773,9 @@ def _consume_tageskurs_pnl_adjustment(lot, adj_exact, adj_date,
 
 
 def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
-                       on_consume=None, on_prior_open=None):
+                       on_consume=None, on_prior_open=None,
+                       on_transfer_close=None, on_transfer_open=None,
+                       on_transfer_out=None):
     """FIFO ueber die vollstaendige Series-Historie bis zum Steuerjahresende.
 
     Aktuelle Rueckkaeufe verbrauchen zuerst noch offene Vorjahres-Sells; so
@@ -4417,6 +4801,17 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
     melden on_current_open(key, sell_trade, remaining_qty) (Zufluss, §11 EStG).
     on_prior_open meldet Restbestände aus Vorjahren nur zum Bestandsabgleich.
 
+    Eingehende Short-Überträge (``_transfer_in``) eröffnen einen Lot, dessen
+    Prämie beim abgebenden Konto zugeflossen ist, gleich in welchem Jahr.
+    Erst nach dem Übertrag kann ihn eine Schließung verbrauchen. Eine
+    steuerwirksame Schließung im Steuerjahr meldet on_transfer_close, ein am
+    Jahresende offener Rest on_transfer_open; nie Zufluss in diesem Konto.
+    on_transfer_close erhält zusätzlich die schließende Ausführung.
+    Ein abgehender Übertrag (``_transfer_out``) verbraucht Lots ohne
+    Ergebnis. War der Verkauf im Steuerjahr, meldet on_transfer_out den
+    Zufluss, der sonst erst am Jahresende über on_current_open käme
+    (mit dem abgehenden Übertrag als viertem Argument).
+
     Effekte laufen ueber die Callbacks. on_consume erhaelt fuer jeden FIFO-
     Verbrauch (SELL, Close, alte und neue Kontraktmenge, Exact-Key-Flag);
     damit kann der Assignment-Pfad dieselbe Split-Zuordnung wiederverwenden.
@@ -4440,9 +4835,12 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
             if not ev_date:
                 continue
             if ev.get('buySell') == 'SELL':
-                qty = _option_sell_open_quantity(ev)
+                transfer = ev.get('_transfer_in')
+                qty = (abs(safe_float(ev.get('quantity'))) if transfer
+                       else _option_sell_open_quantity(ev))
                 if qty > 0:
-                    basis = _option_sell_open_basis(ev, qty)
+                    basis = (abs(safe_float(ev.get('cost'))) if transfer
+                             else _option_sell_open_basis(ev, qty))
                     open_lots.append({
                         'trade': ev,
                         'remaining': qty,
@@ -4450,6 +4848,7 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
                         'remaining_basis': basis,
                         'original_basis': basis,
                         'key': k,
+                        'transfer': transfer,
                     })
                 continue
 
@@ -4473,6 +4872,10 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
                         continue
                     if conid_group and not exact_match \
                             and not _option_split_terms_compatible(lot['trade'], ev):
+                        continue
+                    # Ein übertragener Short liegt erst ab dem Übertrag hier.
+                    if (lot['transfer'] and _option_sort_key(ev)
+                            < lot['transfer']['available_from']):
                         continue
 
                     # Ein reiner Tickerwechsel derselben Options-conid hat
@@ -4523,7 +4926,17 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
                         on_consume(
                             lot['trade'], ev, take, close_take, exact_match
                         )
-                    if is_buy_close and ev_date.year == tax_year and sell_date and sell_date.year < tax_year:
+                    if lot['transfer']:
+                        # Prämie beim abgebenden Konto zugeflossen, gleich
+                        # in welchem Jahr der Verkauf lag.
+                        if (is_buy_close and ev_date.year == tax_year
+                                and on_transfer_close is not None):
+                            on_transfer_close(lot['key'], lot['trade'], take, ev)
+                    elif ev.get('_transfer_out'):
+                        if (sell_date and sell_date.year == tax_year
+                                and on_transfer_out is not None):
+                            on_transfer_out(lot['key'], lot['trade'], take, ev)
+                    elif is_buy_close and ev_date.year == tax_year and sell_date and sell_date.year < tax_year:
                         on_prior_close(lot['key'], lot['trade'], take)
                     if not exact_match:
                         ratio = close_take / take if take > epsilon else 0.0
@@ -4560,6 +4973,10 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
 
         for lot in open_lots:
             if lot['remaining'] <= epsilon:
+                continue
+            if lot['transfer']:
+                if on_transfer_open is not None:
+                    on_transfer_open(lot['key'], lot['trade'], lot['remaining'])
                 continue
             sell_date = parse_date(lot['trade'].get('reportDate') or lot['trade'].get('dateTime') or lot['trade'].get('tradeDate'))
             if sell_date and sell_date.year == tax_year:
@@ -6188,6 +6605,24 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 t['fxRateToBase'] = str(rate)
     print(f"Loaded {len(all_trades)} trade rows. Removed {duplicates_count} duplicates. Unique trades: {len(trades)}")
 
+    # Optionsüberträge zwischen Konten (_option_transfer_events): keine
+    # Trades, nur Eröffnungen und Abgänge für Zufluss-FIFO und Vorschau.
+    option_transfers = _option_transfer_events(
+        load_csv(os.path.join(ib_tax_dir, 'transfers.csv')),
+        account_id, base_currency, to_base, tax_year,
+        currency_by_conid={t.get('conid'): t.get('currency') for t in trades
+                           if t.get('conid') and t.get('currency')},
+        account_by_conid={t.get('conid'): t.get('accountId') or '' for t in trades
+                          if t.get('conid')},
+        conid_by_symbol={t.get('symbol'): t.get('conid') for t in trades
+                         if t.get('symbol') and t.get('conid')})
+    # CLOSED_LOTs der Optionen: Beleg für übertragene Shorts, deren
+    # Übertragszeilen keine Kostenbasis tragen (_transfer_closed_lot_rows).
+    option_closed_lots = [
+        lot for lot in load_csv(os.path.join(ib_tax_dir, 'closed_lots.csv'))
+        if lot.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+    ] if option_transfers['shorts_in'] else []
+
     # Detect extended Flex Query (has tradePrice for accurate Stillhalter premium calc)
     has_trade_price = any(t.get('tradePrice', '') not in ('', '0', None) for t in trades)
     if has_trade_price:
@@ -6233,6 +6668,15 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         rate_years = {tax_year, tax_year - 1} | {
             day.year for t in trades
             if (day := parse_date(t.get('tradeDate') or t.get('dateTime')))
+            and day.year < tax_year
+        } | {
+            # Übertragene Optionen und ihre Lots können in Jahren eröffnet
+            # sein, aus denen dieses Konto keine Trades hat.
+            day.year for t in (option_transfers['shorts_in']
+                               + option_transfers['longs_in']
+                               + option_closed_lots)
+            if (day := parse_date(t.get('openDateTime') or t.get('tradeDate')
+                                  or t.get('dateTime')))
             and day.year < tax_year
         }
         for year in rate_years:
@@ -6584,6 +7028,15 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         _collect_future_assignment_adjustments(
             trades, _alias_closed_lots, tax_year)
 
+    # Übertragene Shorts: die beim abgebenden Konto zugeflossene Prämie aus
+    # der schließenden Ausführung herausrechnen (_transfer_close_adjustments),
+    # ebenfalls vor dem Routing, damit Zeile 22 und die Topf-2-Spalten stimmen.
+    transfer_close = _transfer_close_adjustments(
+        trades, tax_year,
+        option_transfers['shorts_in'] + option_transfers['outs'],
+        option_closed_lots)
+    transfer_correction_eur_by_trade = {}
+
     # Belegte STK-Schlussausfuehrungen mit fifoPnlRealized == 0 (Break-even):
     # Ein Verkauf (auch als Call-Andienungs-BookTrade) genau zur um die
     # Stillhalterpraemie geminderten IBKR-Basis zeigt Broker-PnL 0, ergibt nach
@@ -6688,6 +7141,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         has_transaction_tax_adjustment = id(t) in transaction_tax_target_trade_oids
         future_assignment_adjustment = future_assignment_adjustments.get(
             id(t))
+        transfer_pnl_correction_raw = transfer_close['pnl_raw'].get(id(t), 0.0)
         is_break_even_stk_close = (
             pnl_str is not None and pnl_str != ''
             and float(pnl_str) == 0
@@ -6697,6 +7151,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 float(pnl_str) == 0
                 and not has_transaction_tax_adjustment
                 and not future_assignment_adjustment
+                and not transfer_pnl_correction_raw
                 and not is_break_even_stk_close):
             continue
 
@@ -6705,17 +7160,23 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         future_cost_correction_raw = safe_float(
             (future_assignment_adjustment or {}).get('cost_raw'), 0.0)
         original_pnl_raw = float(pnl_str)
-        pnl_raw = original_pnl_raw - future_pnl_correction_raw
+        pnl_raw = (original_pnl_raw - future_pnl_correction_raw
+                   - transfer_pnl_correction_raw)
         fx_to_base = safe_float(t.get('fxRateToBase'), 1.0)
 
         if base_currency == 'EUR':
             # EUR base: pnl_raw × fxRateToBase already gives EUR
             pnl_eur = pnl_raw * fx_to_base
+            transfer_correction_eur = transfer_pnl_correction_raw * fx_to_base
         else:
             # USD base: two-step conversion (trade currency → USD → EUR)
             pnl_usd = pnl_raw * fx_to_base
             rate_eur = get_rate_for_booking(date, report_date, usd_to_eur_rates)
             pnl_eur = pnl_usd * rate_eur
+            transfer_correction_eur = (
+                transfer_pnl_correction_raw * fx_to_base * rate_eur)
+        if transfer_pnl_correction_raw:
+            transfer_correction_eur_by_trade[id(t)] = transfer_correction_eur
 
         if future_assignment_adjustment:
             for detail in future_assignment_adjustment['details']:
@@ -6846,7 +7307,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             'currency': t.get('currency', ''),
             'tradePrice': safe_float(t.get('tradePrice'), 0),
             'cost': (safe_float(t.get('cost'), 0)
-                     - future_cost_correction_raw),
+                     - future_cost_correction_raw
+                     - transfer_pnl_correction_raw),
             'proceeds': safe_float(t.get('proceeds'), 0),
             'fifoPnlRealized': pnl_raw,
             'fxRateToBase': fx_to_base,
@@ -6866,6 +7328,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             'future_assignment_cost_adjustment_raw':
                 future_cost_correction_raw,
             'stillhalter_adjusted': bool(future_assignment_adjustment),
+            'transfer_adjustment_raw': transfer_pnl_correction_raw,
+            'transfer_adjusted': bool(transfer_pnl_correction_raw),
             # Interne Row-Identität (id des Quell-Trades): erlaubt dem
             # Stillhalter-Apply, exakt die vom Resolver konsumierte Row zu
             # treffen statt der ersten Same-Day-Row in Dateireihenfolge.
@@ -7736,22 +8200,58 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     zufluss_details = []
     prior_zufluss_details = []
 
-    series_events, all_sell_open_keys = _collect_option_series_events(trades, tax_year)
+    transfer_events = option_transfers['shorts_in'] + option_transfers['outs']
+    series_events, all_sell_open_keys = _collect_option_series_events(
+        trades, tax_year, transfer_events)
 
     current_zufluss_by_key = {}
     open_short_lots = []
+    transfer_zufluss_details = []
+    option_transfer_assignments = []
+
+    def _record_transfer_assignment(sell, close, take, _close_take, _exact):
+        # Andienung eines übertragenen Shorts: IBKR bucht die fortgeführte
+        # Kostenbasis (die beim abgebenden Konto zugeflossene Prämie) in den
+        # Basiswert. Ohne den Verkauf in diesem Konto bleibt das ein Prüffall.
+        transfer = sell.get('_transfer_in')
+        close_day = parse_date(close.get('reportDate') or close.get('dateTime')
+                               or close.get('tradeDate'))
+        if (not transfer or close.get('transactionType') != 'BookTrade'
+                or _option_buy_close_is_realized(close)
+                or not close_day or close_day.year != tax_year):
+            return
+        option_transfer_assignments.append({
+            'account_id': account_id,
+            'symbol': sell.get('symbol') or sell.get('description') or '',
+            'conid': sell.get('conid', ''),
+            'quantity': take,
+            'date': str(close_day),
+            'trade_date': (close.get('dateTime') or close.get('tradeDate') or '')[:10],
+            'close_symbol': close.get('symbol', ''),
+            'strike': close.get('strike', ''), 'expiry': close.get('expiry', ''),
+            'putCall': close.get('putCall', ''),
+            'from_account': transfer['from_account'],
+            'transfer_date': transfer['transfer_date'],
+        })
 
     def _record_open_short(key, sell, open_qty, premium_eur=0.0):
         # Evidence for the preview, including prior-year sales. No second
         # reconstruction from net trades or position cost basis.
-        open_short_lots.append({
+        lot = {
             'account_id': account_id, 'conid': sell.get('conid'),
             'currency': sell.get('currency'), 'category': key[0],
             'date': sell.get('reportDate') or sell.get('tradeDate'),
             'quantity': open_qty, 'premium_eur': premium_eur,
-        })
+        }
+        transfer = sell.get('_transfer_in')
+        if transfer:
+            # Prämie beim abgebenden Konto zugeflossen, nicht hier.
+            lot.update(transferred=True, from_account=transfer['from_account'],
+                       transfer_date=transfer['transfer_date'])
+        open_short_lots.append(lot)
 
-    def _add_current_zufluss(key, sell, open_qty):
+    def _add_current_zufluss(key, sell, open_qty, record_open=True,
+                             transferred_to=None):
         fx = safe_float(sell.get('fxRateToBase'))
         if not math.isfinite(fx) or fx <= 0:
             raise FxCurrencyError(
@@ -7772,7 +8272,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         )
         if components is None:
             raise IncompleteReportError("Offene Stillhalterprämie nicht berechenbar.")
-        _record_open_short(key, sell, open_qty, components['premium_eur'])
+        if record_open:
+            _record_open_short(key, sell, open_qty, components['premium_eur'])
         acc = current_zufluss_by_key.setdefault(key, {
             'first_sell': sell,
             'quantity': 0,
@@ -7780,8 +8281,14 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             'commission_raw': 0.0,
             'premium_eur': 0.0,
             'fx_weighted': 0.0,
+            'transferred_quantity': 0,
+            'transferred_to': set(),
         })
         acc['quantity'] += open_qty
+        if transferred_to is not None:
+            # Abgegeben, Position bleibt im anderen Konto offen.
+            acc['transferred_quantity'] += open_qty
+            acc['transferred_to'].add(transferred_to or '?')
         acc['premium_raw'] += components['premium_raw']
         acc['commission_raw'] += components['commission_raw']
         acc['premium_eur'] += components['premium_eur']
@@ -7827,7 +8334,26 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         on_prior_close=_add_prior_zufluss_detail,
         on_current_open=_add_current_zufluss,
         on_prior_open=_record_open_short,
+        on_consume=_record_transfer_assignment,
+        # Schließungen übertragener Shorts: _transfer_close_adjustments.
+        on_transfer_open=lambda key, sell, qty: _record_open_short(key, sell, qty),
+        # Im Steuerjahr verkauft und abgegeben: Zufluss hier, kein Bestand.
+        on_transfer_out=lambda key, sell, qty, out: _add_current_zufluss(
+            key, sell, qty, record_open=False,
+            transferred_to=out['_transfer_out']['to_account']),
     )
+
+    if option_transfer_assignments:
+        # Ein übertragener Short hat hier keinen Verkauf; der Hinweis, das
+        # Vorjahres-XML zu ergänzen, hilft dann nicht. Prüffall bleibt
+        # option_transfer_assignments.
+        assigned = {(a['close_symbol'], a['strike'], a['expiry'], a['putCall'],
+                     a['trade_date'])
+                    for a in option_transfer_assignments}
+        stillhalter_unmatched[:] = [
+            u for u in stillhalter_unmatched
+            if (u.get('symbol'), u.get('strike'), u.get('expiry'), u.get('putCall'),
+                (u.get('dateTime') or '')[:10]) not in assigned]
 
     if occ_rename_matches:
         labels = []
@@ -7875,6 +8401,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             'avg_price': acc['premium_raw'] / (acc['quantity'] * mult) if (acc['quantity'] and mult) else 0,
             'sell_date': str(sell_date) if sell_date else '',
             'sell_year': sell_date.year if sell_date else tax_year,
+            'transferred_quantity': acc['transferred_quantity'],
+            'transferred_to': ', '.join(sorted(acc['transferred_to'])),
             'type': 'sell_to_open',
         })
 
@@ -7891,7 +8419,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             debug_rows.append({
                 'dateTime': det.get('sell_date', ''), 'reportDate': det.get('sell_date', ''),
                 'symbol': det['symbol'],
-                'description': f'Zufluss-Prämie ({pc_label}, §11 EStG, offene Position)',
+                'description': (
+                    f'Zufluss-Prämie ({pc_label}, §11 EStG, '
+                    + (f"{det['transferred_quantity']:g} Stk. an Konto "
+                       f"{det['transferred_to']} übertragen"
+                       if det.get('transferred_quantity') else 'offene Position')
+                    + ')'),
                 'isin': '', 'assetCategory': 'OPT', 'subCategory': '',
                 'buySell': 'STO', 'openClose': 'O',
                 'quantity': str(det['quantity']),
@@ -7958,7 +8491,67 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # BUY-close (Glattstellung/Verfall) ohne matching SELL-to-open = Vorjahr fehlt
     # all_sell_open_keys contains current-year and prior-year openings from history.
 
-    zufluss_unmatched = _detect_zufluss_unmatched(trades, tax_year, all_sell_open_keys)
+    # --- Übertragene Shorts: Prämie beim abgebenden Konto zugeflossen ---
+    # Abgezogen ist sie schon an der Schließung (_transfer_close_adjustments);
+    # hier nur Nachweis und Summe, aufgeteilt nach Lot-Anteil.
+    for match in transfer_close['matches']:
+        close, sell, key = match['close'], match['sell'], match['key']
+        trade_raw = transfer_close['pnl_raw'].get(id(close), 0.0)
+        trade_eur = transfer_correction_eur_by_trade.get(id(close), 0.0)
+        share = match['premium_raw'] / trade_raw if trade_raw else 0.0
+        transfer = sell['_transfer_in']
+        open_day = match['open_day']
+        transfer_zufluss_details.append({
+            'symbol': sell.get('symbol') or sell.get('description') or f"{key[1]} {key[2]} {key[3]} {key[4]}",
+            'underlyingSymbol': key[1],
+            'strike': key[2],
+            'expiry': key[3],
+            'putCall': key[4],
+            'quantity': match['quantity'],
+            'premium_eur': trade_eur * share,
+            'premium_raw': match['premium_raw'],
+            'currency': sell.get('currency', ''),
+            'close_date': _option_day(close),
+            'sell_date': str(open_day) if open_day else '',
+            'sell_year': open_day.year if open_day else tax_year,
+            'from_account': transfer['from_account'],
+            'transfer_date': transfer['transfer_date'],
+            'open_estimated': match['open_estimated'],
+            'evidence': match['evidence'],
+            'lot_unmatched': match['lot_unmatched'],
+            'type': 'transfer_correction',
+        })
+    transfer_premium_correction_eur = sum(transfer_correction_eur_by_trade.values())
+    if transfer_premium_correction_eur:
+        print(f"Übertrags-Korrektur: {len(transfer_zufluss_details)} Lot-Anteil(e) "
+              f"übertragener Shorts geschlossen, -{transfer_premium_correction_eur:,.2f} "
+              "EUR (Prämie beim abgebenden Konto zugeflossen).")
+
+    # Belegte Optionsüberträge für Hinweise und Mehrkonten-Abgleich.
+    # Fehlt der Eröffnungstag im Übertrag, belegt ihn die Closed-Lot-Zeile
+    # einer Glattstellung (_transfer_close_adjustments).
+    proven_open = {id(m['sell']): m['open_day'] for m in transfer_close['matches']
+                   if m['evidence'] == 'closed_lot' and m['open_day']}
+    option_transfers_in = []
+    for event in option_transfers['shorts_in'] + option_transfers['longs_in']:
+        transfer = event['_transfer_in']
+        proven = proven_open.get(id(event)) if transfer['open_estimated'] else None
+        option_transfers_in.append({
+            'account_id': account_id,
+            'from_account': transfer['from_account'],
+            'transfer_date': transfer['transfer_date'],
+            'open_date': proven.isoformat() if proven else event['tradeDate'],
+            'symbol': event.get('symbol') or event.get('description') or '',
+            'conid': event.get('conid', ''),
+            'side': 'short' if event['buySell'] == 'SELL' else 'long',
+            'quantity': abs(safe_float(event['quantity'])),
+            'open_estimated': transfer['open_estimated'] and not proven,
+            'fx_estimated': transfer['fx_estimated'] or transfer['fx_missing'],
+            'cost_known': transfer['cost_known'],
+        })
+
+    zufluss_unmatched = _detect_zufluss_unmatched(
+        trades, tax_year, all_sell_open_keys, transfer_events)
 
     if zufluss_unmatched:
         print(f"  (!) WARNUNG: {len(zufluss_unmatched)} Glattstellung(en) ohne Eröffnungs-SELL. "
@@ -10154,6 +10747,20 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         if remaining <= 0:
                             break
 
+            # Übertragener Short (_transfer_close_adjustments): die Prämie
+            # ist schon aus dem Ergebnis der Schließung entfernt; ohne sie
+            # bleibt keine Basis, deren Kurs sich ändern könnte.
+            transfer_lot_adjustment_raw = 0.0
+            if category in ('OPT', 'FOP', 'FSFOP'):
+                pending = transfer_close['lot_raw'].get(_transfer_lot_key(lot))
+                if pending:
+                    transfer_lot_adjustment_raw = pending.pop(0)
+                    cost_raw += transfer_lot_adjustment_raw
+                    cost_basis_adjustment_raw += transfer_lot_adjustment_raw
+                    if abs(cost_raw) < 1e-9:
+                        # Ohne Basis wirkt kein Eröffnungskurs.
+                        open_rate_substitute_day = ''
+
             delta_basis = cost_raw * (fx_close - fx_open)
             lots_processed += 1
 
@@ -10198,7 +10805,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     exact_claims=_tageskurs_pnl_adj_claims)
                 if category == 'STK' else 0.0
             )
-            pnl_before_tageskurs_raw = pnl_raw - pnl_stillhalter_adjustment_raw
+            pnl_before_tageskurs_raw = (pnl_raw - pnl_stillhalter_adjustment_raw
+                                        - transfer_lot_adjustment_raw)
             # TTAX steckt in EUR schon im Pool-Ergebnis der Trade-Zeile
             # (§20 Abs. 4 EStG), aber nicht im Lot-PnL. Nur für die
             # Bruttozuordnung, nicht für die Kursdifferenz.
@@ -10316,6 +10924,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             if is_partnership_lot and isin:
                 _tageskurs_partnership_groups[group_key] = isin
             if (abs(pnl_stillhalter_adjustment_raw) > 1e-9
+                    or abs(transfer_lot_adjustment_raw) > 1e-9
                     or abs(transaction_tax_eur) > 1e-9):
                 _tageskurs_adjusted_groups.add(group_key)
 
@@ -10816,7 +11425,14 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 if event['withheld'] or event['refunded']
             ],
             "long_option_bases": _open_long_option_bases(
-                trades, base_currency, usd_to_eur_rates, to_eur),
+                trades, base_currency, usd_to_eur_rates, to_eur,
+                option_transfers['longs_in'] + [
+                    t for t in option_transfers['outs'] if t['buySell'] == 'SELL']),
+            "account_ids": [account_id] if account_id else [],
+            "option_transfers_in": option_transfers_in,
+            "option_transfer_assignments": option_transfer_assignments,
+            "transfer_premium_correction_eur": transfer_premium_correction_eur,
+            "transfer_zufluss_details": transfer_zufluss_details,
             "prior_zufluss_correction_eur": prior_zufluss_correction_eur,
             "prior_zufluss_details": prior_zufluss_details,
             "zufluss_unmatched": zufluss_unmatched,

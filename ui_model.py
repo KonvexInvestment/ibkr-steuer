@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 24  # USD-Konto: FX-Sektion ungeklärt statt Dollar-Sicht.
+SCHEMA_VERSION = 25  # Optionsüberträge: Prämie beim abgebenden Konto.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 7  # Vorschau: Schätzung trotz FX-Lücke, mit Vorbehalt.
+VIEW_SCHEMA_VERSION = 8  # Hinweise und Export zu Optionsüberträgen.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -748,6 +748,127 @@ def _notice(notice_id, cls, severity, title, body, target, count=1,
     }
 
 
+def _option_transfer_notices(report, audit):
+    """Hinweise zu Optionsüberträgen zwischen Konten (Sektion Transfers).
+
+    Gezeigt werden Überträge des Steuerjahres und Glattstellungen
+    übertragener Shorts im Steuerjahr. Ein Long-Übertrag aus einem Vorjahr
+    ändert nichts: IBKR führt die Kaufkosten fort.
+    """
+    year = str(report.get('tax_year') or '')
+    transfers = [t for t in audit.get('option_transfers_in', []) or []
+                 if (t.get('transfer_date') or '')[:4] == year]
+    corrections = audit.get('transfer_zufluss_details', []) or []
+    assignments = audit.get('option_transfer_assignments', []) or []
+    if not (transfers or corrections or assignments):
+        return []
+    notices = []
+    shorts = [t for t in transfers if t.get('side') == 'short']
+    if transfers or corrections:
+        sources = sorted({t.get('from_account') or '?' for t in transfers}
+                         | {c.get('from_account') or '?' for c in corrections})
+        parts = []
+        if transfers:
+            parts.append(
+                f"{len(transfers)} Optionsposition(en) im Steuerjahr von "
+                f"{', '.join(sources)} übertragen, davon {len(shorts)} Short. "
+                "IBKR führt die Kostenbasis fort, bei Long-Positionen bleibt "
+                "das Ergebnis damit unverändert.")
+        if shorts or corrections:
+            parts.append(
+                "Bei einem übertragenen Short ist die Prämie beim abgebenden "
+                "Konto zugeflossen und im Verkaufsjahr zu versteuern, im "
+                "Ergebnis jenes Kontos. Ein Rückkauf hier enthält sie im "
+                "Ergebnis noch einmal; der Rechner zieht sie ab, es zählt nur "
+                "der Rückkaufpreis. Das setzt voraus, dass beide Konten "
+                "derselben steuerpflichtigen Person gehören.")
+        if corrections:
+            total = sum(float(c.get('premium_eur') or 0) for c in corrections)
+            parts.append(f"Im Steuerjahr {len(corrections)} Glattstellung(en) "
+                         f"übertragener Shorts, {total:,.2f} EUR Prämie "
+                         "herausgerechnet.")
+        notices.append(_notice(
+            'option_transfers', 'transparenz', 'normal',
+            'Optionsüberträge zwischen Konten', ' '.join(parts),
+            'rechenwege', len(transfers) or len(corrections),
+            transfers or corrections,
+        ))
+
+    # Prämie im Steuerjahr beim abgebenden Konto zugeflossen, dessen Export
+    # aber nicht in der Berechnung: dieser Zufluss fehlt in Zeile 19.
+    uploaded = set(audit.get('account_ids', []) or [])
+    missing = [t for t in shorts
+               if (t.get('from_account') or '') not in uploaded
+               and (t.get('open_date') or '')[:4] == year]
+    if missing:
+        absent = sorted({t.get('from_account') or '?' for t in missing})
+        unproven = sum(1 for t in missing if t.get('open_estimated'))
+        notices.append(_notice(
+            'option_transfer_source_missing', 'prueffall', 'normal',
+            'Prämien beim abgebenden Konto nicht berechnet',
+            f"{len(missing)} übertragene Short-Position(en) wurden {year} bei "
+            f"{', '.join(absent)} eröffnet"
+            + (f" (bei {unproven} ist der Eröffnungstag nicht belegt, angesetzt "
+               "ist der Übertragstag)" if unproven else "")
+            + f". Ihre Prämien sind dort zugeflossen und gehören in die Steuer "
+            f"{year}, sind in dieser Berechnung aber nicht enthalten, auch nicht "
+            "in der Steuervorschau. Lösung: den Export des abgebenden Kontos mit "
+            "hochladen. Liegt das abgebende Depot außerhalb von IBKR, ergeben "
+            "sich die Prämien aus dessen Unterlagen.",
+            'prueffaelle', len(missing), missing,
+        ))
+
+    # Geschätzt heißt: Übertragstag und dessen Kurs statt Eröffnung. Das
+    # wirkt nur auf die Kaufkosten eines Longs in der Vorschau; Shorts gehen
+    # dort mit Prämie 0 ein, und ihre Korrektur hängt nicht am Eröffnungskurs.
+    estimated = [t for t in transfers
+                 if t.get('side') == 'long' and t.get('cost_known')
+                 and (t.get('open_estimated') or t.get('fx_estimated'))]
+    if estimated:
+        notices.append(_notice(
+            'option_transfer_estimated', 'prueffall', 'normal',
+            'Übertrag ohne Lot-Angaben',
+            f"Für {len(estimated)} übertragene Long-Option(en) fehlen "
+            "Eröffnungstag oder Tageskurs je Lot. Angesetzt sind Übertragstag "
+            "und Kurs der Übertragszeile; die Kaufkosten in der Steuervorschau "
+            "sind damit nur geschätzt. Lösung: die Flex Query mit der Sektion "
+            "Transfers samt Lot-Angaben und Currency Rates neu exportieren.",
+            'prueffaelle', len(estimated), estimated,
+        ))
+
+    # Abgezogen ist dann die Kostenbasis der Übertragszeile; die Closed-Lot-
+    # Zeile bleibt mit ihrer Prämie in der Tageskurs-Korrektur.
+    unmatched = [c for c in corrections if c.get('lot_unmatched')]
+    if unmatched:
+        notices.append(_notice(
+            'option_transfer_lot_unmatched', 'prueffall', 'normal',
+            'Übertragener Short: Closed Lot nicht zugeordnet',
+            f"Bei {len(unmatched)} Glattstellung(en) übertragener Shorts "
+            "passt keine Closed-Lot-Zeile zu Eröffnungstag und Kostenbasis "
+            "des Übertrags. Abgezogen ist die Kostenbasis aus dem Übertrag. "
+            "Hat IBKR einen anderen Lot geschlossen, weichen das Ergebnis und "
+            "die Tageskurs-Korrektur der Glattstellung ab. Bitte die Closed "
+            "Lots der Glattstellung mit dem Übertrag abgleichen.",
+            'prueffaelle', len(unmatched), unmatched,
+        ))
+
+    if assignments:
+        syms = ", ".join(str(a.get('symbol') or '?') for a in assignments)
+        notices.append(_notice(
+            'option_transfer_assigned', 'prueffall', 'kritisch',
+            'Übertragene Short-Option angedient',
+            f"{len(assignments)} Andienung(en) übertragener Short-Optionen: "
+            f"{syms}. IBKR bucht die beim abgebenden Konto zugeflossene Prämie "
+            "in das Geschäft mit dem Basiswert, beim Put in die "
+            "Anschaffungskosten, beim Call in den Veräußerungserlös. Das "
+            "Ergebnis des Basiswerts kann sie damit noch einmal enthalten; bei "
+            "übertragenen Shorts trennt der Rechner sie nicht verlässlich "
+            "heraus. Bitte das Ergebnis des Basiswerts prüfen.",
+            'prueffaelle', len(assignments), assignments,
+        ))
+    return notices
+
+
 def fx_review_note(report):
     """Gemeinsame Erklaerung fuer FX-Sektion, Prueffaelle und Exporte."""
     issues = report.get('fx_unresolved') or []
@@ -909,9 +1030,13 @@ def collect_notices(report, context=None):
             f"{len(zufluss_unmatched)} Glattstellung(en) ohne Eröffnungs-SELL: "
             f"{syms}. Ohne das Vorjahres-XML wird die Prämie doppelt "
             "versteuert (Verkaufsjahr und Schließungsjahr). Lösung: "
-            "Vorjahres-XML hochladen.",
+            "Vorjahres-XML hochladen. Kam die Position per Depotübertrag aus "
+            "einem anderen Konto, in der Flex Query die Sektion Transfers "
+            "aktivieren und den Export des abgebenden Kontos mit hochladen.",
             'prueffaelle', len(zufluss_unmatched), zufluss_unmatched,
         ))
+
+    notices.extend(_option_transfer_notices(report, audit))
 
     # C;O-Verkauf (schließt einen Long und eröffnet zugleich einen Short),
     # dessen Aufteilung weder Lots noch IBKRs cost/fifoPnlRealized belegen.
