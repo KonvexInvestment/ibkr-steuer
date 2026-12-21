@@ -760,6 +760,67 @@ def test_base_currency_conflict_is_found_without_account_information():
     assert 'snapshot' not in at.session_state
 
 
+TRANSFERRED_STOCK_BODY = """
+      <Trades>
+        <Trade accountId="U902" assetCategory="STK" subCategory="COMMON" symbol="XSTK" description="X STOCK" conid="555" isin="US0000005550" tradeID="t9" transactionID="e9" reportDate="2025-10-01" tradeDate="2025-10-01" dateTime="2025-10-01 10:00:00" buySell="SELL" openClose="C" openCloseIndicator="C" quantity="-10" tradePrice="100" closePrice="100" proceeds="1000" cost="-900" fifoPnlRealized="100" fxRateToBase="0.85" ibCommission="0" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
+        <Trade accountId="U902" assetCategory="STK" subCategory="COMMON" symbol="XSTK" description="X STOCK" conid="555" isin="US0000005550" tradeID="" transactionID="l9" reportDate="2025-10-01" tradeDate="2025-10-01" dateTime="2025-10-01 10:00:00" openDateTime="2024-07-01 10:00:00" buySell="SELL" quantity="10" cost="900" fifoPnlRealized="100" fxRateToBase="0.85" currency="USD" multiplier="1" levelOfDetail="CLOSED_LOT" />
+      </Trades>
+      <ConversionRates>
+        <ConversionRate reportDate="2025-08-01" fromCurrency="USD" toCurrency="EUR" rate="0.88" />
+        <ConversionRate reportDate="2025-10-01" fromCurrency="USD" toCurrency="EUR" rate="0.85" />
+      </ConversionRates>
+"""
+
+
+def _rates_only_xml(account, rates, currency="EUR"):
+    body = "<ConversionRates>" + "".join(
+        f'<ConversionRate reportDate="{day}" fromCurrency="USD" '
+        f'toCurrency="EUR" rate="{rate}" />' for day, rate in rates
+    ) + "</ConversionRates>"
+    return make_xml(body=body, from_date="2024-01-01", to_date="2024-12-31",
+                    account=account).replace(
+        'currency="EUR"', f'currency="{currency}"')
+
+
+def test_transferred_stock_uses_purchase_day_rate_of_other_account():
+    """Eine per Depotübertrag gekommene Aktie behält ihren Kauftag. Dessen
+    Tageskurs hat nur der Export des abgebenden Kontos; die Kontoberechnung
+    nimmt ihn von dort, auch wenn dieses Konto außerhalb des Steuerjahres
+    liegt. Ein Konto mit anderer Basiswährung liefert keine Kurse."""
+    receiving = ("empfang_2025.xml",
+                 make_xml(body=TRANSFERRED_STOCK_BODY, account="U902"))
+
+    def lot_and_final(files):
+        at = run_app(make_dataset(files))
+        assert_no_exception(at, "übertragene Aktie")
+        payload = at.session_state['snapshot']['payload']
+        lot, = payload['reports'][0]['fx_correction_details']
+        final = ui_model.build_final_values(payload['merged'],
+                                            ui_model.default_toggles())
+        notices = {n['id'] for n in ui_model.collect_notices(payload['merged'])}
+        return lot, final, notices
+
+    # Allein: Kurs vom Beginn der eigenen Reihe als Ersatz, Prüffall.
+    lot, final, notices = lot_and_final([receiving])
+    assert lot['fx_open_substitute_date'] == '2025-08-01', lot
+    assert abs(final['zeile_19'] - (1000 * .85 - 900 * .88)) < 1e-6, final['zeile_19']
+    assert 'tageskurs_kaufkurs_ersatz' in notices
+
+    # Mit dem Export des abgebenden Kontos (2024) und einem USD-Konto, dessen
+    # abweichender Kurs am Kauftag nicht übernommen werden darf.
+    lot, final, notices = lot_and_final([
+        ("usd_2024.xml", _rates_only_xml("U903", [("2024-07-01", "0.5")], "USD")),
+        ("abgabe_2024.xml", _rates_only_xml("U901", [("2024-07-01", "0.93"),
+                                                     ("2025-10-01", "0.99")])),
+        receiving,
+    ])
+    assert lot['fx_open_substitute_date'] == '', lot
+    assert lot['fx_open'] == 0.93 and lot['fx_close'] == 0.85, lot
+    # 1.000 USD × 0,85 − 900 USD × 0,93; der eigene Kurs des Verkaufstags gilt.
+    assert abs(final['zeile_19'] - (1000 * .85 - 900 * .93)) < 1e-6, final['zeile_19']
+    assert 'tageskurs_kaufkurs_ersatz' not in notices
+
+
 def test_partnership_trade_is_included_in_topf2_with_notice_and_export():
     uso_xml = make_xml().replace(
         'symbol="FAKE" description="FAKE ETF" conid="2" '
@@ -1488,6 +1549,7 @@ if __name__ == '__main__':
         test_overlapping_periods_are_a_hard_error,
         test_base_currency_check_derives_missing_account_information,
         test_base_currency_conflict_is_found_without_account_information,
+        test_transferred_stock_uses_purchase_day_rate_of_other_account,
         test_partnership_trade_is_included_in_topf2_with_notice_and_export,
         test_future_option_assignment_is_transparent_in_ui,
         test_transaction_tax_daily_aggregate_is_transparent_in_ui,

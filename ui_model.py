@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 25  # Optionsüberträge: Prämie beim abgebenden Konto.
+SCHEMA_VERSION = 26  # Tageskurse aller hochgeladenen Konten je Kontoberechnung.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 8  # Hinweise und Export zu Optionsüberträgen.
 
@@ -1171,7 +1171,10 @@ def collect_notices(report, context=None):
             f"verfügbaren Kurs an ({rate_text}). Das kann das Ergebnis "
             "dieser Positionen deutlich verschieben, bei starken "
             "Kursbewegungen bis zum Wechsel von Gewinn zu Verlust. Lösung: "
-            "das XML des Jahres der Eröffnung zusätzlich hochladen.",
+            "das XML des Jahres der Eröffnung zusätzlich hochladen; kam "
+            "die Position per Depotübertrag aus einem anderen Konto, "
+            "genügt dessen XML aus diesem Jahr, sofern es dieselbe "
+            "Basiswährung hat.",
             'prueffaelle', len(substituted),
             [{'symbol': lot.get('symbol', ''), 'isin': lot.get('isin', ''),
               'eroeffnung': (lot.get('fx_open_date') or '')[:10],
