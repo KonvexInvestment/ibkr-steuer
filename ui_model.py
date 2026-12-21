@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 26  # Tageskurse aller hochgeladenen Konten je Kontoberechnung.
+SCHEMA_VERSION = 27  # Prüffall: übertragene Aktien aus Put-Andienungen.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 9  # Zufluss-Schalter auch für Vorjahres-Glattstellungen.
+VIEW_SCHEMA_VERSION = 10  # Beträge in Hinweisen in deutscher Schreibweise.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -758,6 +758,11 @@ def apply_variante_b(values):
 NOTICE_CLASSES = ('prueffall', 'transparenz', 'fehler')
 
 
+# Schreibweise aller Beträge in Hinweisen (Definition im Kern, weil auch dessen
+# KAP-INV-Warnungen in die Oberfläche laufen).
+fmt_de = calculate_tax_report.fmt_de
+
+
 def _notice(notice_id, cls, severity, title, body, target, count=1,
             data=None):
     return {
@@ -816,11 +821,11 @@ def _zufluss_off_notice(report, ctx):
     if prior:
         parts.append(
             f"{len(prior)} Position(en) aus Glattstellungen mit "
-            f"{audit.get('prior_zufluss_correction_eur', 0):,.2f} EUR")
+            f"{fmt_de(audit.get('prior_zufluss_correction_eur', 0))} EUR")
     if cross:
         parts.append(
             f"{len(cross)} Andienung(en) mit "
-            f"{audit.get('cross_year_premium_eur', 0):,.2f} EUR")
+            f"{fmt_de(audit.get('cross_year_premium_eur', 0))} EUR")
     body = (
         "Vergleichsrechnung: Prämien aus Optionsverkäufen früherer Jahre "
         "bleiben im Steuerjahr (" + " und ".join(parts) + "). Nach BMF "
@@ -894,7 +899,7 @@ def _option_transfer_notices(report, audit):
         if corrections:
             total = sum(float(c.get('premium_eur') or 0) for c in corrections)
             parts.append(f"Im Steuerjahr {len(corrections)} Glattstellung(en) "
-                         f"übertragener Shorts, {total:,.2f} EUR Prämie "
+                         f"übertragener Shorts, {fmt_de(total)} EUR Prämie "
                          "herausgerechnet.")
         notices.append(_notice(
             'option_transfers', 'transparenz', 'normal',
@@ -976,6 +981,53 @@ def _option_transfer_notices(report, audit):
             'prueffaelle', len(assignments), assignments,
         ))
     return notices
+
+
+def _transferred_assignment_notice(audit):
+    """Prüffall: verkaufte Aktien aus der Put-Andienung eines anderen Kontos.
+
+    Nur gemeldet, nicht korrigiert (calculate_tax_report.
+    _transferred_assignment_sales).
+    """
+    sales = audit.get('transferred_assignment_sales', []) or []
+    if not sales:
+        return None
+
+    def listed(field):
+        return ", ".join(sorted({str(s.get(field) or '?') for s in sales}))
+
+    premiums = Counter()
+    unknown = 0
+    for sale in sales:
+        if sale.get('premium_raw') is None:
+            unknown += 1
+        else:
+            premiums[sale.get('currency') or '?'] += sale['premium_raw']
+    amount = ""
+    if premiums:
+        amount = ", zusammen rund " + " und ".join(
+            f"{fmt_de(value)} {currency}"
+            for currency, value in sorted(premiums.items()))
+    if unknown:
+        amount += (f" (bei {unknown} Position(en) lässt sich der Betrag nicht "
+                   "bestimmen)")
+    return _notice(
+        'transferred_assigned_stock', 'prueffall', 'kritisch',
+        'Übertragene Aktien aus Put-Andienung verkauft',
+        f"{len(sales)} Verkaufsposition(en) ({listed('symbol')}) im Konto "
+        f"{listed('account_id')} stammen aus einer Put-Andienung im Konto "
+        f"{listed('from_account')}, offenbar nach einem Depotübertrag. IBKR "
+        "führt die Kostenbasis fort, die um die Optionsprämie gemindert ist. "
+        "Die Prämie gehört beim abgebenden Konto als Stillhalterprämie in das "
+        "Jahr des Optionsverkaufs und steckt im Veräußerungsergebnis noch "
+        f"einmal{amount}. Der Rechner korrigiert das nicht automatisch. Bitte "
+        "die Andienung mit dem Verkauf abgleichen und das Ergebnis "
+        "gegebenenfalls um die Prämie in EUR mindern: mit Tageskurs-Methode zum "
+        "Kurs des Andienungstags, sonst zum Kurs des Verkaufs. Bei Aktien "
+        "betrifft das Zeile 19 und Zeile 20 oder 23, bei Fonds die "
+        "Veräußerungswerte der Anlage KAP-INV vor Teilfreistellung.",
+        'prueffaelle', len(sales), sales,
+    )
 
 
 def fx_review_note(report):
@@ -1151,6 +1203,10 @@ def collect_notices(report, context=None):
 
     notices.extend(_option_transfer_notices(report, audit))
 
+    transferred_assignments = _transferred_assignment_notice(audit)
+    if transferred_assignments:
+        notices.append(transferred_assignments)
+
     # C;O-Verkauf (schließt einen Long und eröffnet zugleich einen Short),
     # dessen Aufteilung weder Lots noch IBKRs cost/fifoPnlRealized belegen.
     close_open = audit.get('option_close_open_unresolved', []) or []
@@ -1179,7 +1235,7 @@ def collect_notices(report, context=None):
             'unrouted_asset_categories', 'prueffall', 'kritisch',
             'Instrumente ohne Steuertopf',
             f"{len(unrouted)} Instrumentenkategorie(n) ({cats}) mit Saldo "
-            f"{total:,.2f} EUR sind in keiner Zeile der Anlage KAP enthalten "
+            f"{fmt_de(total)} EUR sind in keiner Zeile der Anlage KAP enthalten "
             "und müssen manuell nachgetragen werden. Die Trades stehen im "
             "Excel-Export im Block 'Nicht zugeordnet'.",
             'prueffaelle', len(unrouted), unrouted,
@@ -1222,7 +1278,7 @@ def collect_notices(report, context=None):
                 "Fondsverkäufen zuordnen: Die Prämie bleibt im "
                 "Veräußerungsergebnis enthalten und wird zusätzlich als "
                 "Stillhalterprämie versteuert. Betroffen sind bis zu "
-                f"{put_nosell:,.2f} EUR Prämie; Zeilen 19 bis 23 "
+                f"{fmt_de(put_nosell)} EUR Prämie; Zeilen 19 bis 23 "
                 "und KAP-INV sind nicht belastbar."
             )
         body += (
@@ -1333,7 +1389,7 @@ def collect_notices(report, context=None):
         ranked = sorted(groups.items(), key=lambda kv: -abs(kv[1]))
         before = f"vor {report.get('tax_year')}" if report.get('tax_year') else '?'
         listed = '; '.join(
-            f"{name} {year or before}: {amount:+,.2f} EUR"
+            f"{name} {year or before}: {fmt_de(amount, signed=True)} EUR"
             for (name, year), amount in ranked[:6])
         if len(ranked) > 6:
             listed += f"; {len(ranked) - 6} weitere"
@@ -1342,7 +1398,7 @@ def collect_notices(report, context=None):
             'Quellensteuer-Korrekturen für frühere Ausschüttungen',
             f"{len(prior_wht)} Buchung(en) korrigieren die ausländische "
             "Quellensteuer von Ausschüttungen früherer Jahre (Erstattungen "
-            f"{refunds:,.2f} EUR, Nachbelastungen {charges:,.2f} EUR; je "
+            f"{fmt_de(refunds)} EUR, Nachbelastungen {fmt_de(charges)} EUR; je "
             f"Wertpapier und Ausschüttungsjahr: {listed}). Angerechnet wird "
             "die Quellensteuer je Kapitalertrag; die Korrekturen gehören "
             "deshalb zur Anrechnung im Jahr der Ausschüttung und sind nicht "
@@ -1367,7 +1423,7 @@ def collect_notices(report, context=None):
             name = item.get('symbol') or item.get('isin') or '?'
             by_name[name] = by_name.get(name, 0.0) + item.get('amount_eur', 0)
         ranked = sorted(by_name.items(), key=lambda kv: -abs(kv[1]))
-        listed = '; '.join(f"{name}: {amount:+,.2f} EUR"
+        listed = '; '.join(f"{name}: {fmt_de(amount, signed=True)} EUR"
                            for name, amount in ranked[:6])
         if len(ranked) > 6:
             listed += f"; {len(ranked) - 6} weitere"
@@ -1402,11 +1458,11 @@ def collect_notices(report, context=None):
                 i.get('amount_eur', 0) for i in uncredited_lp_items
             )
             credit_sentence = (
-                f"{len(credited_items)} Buchung(en) (netto {credited_net:+,.2f} EUR) "
+                f"{len(credited_items)} Buchung(en) (netto {fmt_de(credited_net, signed=True)} EUR) "
                 "sind in Zeile 41 dieses Jahres verrechnet, bei Fonds im "
                 "Standardmodus nach Teilfreistellung. "
                 f"{len(uncredited_lp_items)} Buchung(en) auf "
-                f"US-Personengesellschaften (netto {uncredited_net:+,.2f} EUR) "
+                f"US-Personengesellschaften (netto {fmt_de(uncredited_net, signed=True)} EUR) "
                 "wurden wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile 41 "
                 "angerechnet."
             )
@@ -1426,7 +1482,7 @@ def collect_notices(report, context=None):
             'Quellensteuer-Korrektur ohne zugehörige Ausschüttung',
             f"{len(unresolved_wht)} Buchung(en) korrigieren die ausländische "
             "Quellensteuer von Ausschüttungen, die nicht im Export stehen "
-            f"(netto {net:+,.2f} EUR, positiv = Erstattung; {listed}). "
+            f"(netto {fmt_de(net, signed=True)} EUR, positiv = Erstattung; {listed}). "
             f"{coverage}. Die Ausschüttungen können deshalb in diesem Jahr "
             "außerhalb der Exporte gebucht sein, auch eine Ausschüttung vom "
             "Jahresende, die erst im Januar gebucht wurde, oder zu einem "
@@ -1450,9 +1506,9 @@ def collect_notices(report, context=None):
     non_fund_wht = float(report.get('withholding_tax_eur') or 0)
     line_41 = calculate_tax_report.get_kap_line_41_for_reporting(report)
     if surplus_funds or non_fund_wht < -0.005 or line_41 < -0.005:
-        parts = [f"{name}: {amount:,.2f} EUR" for name, amount in surplus_funds]
+        parts = [f"{name}: {fmt_de(amount)} EUR" for name, amount in surplus_funds]
         if non_fund_wht < -0.005:
-            parts.append(f"Nicht-Fonds gesamt: {non_fund_wht:,.2f} EUR")
+            parts.append(f"Nicht-Fonds gesamt: {fmt_de(non_fund_wht)} EUR")
         notices.append(_notice(
             'withholding_refund_surplus', 'prueffall',
             'kritisch' if line_41 < -0.005 else 'normal',
@@ -1460,7 +1516,7 @@ def collect_notices(report, context=None):
             "Im Steuerjahr wurde mehr ausländische Quellensteuer erstattet "
             f"als einbehalten ({'; '.join(parts)}). Der Überhang mindert "
             "die Anrechnung anderer Erträge"
-            + (f"; Zeile 41 wäre mit {line_41:,.2f} EUR negativ und so "
+            + (f"; Zeile 41 wäre mit {fmt_de(line_41)} EUR negativ und so "
                "nicht eintragbar" if line_41 < -0.005 else '')
             + ". Vermutlich gehört die Erstattung zu einer Ausschüttung, "
             "die nicht in diesem Export enthalten ist: aus einem früheren "
@@ -1493,7 +1549,7 @@ def collect_notices(report, context=None):
             'unhandled_activity_codes', 'prueffall', 'normal',
             'Cash-Buchungen ohne automatische Zuordnung',
             f"Buchungsarten ohne sichere automatische Behandlung ({codes}), "
-            f"Saldo {total:,.2f} EUR. Diese Beträge sind in keiner Zeile "
+            f"Saldo {fmt_de(total)} EUR. Diese Beträge sind in keiner Zeile "
             "enthalten; anhand der IBKR-Abrechnung manuell zuordnen."
             + reason_text,
             'prueffaelle', len(unhandled), unhandled,
@@ -1509,12 +1565,12 @@ def collect_notices(report, context=None):
         if ttax_applied:
             parts.append(
                 f"{ttax_applied} Buchung(en) über "
-                f"{transaction_tax.get('applied_eur', 0):,.2f} EUR wurden "
+                f"{fmt_de(transaction_tax.get('applied_eur', 0))} EUR wurden "
                 "im realisierten Ergebnis berücksichtigt"
             )
         if ttax_deferred:
             parts.append(
-                f"{transaction_tax.get('deferred_eur', 0):,.2f} EUR entfallen "
+                f"{fmt_de(transaction_tax.get('deferred_eur', 0))} EUR entfallen "
                 "noch auf offene Positionen"
             )
         if ttax_embedded:
@@ -1661,7 +1717,7 @@ def collect_notices(report, context=None):
             'kap_inv_paid_distributions', 'prueffall', 'normal',
             'Gezahlte Ausschüttungen (Short)',
             f"Gezahlte Dividenden/Ersatzzahlungen auf Short-Positionen "
-            f"({paid_total:,.2f} EUR) sind nicht in den Ausschüttungszeilen "
+            f"({fmt_de(paid_total)} EUR) sind nicht in den Ausschüttungszeilen "
             "enthalten; steuerliche Behandlung manuell prüfen.",
             'kap_inv', len(paid_details), paid_details,
         ))
@@ -1753,7 +1809,7 @@ def collect_notices(report, context=None):
         notices.append(_notice(
             'so_unknown_holding_period', 'prueffall', 'normal',
             'Anlage SO: Haltedauer nicht ermittelbar',
-            f"Für {so_unknown:,.2f} EUR kann die Haltedauer nicht bestimmt "
+            f"Für {fmt_de(so_unknown)} EUR kann die Haltedauer nicht bestimmt "
             "werden; die Positionen werden konservativ als steuerpflichtig "
             "behandelt. Lösung: XML des Kaufjahres als Historie hochladen.",
             'anlage_so',
@@ -1875,7 +1931,7 @@ def collect_notices(report, context=None):
             f"{len(future_corrections)} Andienung(en) von Future-Optionen: IBKR "
             "hatte die Stillhalterprämie in die Kostenbasis des gelieferten "
             "Futures eingebettet. Das realisierte Future-Ergebnis wurde um "
-            f"{total_eur:,.2f} EUR bereinigt, damit die Prämie nur einmal in "
+            f"{fmt_de(total_eur)} EUR bereinigt, damit die Prämie nur einmal in "
             "Topf 2 steht. Andienungsgebühren bleiben Anschaffungsnebenkosten "
             "des Futures. Details im Bereich Rechenwege.",
             'rechenwege', len(future_corrections), future_corrections,

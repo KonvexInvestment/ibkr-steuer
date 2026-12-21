@@ -821,6 +821,35 @@ def test_transferred_stock_uses_purchase_day_rate_of_other_account():
     assert 'tageskurs_kaufkurs_ersatz' not in notices
 
 
+def test_transferred_assigned_stock_is_a_review_case():
+    """Aktien aus einer Put-Andienung in einem anderen Konto (hier nur mit
+    Vorjahres-Export hochgeladen), nach dem Übertrag verkauft: Die Prämie
+    steckt noch einmal im Ergebnis. Prüffall mit Betrag, Werte unverändert."""
+    receiving = ("empfang_2025.xml",
+                 make_xml(body=TRANSFERRED_STOCK_BODY, account="U902"))
+    rates = _rates_only_xml("U901", [("2024-07-01", "0.93")])
+    # Strike 95 x 10 Stück, fortgeführte Basis 900: 50 USD Prämie.
+    assigned = rates.replace("<ConversionRates>", """<Trades>
+        <Trade accountId="U901" assetCategory="STK" symbol="XSTK" conid="555" transactionType="BookTrade" notes="A" buySell="BUY" openCloseIndicator="O" quantity="10" tradePrice="95" cost="950" proceeds="-950" fifoPnlRealized="0" fxRateToBase="0.93" currency="USD" levelOfDetail="EXECUTION" tradeID="a1" transactionID="l9" dateTime="2024-07-01 10:00:00" tradeDate="2024-07-01" reportDate="2024-07-01" />
+      </Trades><ConversionRates>""")
+    finals = []
+    for xml, expected in ((rates, False), (assigned, True)):
+        at = run_app(make_dataset([("abgabe_2024.xml", xml), receiving]),
+                     nav='prueffaelle')
+        assert_no_exception(at, "übertragene angediente Aktie")
+        merged = at.session_state['snapshot']['payload']['merged']
+        finals.append(ui_model.build_final_values(
+            merged, ui_model.default_toggles()))
+        found = [n for n in ui_model.collect_notices(merged)
+                 if n['id'] == 'transferred_assigned_stock']
+        assert bool(found) is expected, found
+        if expected:
+            assert 'zusammen rund 50,00 USD' in found[0]['body']
+            assert ('im Konto U902 stammen aus einer Put-Andienung im Konto '
+                    'U901') in all_markdown(at)
+    assert finals[0] == finals[1]
+
+
 def test_partnership_trade_is_included_in_topf2_with_notice_and_export():
     uso_xml = make_xml().replace(
         'symbol="FAKE" description="FAKE ETF" conid="2" '
@@ -1651,6 +1680,7 @@ if __name__ == '__main__':
         test_base_currency_check_derives_missing_account_information,
         test_base_currency_conflict_is_found_without_account_information,
         test_transferred_stock_uses_purchase_day_rate_of_other_account,
+        test_transferred_assigned_stock_is_a_review_case,
         test_partnership_trade_is_included_in_topf2_with_notice_and_export,
         test_future_option_assignment_is_transparent_in_ui,
         test_zufluss_toggle_covers_prior_year_closings,

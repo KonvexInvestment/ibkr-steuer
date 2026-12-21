@@ -57,6 +57,12 @@ def parse_date(date_str):
     return parse_ibkr_date(date_str)
 
 
+def fmt_de(value, decimals=2, signed=False):
+    """Zahl in deutscher Schreibweise (1.234,56); signed=True mit Pluszeichen."""
+    s = f"{value:{'+' if signed else ''},.{decimals}f}"
+    return s.replace(',', 'X').replace('.', ',').replace('X', '.')
+
+
 def safe_float(val, default=0.0):
     """Convert to float, returning default for empty strings or None."""
     if val is None or val == '':
@@ -782,12 +788,12 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
             d['paid_distribution_eur'] for d in negative_distribution_details
         )
         paid_isins = ', '.join(
-            f"{d['ticker']} ({d['paid_distribution_eur']:.2f} EUR)"
+            f"{d['ticker']} ({fmt_de(d['paid_distribution_eur'])} EUR)"
             for d in negative_distribution_details
         )
         warnings.append(
             'Gezahlte Dividenden/Ersatzzahlungen auf Short-Positionen '
-            f'({paid_total:.2f} EUR gesamt: {paid_isins}) sind keine '
+            f'({fmt_de(paid_total)} EUR gesamt: {paid_isins}) sind keine '
             'negativen Ausschüttungen und wurden NICHT in die '
             'Ausschüttungszeilen eingerechnet. Die steuerliche Behandlung '
             'gezahlter Ersatzzahlungen ist manuell zu prüfen.'
@@ -798,12 +804,12 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
             for d in reversal_without_distribution_details
         )
         reversal_isins = ', '.join(
-            f"{d['ticker']} ({d['reversal_remainder_eur']:.2f} EUR)"
+            f"{d['ticker']} ({fmt_de(d['reversal_remainder_eur'])} EUR)"
             for d in reversal_without_distribution_details
         )
         warnings.append(
             'Stornierte Ausschüttungen ohne zugehörige Ausschüttung im '
-            f'Steuerjahr ({reversal_total:.2f} EUR gesamt: {reversal_isins}) '
+            f'Steuerjahr ({fmt_de(reversal_total)} EUR gesamt: {reversal_isins}) '
             'wurden NICHT von den Ausschüttungszeilen abgezogen. Die '
             'ursprüngliche Ausschüttung liegt vermutlich in einem anderen '
             'Steuerjahr; die Zuordnung ist manuell zu prüfen.'
@@ -2676,6 +2682,58 @@ def _annotate_lot_split_factors(lots, split_index):
         if events:
             lot['_split_factor'] = factor
             lot['_split_events'] = events
+
+
+def _transferred_assignment_sales(closed_lots, assignments, tax_year,
+                                  account_id=''):
+    """Im Steuerjahr verkaufte Aktien-Lots aus Put-Andienungen anderer Konten.
+
+    Nach einem Depotübertrag führt IBKR die Kostenbasis fort. Bei angedienten
+    Aktien ist sie um die Prämie gemindert, die beim abgebenden Konto als
+    Stillhalterprämie zählt; das Ergebnis des Verkaufs enthält sie noch einmal.
+    Das ist ein Prüffall, keine Korrektur.
+
+    ``assignments``: Käufe aus Put-Andienungen der übrigen hochgeladenen Konten
+    (extract_ibkr_data.extract_put_assignment_purchases). Zuordnung nur über
+    die ``transactionID`` des Kaufs: Das CLOSED_LOT trägt sie auch nach einem
+    Übertrag und nach einem Split mit neuer conid. Ein Lot ohne ID stammt aus
+    keiner IBKR-Andienung.
+
+    ``premium_raw`` ist Strike minus Kostenbasis in Handelswährung. None ohne
+    Strike, Kostenbasis oder belegtes Split-Verhältnis und wenn der Betrag
+    nicht zwischen null und dem halben Strike liegt: Dann passt die Stückzahl
+    nicht, etwa weil nur das abgebende Konto einen Split gebucht hat. Reine
+    Funktion.
+    """
+    purchases = {a['transactionID']: a for a in assignments
+                 if a.get('transactionID')}
+    sales = []
+    for lot in closed_lots:
+        purchase = purchases.get(lot.get('transactionID') or '')
+        shares = safe_float(lot.get('quantity'))
+        sold = parse_date(lot.get('reportDate') or lot.get('dateTime'))
+        if (not purchase or lot.get('assetCategory') != 'STK' or shares <= 0
+                or not sold or sold.year != tax_year):
+            continue
+        premium = None
+        # Andienung in Stückzahlen vor einem Split, Lot danach.
+        factor = lot.get('_split_factor', 1.0)
+        if factor and lot.get('cost') not in ('', None):
+            at_strike = safe_float(purchase.get('tradePrice')) * shares / factor
+            embedded = at_strike - safe_float(lot['cost'])
+            if 0 < embedded < at_strike / 2:
+                premium = embedded
+        sales.append({
+            'account_id': account_id,
+            'symbol': lot.get('symbol') or purchase.get('symbol') or '',
+            'from_account': purchase.get('accountId') or '',
+            'assignment_date': (lot.get('openDateTime') or '')[:10],
+            'sale_date': sold.isoformat(),
+            'quantity': shares,
+            'premium_raw': premium,
+            'currency': lot.get('currency') or purchase.get('currency') or '',
+        })
+    return sales
 
 
 def _split_event_summary(events):
@@ -6806,6 +6864,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     stock_split_index = _build_stock_split_index(corporate_action_rows)
     tbill_maturity_lots = _tbill_maturity_lots(corporate_action_rows, tax_year)
     _annotate_lot_split_factors(_alias_closed_lots, stock_split_index)
+    # Aktien aus der Put-Andienung eines anderen Kontos (nur im Upload mit
+    # mehreren Konten bekannt): Prämie steckt noch im Verkauf, Prüffall.
+    transferred_assignment_sales = _transferred_assignment_sales(
+        _alias_closed_lots,
+        load_csv(os.path.join(ib_tax_dir, 'other_account_put_assignments.csv')),
+        tax_year, account_id)
     # C;O-Options-Ausführungen: geschlossene Menge aus ihren Lots.
     _annotate_close_open_lot_quantities(trades, _alias_closed_lots)
     # Transparenz: jede Andienungskorrektur, die über einen Split umgerechnet
@@ -11437,6 +11501,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "account_ids": [account_id] if account_id else [],
             "option_transfers_in": option_transfers_in,
             "option_transfer_assignments": option_transfer_assignments,
+            "transferred_assignment_sales": transferred_assignment_sales,
             "transfer_premium_correction_eur": transfer_premium_correction_eur,
             "transfer_zufluss_details": transfer_zufluss_details,
             "prior_zufluss_correction_eur": prior_zufluss_correction_eur,

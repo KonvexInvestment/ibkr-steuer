@@ -17,6 +17,7 @@ Deckt ab (PLAN.md Revision 6):
 
 import copy
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -464,7 +465,7 @@ def test_zufluss_off_notice_only_when_switched_off():
         report, {'zufluss_on': False})}
     notice = notices['zufluss_off']
     assert notice['class'] == 'transparenz'
-    assert '1 Position(en) aus Glattstellungen mit 25.00 EUR' in notice['body']
+    assert '1 Position(en) aus Glattstellungen mit 25,00 EUR' in notice['body']
     assert 'BMF Rn. 25 und 33' in notice['body']
     assert '§ 153 Abs. 1 AO' in notice['body']
     assert '\u2014' not in notice['body']
@@ -761,6 +762,9 @@ def full_trigger_report():
                  'transfer_date': '2025-12-04', 'lot_unmatched': True}],
             'option_transfer_assignments': [
                 {'symbol': 'HHH', 'from_account': 'U1', 'quantity': 1}],
+            'transferred_assignment_sales': [
+                {'symbol': 'JJJ', 'from_account': 'U1', 'quantity': 100,
+                 'premium_raw': 200.0, 'currency': 'USD'}],
         },
     )
 
@@ -809,7 +813,7 @@ NOTICE_REGISTRY = {
     'withholding_year_unresolved',
     'option_transfers', 'option_transfer_source_missing',
     'option_transfer_estimated', 'option_transfer_lot_unmatched',
-    'option_transfer_assigned',
+    'option_transfer_assigned', 'transferred_assigned_stock',
 }
 
 
@@ -832,6 +836,8 @@ def test_collect_notices_registry_is_complete():
     for n in ui_model.collect_notices(report, ctx):
         assert n['class'] in ui_model.NOTICE_CLASSES
         assert n['severity'] in ('kritisch', 'normal')
+        # Beträge in deutscher Schreibweise (ui_model.fmt_de)
+        assert not re.search(r'\.\d{2} (EUR|USD)', n['body']), n['body']
 
 
 def test_builders_do_not_mutate_inputs():
@@ -1029,7 +1035,7 @@ def test_closed_lots_missing_is_critical_with_put_assignments():
               ui_model.collect_notices(with_puts)}['closed_lots_missing']
     assert notice['severity'] == 'kritisch'
     assert '1 Put-Andienung' in notice['body']
-    assert '1,234.50 EUR' in notice['body']
+    assert '1.234,50 EUR' in notice['body']
     calls_only = make_report(audit={
         'closed_lot_coverage': coverage,
         'stillhalter_details': [{'putCall': 'C'}],
@@ -1073,7 +1079,7 @@ def test_withholding_year_unresolved_is_flagged():
     found = notice(make_report(audit={'withholding_year_unresolved': items}))
     assert found['class'] == 'prueffall' and found['severity'] == 'normal'
     assert found['count'] == 2
-    assert 'FUNDB: +1.00 EUR' in found['body']
+    assert 'FUNDB: +1,00 EUR' in found['body']
     assert 'Zeile 41 dieses Jahres verrechnet' in found['body']
     assert 'erst ab 01.04.2025 lückenlos ab' in found['body']
     assert 'nicht bekannt' not in found['body']
@@ -1097,8 +1103,8 @@ def test_prior_year_withholding_without_dated_year_reads_before_tax_year():
          'distribution_year': 2024}]})
     body = {n['id']: n for n in ui_model.collect_notices(report)}[
         'prior_year_withholding']['body']
-    assert 'FUNDC vor 2025: +1.26 EUR' in body
-    assert 'FUNDD 2024: +3.00 EUR' in body
+    assert 'FUNDC vor 2025: +1,26 EUR' in body
+    assert 'FUNDD 2024: +3,00 EUR' in body
 
 
 def test_partnership_notice_is_non_blocking_and_summary_respects_tageskurs():
@@ -1153,8 +1159,8 @@ def test_unresolved_wht_notice_distinguishes_uncredited_partnership_rows():
     ]})
     mixed_body = {n['id']: n for n in ui_model.collect_notices(mixed)}[
         'withholding_year_unresolved']['body']
-    assert '1 Buchung(en) (netto +5.00 EUR) sind in Zeile 41' in mixed_body
-    assert '1 Buchung(en) auf US-Personengesellschaften (netto +4.00 EUR) wurden' in mixed_body
+    assert '1 Buchung(en) (netto +5,00 EUR) sind in Zeile 41' in mixed_body
+    assert '1 Buchung(en) auf US-Personengesellschaften (netto +4,00 EUR) wurden' in mixed_body
 
 
 def test_preview_uses_adjusted_pools_once_and_preserves_export():
