@@ -410,8 +410,9 @@ def extract_fx_multi_xml(xml_files, output_dir):
 
     Single tax-year XML: the latest XML is used for standard sections.
     Split tax-year XMLs: all XMLs touching the latest year are fully merged.
-    Prior-year XMLs only contribute trades, FX transactions, ConversionRates and
-    CorporateActions for FIFO lot history and Stillhalter matching across years.
+    Prior-year XMLs only contribute trades, FX transactions, ConversionRates,
+    CorporateActions and option transfers for FIFO lot history and Stillhalter
+    matching across years.
     """
     if not xml_files:
         return
@@ -760,7 +761,7 @@ def extract_fx_multi_xml(xml_files, output_dir):
 def extract_quarterly_xmls(xml_files, output_dir):
     """Merge multiple quarterly XMLs (same account, same year) into combined CSVs.
 
-    Unlike extract_fx_multi_xml (which only merges trades + FX from history),
+    Unlike extract_fx_multi_xml (which takes only selected sections from history),
     this merges ALL sections from all XMLs for same-year quarterly exports.
     """
     if not xml_files:
