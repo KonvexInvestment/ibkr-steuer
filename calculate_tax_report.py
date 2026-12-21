@@ -63,6 +63,14 @@ def fmt_de(value, decimals=2, signed=False):
     return s.replace(',', 'X').replace('.', ',').replace('X', '.')
 
 
+def _so_one_year_later(open_date):
+    """Use the same March 1 fallback for leap-day purchases in both lot paths."""
+    try:
+        return open_date.replace(year=open_date.year + 1)
+    except ValueError:
+        return open_date.replace(year=open_date.year + 1, month=3, day=1)
+
+
 def safe_float(val, default=0.0):
     """Convert to float, returning default for empty strings or None."""
     if val is None or val == '':
@@ -11129,12 +11137,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
                 if open_dt:
                     # §23 EStG: > 1 year holding = tax free
-                    try:
-                        one_year_later = open_dt.replace(year=open_dt.year + 1)
-                    except ValueError:
-                        # Feb 29 → Mar 1 fallback
-                        one_year_later = open_dt.replace(year=open_dt.year + 1, day=28) + timedelta(days=1)
-                    is_tax_free = close_dt > one_year_later
+                    is_tax_free = close_dt > _so_one_year_later(open_dt)
                 else:
                     is_tax_free = False  # conservative: taxable if unknown
 
@@ -11229,11 +11232,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         if lot['remaining'] <= 0:
                             continue
                         match = min(lot['remaining'], remaining_sell)
-                        try:
-                            one_year_later = lot['date'].replace(year=lot['date'].year + 1)
-                        except ValueError:
-                            one_year_later = lot['date'].replace(year=lot['date'].year + 1, day=28)
-                        if sell_date > one_year_later:
+                        if sell_date > _so_one_year_later(lot['date']):
                             matched_tax_free += match
                         else:
                             matched_taxable += match
