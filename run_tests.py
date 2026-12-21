@@ -71,6 +71,7 @@ SYNTHETIC_TESTS = [
     ("FX-USD-Basiskonto", "tests/test_fx_usd_base.py"),
     ("Options-Event-Sammlung", "tests/test_option_event_collection.py"),
     ("Options-Eroeffnung-Schliessung", "tests/test_option_open_close_indicator.py"),
+    ("Options-Uebertraege-zwischen-Konten", "tests/test_option_transfers.py"),
     ("Tageskurs-Korrektur-Maps", "tests/test_tageskurs_adjustment_maps.py"),
     ("T-Bill-Faelligkeit-Tageskurs", "tests/test_tbill_maturity.py"),
     ("Underlying-Symbol-Aliasse", "tests/test_underlying_symbol_matching.py"),

@@ -472,6 +472,18 @@ def build_context(accounts, reports):
                         f"{account} · {label}: Eröffnungsverkauf nicht belegt. "
                         "Die Prämie fehlt womöglich in der Schätzung. Bitte Trades "
                         "und ggf. Vorjahres-XML ergänzen.")
+        # Prämie eines übertragenen Shorts ist beim abgebenden Konto
+        # zugeflossen. Fehlt dessen Export, fehlt sie auch in der Schätzung.
+        absent = Counter(
+            t.get('from_account') or '?'
+            for t in audit.get('option_transfers_in') or []
+            if t.get('side') == 'short' and (t.get('open_date') or '')[:4] == str(year)
+            and (t.get('from_account') or '') not in accounts)
+        for source, count in sorted(absent.items()):
+            notes.append(
+                f"{account} · {count} {year} eröffnete Short-Position(en) von "
+                f"{source} übertragen. Ihre Prämien sind dort zugeflossen und "
+                f"fehlen in der Schätzung, solange der Export von {source} fehlt.")
         if earlier:
             notes.append(
                 f"{account} · {len(earlier)} Short-Position(en) vor {year} eröffnet, "

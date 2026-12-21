@@ -1640,6 +1640,12 @@ def merge_report_data(reports):
         'long_option_bases': [],
         'prior_zufluss_correction_eur': sum(r.get('audit', {}).get('prior_zufluss_correction_eur', 0) for r in reports),
         'prior_zufluss_details': [],
+        'transfer_premium_correction_eur': sum(
+            r.get('audit', {}).get('transfer_premium_correction_eur', 0) for r in reports),
+        'transfer_zufluss_details': [],
+        'option_transfers_in': [],
+        'option_transfer_assignments': [],
+        'account_ids': [],
         'zufluss_unmatched': [],
         'option_close_open_unresolved': [],
         'occ_rename_matches': [],
@@ -1749,6 +1755,14 @@ def merge_report_data(reports):
         merged_audit['preview_distributions'].extend(a.get('preview_distributions', []))
         merged_audit['long_option_bases'].extend(a.get('long_option_bases', []))
         merged_audit['prior_zufluss_details'].extend(a.get('prior_zufluss_details', []))
+        merged_audit['transfer_zufluss_details'].extend(
+            a.get('transfer_zufluss_details', []) or [])
+        merged_audit['option_transfers_in'].extend(a.get('option_transfers_in', []) or [])
+        merged_audit['option_transfer_assignments'].extend(
+            a.get('option_transfer_assignments', []) or [])
+        for account in a.get('account_ids', []) or []:
+            if account not in merged_audit['account_ids']:
+                merged_audit['account_ids'].append(account)
         merged_audit['zufluss_unmatched'].extend(a.get('zufluss_unmatched', []))
         merged_audit['option_close_open_unresolved'].extend(
             a.get('option_close_open_unresolved', []) or [])
@@ -2599,7 +2613,8 @@ def build_plausibility(d, toggles):
                        "Optionen auf Futures (Future-Style)",
                        "Optionen auf Futures", "Anleihen", "Treasury Bills"]
     zufluss_adj = (audit.get('zufluss_premium_eur', 0)
-                   - audit.get('prior_zufluss_correction_eur', 0))
+                   - audit.get('prior_zufluss_correction_eur', 0)
+                   - audit.get('transfer_premium_correction_eur', 0))
     # Future-Optionen: die Praemie wurde aus dem FUT-PnL herausgerechnet,
     # IBKRs Kategoriesumme enthaelt sie noch. Analog zum Aktien-Addback oben.
     future_addback = sum(
@@ -2921,6 +2936,8 @@ zufluss_details = audit.get('zufluss_details', [])
 zufluss_premium = audit.get('zufluss_premium_eur', 0)
 prior_zufluss_details = audit.get('prior_zufluss_details', [])
 prior_zufluss_correction = audit.get('prior_zufluss_correction_eur', 0)
+transfer_zufluss_details = audit.get('transfer_zufluss_details', []) or []
+transfer_premium_correction = audit.get('transfer_premium_correction_eur', 0)
 # Future-Optionen (FOP/FSFOP): Praemie separat in Topf 2, Gegenkorrektur am
 # realisierten Future-Ergebnis (audit['future_assignment_corrections']).
 future_option_details = [
@@ -4887,7 +4904,8 @@ def _render_transparency_details():
 
 
 def _render_stillhalter_zufluss():
-    if not (cross_year_details or zufluss_details or prior_zufluss_details):
+    if not (cross_year_details or zufluss_details or prior_zufluss_details
+            or transfer_zufluss_details):
         return
     section_title("Stillhalter & Zuflussprinzip")
     st.caption(
@@ -4905,6 +4923,10 @@ def _render_stillhalter_zufluss():
         summary_cards.append(metric_card(
             "Vorjahres-Glattstellungen korrigiert",
             -prior_zufluss_correction, "info"))
+    if transfer_zufluss_details:
+        summary_cards.append(metric_card(
+            "Übertragene Shorts korrigiert",
+            -transfer_premium_correction, "info"))
     if summary_cards:
         st.markdown(metric_grid(*summary_cards), unsafe_allow_html=True)
 
@@ -4952,9 +4974,13 @@ def _render_stillhalter_zufluss():
             zt = ("| Symbol | Verkaufsdatum | Stk. | Prämie (EUR) |\n"
                   "|--------|--------------|-----:|-------------:|\n")
             for det in zufluss_details:
+                moved = (
+                    f" (davon {det['transferred_quantity']:g} an "
+                    f"{esc(det.get('transferred_to') or '?')} übertragen)"
+                    if det.get('transferred_quantity') else "")
                 zt += (
-                    f"| {det['symbol']} | {det['sell_date'][:10]} | "
-                    f"{det['quantity']} | {fmt_de(det['premium_eur'])} |\n")
+                    f"| {esc(det['symbol'])} | {det['sell_date'][:10]} | "
+                    f"{det['quantity']}{moved} | {fmt_de(det['premium_eur'])} |\n")
             st.markdown(zt)
 
     if prior_zufluss_details:
@@ -4974,11 +5000,36 @@ def _render_stillhalter_zufluss():
                     f"{det['quantity']} | -{fmt_de(det['premium_eur'])} |\n")
             st.markdown(pt)
 
+    if transfer_zufluss_details:
+        with st.expander(
+                f"Übertragene Shorts · {len(transfer_zufluss_details)} Korrektur(en)",
+                expanded=False):
+            st.caption(
+                "IBKRs Ergebnis der Glattstellung enthält über die fortgeführte "
+                "Kostenbasis die Prämie, die beim abgebenden Konto zugeflossen "
+                f"ist. Sie wurde abgezogen, zum Kurs der Glattstellung "
+                f"{fmt_de(transfer_premium_correction)} EUR; es zählt nur der "
+                "Rückkaufpreis."
+            )
+            tt = ("| Symbol | Abgebendes Konto | Eröffnung | Übertrag | Stk. | "
+                  "Korrektur (EUR) |\n"
+                  "|--------|------------------|-----------|----------|-----:|"
+                  "----------------:|\n")
+            for det in transfer_zufluss_details:
+                opened = det['sell_date'][:10] + (
+                    ' (geschätzt)' if det.get('open_estimated') else '')
+                tt += (
+                    f"| {esc(det['symbol'])} | {esc(det.get('from_account') or '?')} | "
+                    f"{opened} | {det.get('transfer_date', '')} | "
+                    f"{det['quantity']} | -{fmt_de(det['premium_eur'])} |\n")
+            st.markdown(tt)
+
 
 def _render_toggle_explainers():
     """Rechtsgrundlagen und Wirkung der aktiven Methoden."""
     method_blocks = []
-    if cross_year_details or zufluss_details or prior_zufluss_details:
+    if (cross_year_details or zufluss_details or prior_zufluss_details
+            or transfer_zufluss_details):
         zufluss_parts = []
         if cross_year_details:
             zufluss_parts.append(
@@ -4994,6 +5045,12 @@ def _render_toggle_explainers():
                 f"{len(prior_zufluss_details)} Vorjahres-Prämie(n) aus "
                 f"Glattstellungen korrigiert "
                 f"(-{fmt_de(prior_zufluss_correction)} EUR, bereits "
+                "enthalten)")
+        if transfer_zufluss_details:
+            zufluss_parts.append(
+                f"{len(transfer_zufluss_details)} Glattstellung(en) übertragener "
+                "Shorts, Prämie beim abgebenden Konto zugeflossen "
+                f"(-{fmt_de(transfer_premium_correction)} EUR, bereits "
                 "enthalten)")
         method_blocks.append((
             "Zuflussprinzip",
@@ -5452,6 +5509,7 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 | `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION`; bei USD-Basis nur Währungsprüfung, kein Steuerwert |
 | `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |
 | `<ConversionRates>` | IBKR-Tageskurse je Währung (Flex Query: General Configuration, „Include Currency Rates?“) | Kursquelle der Tageskurs-Methode; bei USD-Basis Ergänzung der USD/EUR-Kurse |
+| `<Transfers>` | Depotüberträge zwischen Konten (Transfer und TransferLot). Felder: `conid`, `quantity`, `direction`, `account`, `cost`, `openDateTime` | Nur Optionen → transfers.csv; belegt übertragene Positionen für Zufluss, Glattstellung und Steuervorschau. Fehlt die Sektion, erscheint der Rückkauf eines übertragenen Shorts als Glattstellung ohne Eröffnungs-Verkauf |
 | `<OpenPositions>` | Offene Positionen am Stichtag (Summary und Lot) | Nur Optionen, nur für die Steuervorschau eines Teiljahres; fließen in keine Formularzeile und keinen Export |
 | `<AccountInformation>` | Basiswährung (`currency`), Kontotyp, Eröffnungs-, Einzahlungs- und Schließungsdatum | Einzelner Eintrag; fehlt die Sektion, wird die Basiswährung aus den Kontostandszeilen der Buchungen abgeleitet, sonst bricht die Verarbeitung mit einer Fehlermeldung ab. Die Kontodaten begrenzen den Zeitraum, den ein Teiljahr abdecken muss |
 | `<FlexStatement>` | Berichtszeitraum → Steuerjahr aus `toDate` | Automatisch erkannt, auch ohne `<AccountInformation>`. Ein Zeitraum über zwei Kalenderjahre wird nur angenommen, wenn vor dem letzten Jahr nichts gebucht ist, sonst je Kalenderjahr eine eigene XML. Endet der Export vor dem 31.12. oder fehlen Zeiträume, gilt das Jahr als Teiljahr (Steuervorschau, vorläufige Exporte) |
@@ -5548,6 +5606,8 @@ Jede Teilfüllung wird einzeln umgerechnet. Ein gewichteter Durchschnittskurs w�
 **Future-Optionen (FOP/FSFOP):** Die Gegenkorrektur läuft nicht über Aktien-Lots, sondern über den gelieferten Future: FUT-BookTrade mit identischem Zeitstempel, `conid`, Menge und Multiplikator, Lieferpreis = Strike. Beim späteren Close wird das CLOSED_LOT gegen die Strike-Basis geprüft; nur bei exakter Übereinstimmung (Toleranz 0,05 in Kontraktwährung) wird der Future-PnL um die Netto-Prämie bereinigt und die Kostenbasis auf Strike plus Andienungsgebühr gesetzt. Jede Abweichung wird als Prüffall gemeldet, nicht korrigiert.
 
 **Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Vorjahres-XMLs müssen mit hochgeladen werden (beim Start oder über "Daten ändern" in der Sidebar), damit der Original-SELL gefunden wird. Findet das Tool zu einer Andienung im Steuerjahr keinen Original-Verkauf (fehlendes oder lückenhaftes Vorjahres-XML), erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde.
+
+**Optionsüberträge zwischen Konten:** Wird eine Option per Depotübertrag von einem Konto in ein anderes verschoben (Sektion `<Transfers>` der Flex Query), führt IBKR die Kostenbasis fort. Bei einem übertragenen Short ist die Prämie beim abgebenden Konto im Verkaufsjahr zugeflossen; ein Rückkauf oder Verfall im empfangenden Konto enthält sie im IBKR-Ergebnis noch einmal. Das Tool zieht die fortgeführte Kostenbasis deshalb wie bei einer Future-Option-Andienung direkt vom Ergebnis der schließenden Ausführung ab und rechnet die Prämie auch aus der Tageskurs-Korrektur heraus. Im empfangenden Konto zählt so nur der Rückkaufpreis zum Kurs des Rückkauftags, als Verlust in Zeile 22. Die Kostenbasis stammt aus der Closed-Lot-Zeile der Schließung, die IBKR mit Eröffnungstag und Kosten des abgebenden Kontos fortführt, ersatzweise aus den Lot-Zeilen des Übertrags; belegt keine der beiden sie, bricht die Berechnung ab. Passt keine Closed-Lot-Zeile zum Übertrag, erscheint ein Prüffall. Eine Andienung eines übertragenen Shorts wird nicht korrigiert, sondern als Prüffall gemeldet. Ist das abgebende Konto nicht hochgeladen und wurde der Short im Steuerjahr eröffnet, fehlen dessen Prämien in der Berechnung; auch das erscheint als Prüffall. Das Tool geht davon aus, dass beide Konten derselben steuerpflichtigen Person gehören. Übertragene Long-Optionen gehen mit ihren ursprünglichen Kaufkosten in den Vergleich der Steuervorschau.
 
 **Cross-Year Put-Korrektur:** Wenn Aktien aus Put-Assignments früherer Jahre im Steuerjahr verkauft werden, wird IBKR's PnL korrigiert. Die Prämie war bereits im Assignment-Jahr versteuert und darf die Anschaffungskosten nicht mindern. Das Matching läuft über FIFO-Lots; Schreibweisen desselben Basiswerts (Handelsplatz-Suffix, Ticker-Wechsel im Jahresverlauf) werden dabei über die Kontraktnummer oder ISIN zusammengeführt. Die Korrektur geht vorrangig an den Verkauf, an dessen Tag IBKR das Lot aus der Andienung geschlossen hat, und nur für Reste ohne passendes Schlussdatum nach FIFO an weitere Verkäufe.
 
@@ -6045,6 +6105,8 @@ def _build_excel(trade_details, trades_by_topf, export_context):
                 elif source == 'zufluss_korrektur': anmerkung = r.get('description', 'Vorjahres-Korrektur')
                 elif source == 'tageskurs_korrektur': anmerkung = r.get('description', 'Tageskurs')
                 elif source == 'cross_year_put_korrektur': anmerkung = r.get('description', 'Cross-Year Put-Korrektur')
+                elif source == 'trades' and r.get('transfer_adjusted'):
+                    anmerkung = 'Korrigiert: Prämie des übertragenen Shorts beim abgebenden Konto zugeflossen'
                 elif source == 'trades' and r.get('stillhalter_adjusted'):
                     anmerkung = 'Korrigiert: Prämie separiert (s. Stillhalterprämie Topf 2)'
                     if r.get('invstg_basis_adjustment_raw'):
