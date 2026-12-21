@@ -33,7 +33,7 @@ import tax_preview
 # then recomputed instead of rendered.
 SCHEMA_VERSION = 26  # Tageskurse aller hochgeladenen Konten je Kontoberechnung.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 8  # Hinweise und Export zu Optionsüberträgen.
+VIEW_SCHEMA_VERSION = 9  # Zufluss-Schalter auch für Vorjahres-Glattstellungen.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -274,7 +274,8 @@ def snapshot_is_current(snapshot, requested_key):
 # (they change calculate_tax()); 'view' toggles only change the view key.
 TOGGLE_INVENTORY = (
     {'key': 'zufluss', 'label': 'Zuflussprinzip', 'scope': 'view',
-     'default': True, 'visible_when': 'cross_year_details'},
+     'default': True,
+     'visible_when': 'cross_year_details or prior_zufluss_details'},
     {'key': 'invstg', 'label': 'InvStG/KAP-INV', 'scope': 'view',
      'default': True, 'visible_when': 'etf_data'},
     {'key': 'tageskurs', 'label': 'Tageskurs-Methode', 'scope': 'view',
@@ -332,7 +333,13 @@ def toggle_availability(report):
     details = audit.get('stillhalter_details', []) or []
     kap_inv = report.get('kap_inv', {}) or {}
     return {
-        'zufluss': any(d.get('is_cross_year') for d in details),
+        # Vorjahres-Prämien in Andienungen ODER Glattstellungen: Ein nicht
+        # verfügbarer Toggle wirkt als aus (effective_toggles), und aus
+        # nimmt die Glattstellungs-Korrektur zurück. Ohne die zweite
+        # Bedingung änderte sich der Standardwert für jedes Konto, das nur
+        # Glattstellungen von Vorjahres-Shorts hat.
+        'zufluss': (any(d.get('is_cross_year') for d in details)
+                    or bool(audit.get('prior_zufluss_details'))),
         'invstg': bool(kap_inv.get('etf_by_isin')),
         'tageskurs': abs(report.get('fx_correction_total', 0)) > 0.01,
         'fx_margin': bool(report.get('fx_results')),
@@ -571,10 +578,22 @@ def build_final_values(report, toggles, kap_inv_override=None,
     zeile_38 = d.get('zeile_38_solidaritaetszuschlag_eur', 0)
     quellensteuer = calculate_tax_report.get_kap_line_41_for_reporting(d)
 
+    # Zuflussprinzip (BMF Rn. 25, 33): Vorjahres-Prämien gehören ins
+    # Verkaufsjahr. Der Core lässt die Prämie angedienter Vorjahres-Shorts in
+    # Topf 2 (hier bei aktivem Toggle abgezogen) und zieht die Prämie im
+    # Steuerjahr glattgestellter Vorjahres-Shorts schon ab
+    # (prior_zufluss_correction_eur, hier bei inaktivem Toggle zurückgegeben).
+    # Aus heißt damit einheitlich: Vorjahres-Prämien bleiben im Steuerjahr.
     cross_year_premium = audit.get('cross_year_premium_eur', 0)
+    # Gleiche Bedingung wie im Core: Er zieht nur eine positive Summe ab.
+    prior_close_premium = audit.get('prior_zufluss_correction_eur', 0)
+    if not prior_close_premium > 0:
+        prior_close_premium = 0
     adj_cross = cross_year_premium if zufluss_on else 0
-    adj_topf_2 = topf_2 - adj_cross
-    adj_zeile_19 = zeile_19 - adj_cross
+    adj_prior_close = 0 if zufluss_on else prior_close_premium
+    zufluss_shift = adj_prior_close - adj_cross
+    adj_topf_2 = topf_2 + zufluss_shift
+    adj_zeile_19 = zeile_19 + zufluss_shift
 
     # InvStG off: reintegrate raw ETF values into the KAP pools.
     if has_etf_data and not invstg_on:
@@ -667,7 +686,7 @@ def build_final_values(report, toggles, kap_inv_override=None,
         'interest': d.get('interest_eur', 0),
         'options_gain': (
             d.get('options_gain_eur', 0)
-            - (cross_year_premium if zufluss_on else 0)
+            + zufluss_shift
             + (tk_gain_adj.get('Topf2', 0) if tageskurs_on else 0)
         ),
         'options_loss': (
@@ -695,6 +714,11 @@ def build_final_values(report, toggles, kap_inv_override=None,
         'tageskurs_kapinv_corr_raw': tageskurs_kapinv_corr_raw,
         'tageskurs_kapinv_corr': tageskurs_kapinv_corr,
         'adj_cross': adj_cross,
+        'adj_prior_close': adj_prior_close,
+        # Bei ausgeschaltetem Zuflussprinzip im Steuerjahr verbleibende
+        # Vorjahres-Prämien (Andienungen und Glattstellungen), für Exporte.
+        'zufluss_prior_premium_kept': (
+            0 if zufluss_on else cross_year_premium + prior_close_premium),
         'fx_incomplete': bool(d.get('fx_unresolved')),
     }
 
@@ -746,6 +770,91 @@ def _notice(notice_id, cls, severity, title, body, target, count=1,
         'count': count,
         'data': data if data is not None else [],
     }
+
+
+ZUFLUSS_OFF_PREVIEW_CAUTION = (
+    "Zuflussprinzip ausgeschaltet: Für offene Shorts aus Vorjahren rechnet "
+    "der Vergleich beim Schließen nur den Rückkaufpreis. Mit "
+    "ausgeschaltetem Zuflussprinzip käme ihre Prämie im Jahr der "
+    "Glattstellung hinzu; sie ist im Vergleich nicht enthalten."
+)
+
+
+def _prior_year_open_shorts(report):
+    """Am Exportende offene Shorts aus Vorjahres-Verkäufen (eigenes Konto).
+
+    Übertragene Shorts zählen nicht: Ihre Korrektur hängt nicht am
+    Zufluss-Schalter.
+    """
+    year = str(report.get('tax_year') or '')
+    lots = (report.get('audit', {}) or {}).get('open_short_lots', []) or []
+    return [lot for lot in lots
+            if year and not lot.get('transferred') and lot.get('date')
+            and str(lot['date'])[:4] < year]
+
+
+def _zufluss_off_notice(report, ctx):
+    """Transparenz, wenn das Zuflussprinzip bewusst ausgeschaltet ist.
+
+    Aus lässt Vorjahres-Prämien angedienter und glattgestellter Shorts im
+    Steuerjahr. Das ist eine Vergleichsrechnung für eine Vorjahreserklärung
+    ohne diese Prämien, kein Wahlrecht; sonst wären sie doppelt erfasst.
+    Nicht erfasst ist die Strike-Basis aus Put-Andienungen früherer Jahre
+    (cross_year_put_corrections): Sie wirkt zeilenweise auf den Verkauf
+    (Topf 1 oder KAP-INV) und bleibt deshalb unabhängig vom Schalter; der
+    Hinweis nennt ihre Anzahl.
+    """
+    if ctx.get('zufluss_on', True):
+        return None
+    audit = report.get('audit', {}) or {}
+    cross = [d for d in audit.get('stillhalter_details', []) or []
+             if d.get('is_cross_year')]
+    prior = audit.get('prior_zufluss_details', []) or []
+    if not (cross or prior):
+        return None
+    parts = []
+    if prior:
+        parts.append(
+            f"{len(prior)} Position(en) aus Glattstellungen mit "
+            f"{audit.get('prior_zufluss_correction_eur', 0):,.2f} EUR")
+    if cross:
+        parts.append(
+            f"{len(cross)} Andienung(en) mit "
+            f"{audit.get('cross_year_premium_eur', 0):,.2f} EUR")
+    body = (
+        "Vergleichsrechnung: Prämien aus Optionsverkäufen früherer Jahre "
+        "bleiben im Steuerjahr (" + " und ".join(parts) + "). Nach BMF "
+        "Rn. 25 und 33 ist eine Stillhalterprämie bei Vereinnahmung zu "
+        "erfassen, also im Jahr des Verkaufs (§ 11 Abs. 1 EStG); die "
+        "Einstellung ist kein Wahlrecht bei der Zuordnung. Sie zeigt das "
+        "Ergebnis für den Fall, dass diese Prämien in der Erklärung des "
+        "Verkaufsjahres nicht angesetzt wurden. Fehlen sie dort, kann eine "
+        "Pflicht bestehen, jene Erklärung zu berichtigen (§ 153 Abs. 1 AO); "
+        "wurden sie dort angesetzt, sind sie hier doppelt erfasst. Prämien "
+        "von Shorts, die im Steuerjahr verkauft wurden, zählen weiter im "
+        "Steuerjahr; für das Folgejahr gilt deshalb wieder das "
+        "Zuflussprinzip.")
+    put_lots = audit.get('cross_year_put_corrections', []) or []
+    if put_lots:
+        # Nur die Anzahl: correction_eur steht zum Kurs des Aktienverkaufs,
+        # vor Tageskurs-Korrektur, und trifft auch Fondsanteile (KAP-INV).
+        body += (
+            f" Nicht enthalten: Bei {len(put_lots)} Verkaufsposition(en) aus "
+            "Put-Andienungen früherer Jahre (Aktien oder Fondsanteile) bleibt "
+            "die Anschaffung auf Strike-Basis korrigiert. Wurde diese Prämie "
+            "auch im Andienungsjahr nicht angesetzt, fehlt sie in dieser "
+            "Rechnung.")
+    still_open = _prior_year_open_shorts(report)
+    if still_open:
+        body += (
+            f" {len(still_open)} Short-Position(en) aus Vorjahren sind am "
+            "Exportende noch offen. Ihre Prämie fehlt auch im Folgejahr, wenn "
+            "sie dort mit Zuflussprinzip glattgestellt werden.")
+    return _notice(
+        'zufluss_off', 'transparenz', 'normal',
+        'Zuflussprinzip ausgeschaltet', body,
+        'rechenwege', len(cross) + len(prior), [*prior, *cross],
+    )
 
 
 def _option_transfer_notices(report, audit):
@@ -969,7 +1078,7 @@ def collect_notices(report, context=None):
      'dropped_duplicates': [...], 'csv_disabled_multi_account': bool,
      'kap_inv_form': {...} or None, 'wht_review_items': [...],
      'dba_beta_enabled': bool, 'invstg_on': bool, 'tageskurs_on': bool,
-     'plausibility_mismatch': bool}
+     'zufluss_on': bool, 'plausibility_mismatch': bool}
 
     Classes: 'prueffall' (action needed, severity 'kritisch'|'normal'),
     'transparenz' (information only), 'fehler' (hard errors are raised at
@@ -1035,6 +1144,10 @@ def collect_notices(report, context=None):
             "aktivieren und den Export des abgebenden Kontos mit hochladen.",
             'prueffaelle', len(zufluss_unmatched), zufluss_unmatched,
         ))
+
+    zufluss_off = _zufluss_off_notice(report, ctx)
+    if zufluss_off:
+        notices.append(zufluss_off)
 
     notices.extend(_option_transfer_notices(report, audit))
 
@@ -1871,6 +1984,7 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
         'dba_beta_enabled': dba_beta,
         'invstg_on': toggles['invstg'],
         'tageskurs_on': toggles['tageskurs'],
+        'zufluss_on': toggles['zufluss'],
         'unconfirmed_unknown_isins': ov['unconfirmed_unknown_isins'],
     })
     notices = collect_notices(d, ctx)
@@ -1888,6 +2002,11 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
         prueffaelle = [f"{n['title']}: {n['body']}" for n in notices
                        if n['class'] == 'prueffall' and n['severity'] == 'kritisch'
                        and n['id'] != 'fx_currency_unresolved']
+        # Nur bei bewusst ausgeschaltetem Schalter: Ein nicht verfügbarer
+        # Toggle wirkt ebenfalls als aus, ändert aber nichts an final.
+        if (availability.get('zufluss') and not toggles['zufluss']
+                and _prior_year_open_shorts(d)):
+            prueffaelle.append(ZUFLUSS_OFF_PREVIEW_CAUTION)
         estimate_values = tax_preview.withholding_for_estimate(
             final, d, etf_by_isin if toggles['invstg'] else {})
         preview = tax_preview.compare(

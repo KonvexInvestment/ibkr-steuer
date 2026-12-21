@@ -2845,13 +2845,22 @@ with _toggle_slot:
         _bind_toggle(
             _dom, 'zufluss', f"_ui_tg_zufluss_{_dataset_id[:12]}",
             "Zuflussprinzip (BMF Rn. 25, 33)",
-            "Verschiebt Assignment-Prämien aus Vorjahren aus dem aktuellen "
-            "Steuerjahr heraus; sie gehören in die Erklärung des "
-            "Zuflussjahres. Offene Positionen und Vorjahres-Korrekturen sind "
-            "bereits automatisch berechnet.",
-            "ordnet Optionsprämien dem richtigen Zuflussjahr zu und "
-            "verhindert eine doppelte Erfassung; KAP-Zeilen können sich "
-            "dadurch ändern.",
+            "Ordnet Prämien aus Optionsverkäufen früherer Jahre dem "
+            "Verkaufsjahr zu (BMF Rn. 25, 33): Bei einer Andienung im "
+            "Steuerjahr wird die Prämie herausgerechnet, bei Glattstellung, "
+            "Verfall oder Barausgleich vom Ergebnis abgezogen. Ausgeschaltet "
+            "bleiben diese Prämien im Steuerjahr. Das ist eine "
+            "Vergleichsrechnung für den Fall, dass sie im Verkaufsjahr nicht "
+            "angesetzt wurden, kein Wahlrecht bei der Zuordnung; eine dort "
+            "fehlende Prämie gehört in die Berichtigung jenes Jahres. Prämien "
+            "von Shorts, die im Steuerjahr verkauft wurden, zählen immer im "
+            "Steuerjahr. Aktien und Fondsanteile aus Put-Andienungen früherer "
+            "Jahre bleiben in "
+            "beiden Stellungen auf Strike-Basis korrigiert.",
+            "ordnet Optionsprämien dem Verkaufsjahr zu und verhindert eine "
+            "doppelte Erfassung; ausgeschaltet bleiben Vorjahres-Prämien als "
+            "Vergleichsrechnung im Steuerjahr. KAP-Zeilen können sich dadurch "
+            "ändern.",
         )
     if _avail.get('invstg'):
         _bind_toggle(
@@ -2951,6 +2960,9 @@ prior_zufluss_details = audit.get('prior_zufluss_details', [])
 prior_zufluss_correction = audit.get('prior_zufluss_correction_eur', 0)
 transfer_zufluss_details = audit.get('transfer_zufluss_details', []) or []
 transfer_premium_correction = audit.get('transfer_premium_correction_eur', 0)
+# Bei ausgeschaltetem Zuflussprinzip im Steuerjahr verbleibende
+# Vorjahres-Prämien (Andienungen und Glattstellungen).
+zufluss_off_total = final.get('zufluss_prior_premium_kept', 0)
 # Future-Optionen (FOP/FSFOP): Praemie separat in Topf 2, Gegenkorrektur am
 # realisierten Future-Ergebnis (audit['future_assignment_corrections']).
 future_option_details = [
@@ -2976,6 +2988,7 @@ tk_loss_adj = d.get('fx_corr_loss_adj', {}) or {}
 tageskurs_kapinv_corr = final.get('tageskurs_kapinv_corr', 0)
 tageskurs_kapinv_corr_raw = final.get('tageskurs_kapinv_corr_raw', 0)
 adj_cross = final.get('adj_cross', 0)
+adj_prior_close = final.get('adj_prior_close', 0)
 
 fx_results = d.get('fx_results', {}) or {}
 fx_total_gain = d.get('fx_total_gain', 0)
@@ -3000,7 +3013,9 @@ if topf2_cats:
         tageskurs_loss_adjustment=(
             tk_loss_adj.get('Topf2', 0) if tageskurs_aktiv else 0
         ),
-        zufluss_adjustment=(-adj_cross if zuflussprinzip_aktiv else 0),
+        # An: Vorjahres-Prämien aus Andienungen heraus. Aus: die vom Core
+        # abgezogene Prämie glattgestellter Vorjahres-Shorts zurück.
+        zufluss_adjustment=(adj_prior_close - adj_cross),
     )
 
 prueffall_notices = [
@@ -3517,8 +3532,12 @@ def render_overview():
         chips.append('<span class="status-chip">KAP-INV vorhanden</span>')
     if has_so_data:
         chips.append('<span class="status-chip">Anlage SO vorhanden</span>')
-    if zuflussprinzip_aktiv and cross_year_details:
-        chips.append('<span class="status-chip">Zuflussprinzip aktiv</span>')
+    if cross_year_details or prior_zufluss_details:
+        if zuflussprinzip_aktiv:
+            chips.append('<span class="status-chip">Zuflussprinzip aktiv</span>')
+        else:
+            chips.append(
+                '<span class="status-chip warning">Zuflussprinzip aus</span>')
     if tageskurs_aktiv:
         chips.append('<span class="status-chip">Tageskurs-Methode aktiv</span>')
     st.markdown(
@@ -4926,16 +4945,24 @@ def _render_stillhalter_zufluss():
         "Positionen sind zur Prüfung eingeklappt."
     )
     summary_cards = []
-    if zuflussprinzip_aktiv and cross_year_details:
+    if cross_year_details and zuflussprinzip_aktiv:
         summary_cards.append(metric_card(
-            "Vorjahres-Prämien herausgerechnet", -cross_year_premium, "info"))
+            "Vorjahres-Andienungen herausgerechnet", -cross_year_premium, "info"))
+    elif cross_year_details:
+        summary_cards.append(metric_card(
+            "Vorjahres-Andienungen nicht herausgerechnet",
+            cross_year_premium, "info"))
     if zufluss_details:
         summary_cards.append(metric_card(
             "Offene Stillhalter · Zufluss", zufluss_premium, "info"))
-    if prior_zufluss_details:
+    if prior_zufluss_details and zuflussprinzip_aktiv:
         summary_cards.append(metric_card(
             "Vorjahres-Glattstellungen korrigiert",
             -prior_zufluss_correction, "info"))
+    elif prior_zufluss_details:
+        summary_cards.append(metric_card(
+            "Vorjahres-Glattstellungen nicht korrigiert",
+            prior_zufluss_correction, "info"))
     if transfer_zufluss_details:
         summary_cards.append(metric_card(
             "Übertragene Shorts korrigiert",
@@ -4943,14 +4970,19 @@ def _render_stillhalter_zufluss():
     if summary_cards:
         st.markdown(metric_grid(*summary_cards), unsafe_allow_html=True)
 
-    if zuflussprinzip_aktiv and cross_year_details:
+    if cross_year_details:
         with st.expander(
-                f"Vorjahres-Prämien · {len(cross_year_details)} Position(en)",
+                f"Vorjahres-Andienungen · {len(cross_year_details)} Position(en)",
                 expanded=False):
             st.caption(
                 "Diese Prämien gehören in die Steuererklärung des "
                 "jeweiligen Vorjahres und wurden aus dem aktuellen "
                 "Steuerjahr herausgerechnet."
+                if zuflussprinzip_aktiv else
+                "Zuflussprinzip ausgeschaltet: Diese Prämien aus "
+                "Vorjahres-Verkäufen bleiben im Ergebnis des Steuerjahres. "
+                "Mit Zuflussprinzip würden sie herausgerechnet, weil sie ins "
+                "Verkaufsjahr gehören."
             )
             detail_table = (
                 "| Symbol | Strike | Verkauf (Zufluss) | Assignment | "
@@ -4963,18 +4995,6 @@ def _render_stillhalter_zufluss():
                     f"{det['orig_sell_date']} | {det['assignment_date']} | "
                     f"{fmt_de(det['premium_eur'])} |\n")
             st.markdown(detail_table)
-            st.markdown("**Zusammenfassung nach Zuflussjahr:**")
-            year_table = ("| Steuerjahr | Prämien-Summe (EUR) | Hinweis |\n"
-                          "|:----------:|--------------------:|--------|\n")
-            for year in sorted(cross_year_by_year):
-                year_table += (
-                    f"| {year} | {fmt_de(cross_year_by_year[year])} | "
-                    f"In Steuererklärung {year} eintragen |\n")
-            st.markdown(year_table)
-            st.info(
-                f"Zeile 19 wurde im aktuellen Jahr um "
-                f"{fmt_de(cross_year_premium)} EUR reduziert."
-            )
 
     if zufluss_details:
         with st.expander(
@@ -4998,20 +5018,55 @@ def _render_stillhalter_zufluss():
 
     if prior_zufluss_details:
         with st.expander(
-                f"Vorjahres-Glattstellungen · {len(prior_zufluss_details)} Korrektur(en)",
+                f"Vorjahres-Glattstellungen · {len(prior_zufluss_details)} "
+                + ("Korrektur(en)" if zuflussprinzip_aktiv else "Position(en)"),
                 expanded=False):
-            st.caption(
-                f"{fmt_de(prior_zufluss_correction)} EUR waren bereits im "
-                "Verkaufsjahr steuerpflichtig und wurden vom aktuellen PnL "
-                "abgezogen."
-            )
-            pt = ("| Symbol | Verkaufsjahr | Stk. | Korrektur (EUR) |\n"
-                  "|--------|:-----------:|-----:|----------------:|\n")
+            if zuflussprinzip_aktiv:
+                st.caption(
+                    f"{fmt_de(prior_zufluss_correction)} EUR waren bereits im "
+                    "Verkaufsjahr steuerpflichtig und wurden vom aktuellen PnL "
+                    "abgezogen."
+                )
+                pt = ("| Symbol | Verkaufsjahr | Stk. | Korrektur (EUR) |\n"
+                      "|--------|:-----------:|-----:|----------------:|\n")
+                sign = "-"
+            else:
+                st.caption(
+                    f"Zuflussprinzip ausgeschaltet: "
+                    f"{fmt_de(prior_zufluss_correction)} EUR Prämien aus "
+                    "Vorjahres-Verkäufen bleiben im Ergebnis des Steuerjahres. "
+                    "Mit Zuflussprinzip würden sie abgezogen, weil sie ins "
+                    "Verkaufsjahr gehören."
+                )
+                pt = ("| Symbol | Verkaufsjahr | Stk. | Prämie (EUR) |\n"
+                      "|--------|:-----------:|-----:|-------------:|\n")
+                sign = ""
             for det in prior_zufluss_details:
                 pt += (
-                    f"| {det['symbol']} | {det['sell_year']} | "
-                    f"{det['quantity']} | -{fmt_de(det['premium_eur'])} |\n")
+                    f"| {esc(det['symbol'])} | {det['sell_year']} | "
+                    f"{det['quantity']} | {sign}{fmt_de(det['premium_eur'])} |\n")
             st.markdown(pt)
+
+    # Beide Vorjahres-Quellen nach Verkaufsjahr; die Summe entspricht genau
+    # dem, was final aus dem Steuerjahr herausnimmt.
+    prior_removed = (final.get('adj_cross', 0) + (
+        prior_zufluss_correction if prior_zufluss_correction > 0 else 0))
+    if zuflussprinzip_aktiv and cross_year_by_year and abs(prior_removed) > 0.005:
+        with st.expander("Vorjahres-Prämien nach Verkaufsjahr", expanded=False):
+            st.caption(
+                "Andienungen und Glattstellungen zusammen; diese Prämien "
+                "gehören in die Erklärung des jeweiligen Verkaufsjahres.")
+            year_table = ("| Verkaufsjahr | Prämien-Summe (EUR) | Hinweis |\n"
+                          "|:------------:|--------------------:|--------|\n")
+            for year in sorted(cross_year_by_year):
+                year_table += (
+                    f"| {year} | {fmt_de(cross_year_by_year[year])} | "
+                    f"Gehört in die Erklärung {year}; mit Zuflussprinzip "
+                    "dort bereits enthalten |\n")
+            st.markdown(year_table)
+            st.info(
+                f"Zeile 19 enthält im aktuellen Jahr {fmt_de(prior_removed)} EUR "
+                "Vorjahres-Prämien weniger.")
 
     if transfer_zufluss_details:
         with st.expander(
@@ -5047,18 +5102,27 @@ def _render_toggle_explainers():
         if cross_year_details:
             zufluss_parts.append(
                 f"{len(cross_year_details)} Assignment-Prämienanteil(e) aus "
-                f"Vorjahren ({fmt_de(cross_year_premium)} EUR)")
+                f"Vorjahren ({fmt_de(cross_year_premium)} EUR, "
+                + ("herausgerechnet)" if zuflussprinzip_aktiv
+                   else "bleiben bei ausgeschaltetem Zuflussprinzip im "
+                        "Steuerjahr)"))
         if zufluss_details:
             zufluss_parts.append(
                 f"{len(zufluss_details)} offene Stillhalter-Position(en) mit "
                 f"Zufluss im Steuerjahr ({fmt_de(zufluss_premium)} EUR, "
                 "bereits enthalten)")
-        if prior_zufluss_details:
+        if prior_zufluss_details and zuflussprinzip_aktiv:
             zufluss_parts.append(
                 f"{len(prior_zufluss_details)} Vorjahres-Prämie(n) aus "
                 f"Glattstellungen korrigiert "
                 f"(-{fmt_de(prior_zufluss_correction)} EUR, bereits "
                 "enthalten)")
+        elif prior_zufluss_details:
+            zufluss_parts.append(
+                f"{len(prior_zufluss_details)} Vorjahres-Prämie(n) aus "
+                "Glattstellungen nicht korrigiert "
+                f"({fmt_de(prior_zufluss_correction)} EUR bleiben bei "
+                "ausgeschaltetem Zuflussprinzip im Steuerjahr)")
         if transfer_zufluss_details:
             zufluss_parts.append(
                 f"{len(transfer_zufluss_details)} Glattstellung(en) übertragener "
@@ -5618,7 +5682,7 @@ Jede Teilfüllung wird einzeln umgerechnet. Ein gewichteter Durchschnittskurs w�
 
 **Future-Optionen (FOP/FSFOP):** Die Gegenkorrektur läuft nicht über Aktien-Lots, sondern über den gelieferten Future: FUT-BookTrade mit identischem Zeitstempel, `conid`, Menge und Multiplikator, Lieferpreis = Strike. Beim späteren Close wird das CLOSED_LOT gegen die Strike-Basis geprüft; nur bei exakter Übereinstimmung (Toleranz 0,05 in Kontraktwährung) wird der Future-PnL um die Netto-Prämie bereinigt und die Kostenbasis auf Strike plus Andienungsgebühr gesetzt. Jede Abweichung wird als Prüffall gemeldet, nicht korrigiert.
 
-**Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Vorjahres-XMLs müssen mit hochgeladen werden (beim Start oder über "Daten ändern" in der Sidebar), damit der Original-SELL gefunden wird. Findet das Tool zu einer Andienung im Steuerjahr keinen Original-Verkauf (fehlendes oder lückenhaftes Vorjahres-XML), erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde.
+**Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Vorjahres-XMLs müssen mit hochgeladen werden (beim Start oder über "Daten ändern" in der Sidebar), damit der Original-SELL gefunden wird. Findet das Tool zu einer Andienung im Steuerjahr keinen Original-Verkauf (fehlendes oder lückenhaftes Vorjahres-XML), erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde. Wird ein Short aus einem Vorjahr im Steuerjahr glattgestellt, verfällt er oder wird er bar ausgeglichen, enthält IBKRs Ergebnis die Prämie noch einmal; das Tool zieht sie zum Kurs des Verkaufstags ab, sodass im Steuerjahr nur der Rückkaufpreis oder der Barausgleich zählt. Ohne Tageskurs-Methode bleibt bei Fremdwährungsoptionen zusätzlich die Kursdifferenz der Prämie zwischen Verkaufstag und dem Kurs, mit dem IBKR die Schließung bucht, im Ergebnis. Beides steuert der Schalter „Zuflussprinzip“ in der Sidebar. Ausgeschaltet bleiben die Vorjahres-Prämien angedienter und glattgestellter Shorts im Steuerjahr. Das ist eine Vergleichsrechnung für den Fall, dass diese Prämien in der Erklärung des Verkaufsjahres nicht angesetzt wurden, und kein Wahlrecht bei der Zuordnung: Nach BMF Rn. 25 und 33 ist die Prämie bei Vereinnahmung zu erfassen, also im Verkaufsjahr (§ 11 Abs. 1 EStG). Fehlen sie dort, kann eine Pflicht bestehen, jene Erklärung zu berichtigen (§ 153 Abs. 1 AO); wurden sie dort angesetzt, wären sie ausgeschaltet doppelt erfasst. Prämien von Shorts, die im Steuerjahr verkauft wurden, zählen in beiden Stellungen im Steuerjahr; übertragene Shorts werden unabhängig vom Schalter korrigiert. Ebenfalls unabhängig vom Schalter bleibt die Strike-Basis von Aktien und Fondsanteilen aus Put-Andienungen früherer Jahre: Ausgeschaltet fehlt eine Prämie, die auch im Andienungsjahr nicht angesetzt wurde; der Hinweis „Zuflussprinzip ausgeschaltet“ nennt die Anzahl der betroffenen Verkäufe.
 
 **Optionsüberträge zwischen Konten:** Wird eine Option per Depotübertrag von einem Konto in ein anderes verschoben (Sektion `<Transfers>` der Flex Query), führt IBKR die Kostenbasis fort. Bei einem übertragenen Short ist die Prämie beim abgebenden Konto im Verkaufsjahr zugeflossen; ein Rückkauf oder Verfall im empfangenden Konto enthält sie im IBKR-Ergebnis noch einmal. Das Tool zieht die fortgeführte Kostenbasis deshalb wie bei einer Future-Option-Andienung direkt vom Ergebnis der schließenden Ausführung ab und rechnet die Prämie auch aus der Tageskurs-Korrektur heraus. Im empfangenden Konto zählt so nur der Rückkaufpreis zum Kurs des Rückkauftags, als Verlust in Zeile 22. Die Kostenbasis stammt aus der Closed-Lot-Zeile der Schließung, die IBKR mit Eröffnungstag und Kosten des abgebenden Kontos fortführt, ersatzweise aus den Kostenangaben des Übertrags; belegt keine der beiden sie, bricht die Berechnung ab. Passt keine Closed-Lot-Zeile zum Übertrag, zieht das Tool die Kostenbasis laut Übertrag ab, rechnet die Prämie aber nicht aus der Tageskurs-Korrektur dieser Glattstellung heraus; das erscheint als Prüffall. Eine Andienung eines übertragenen Shorts wird nicht korrigiert, sondern als Prüffall gemeldet. Ist das abgebende Konto nicht hochgeladen und wurde der Short im Steuerjahr eröffnet, fehlen dessen Prämien in der Berechnung; auch das erscheint als Prüffall. Das Tool geht davon aus, dass beide Konten derselben steuerpflichtigen Person gehören. Übertragene Long-Optionen gehen mit ihren ursprünglichen Kaufkosten in den Vergleich der Steuervorschau.
 
@@ -5858,6 +5922,8 @@ def _build_excel(trade_details, trades_by_topf, export_context):
     ]
     if partial_note:
         meta_rows.insert(0, ('Status', partial_note + '; Details im Blatt FX-Prüfhinweis'))
+    if export_context.get('zufluss_off_note'):
+        meta_rows.append(('Methode', export_context['zufluss_off_note']))
     if period:
         meta_rows.append(('Umfang', 'Nur Buchungen, ohne simulierte Schließungen'))
         meta_rows.extend(('Berichtszeitraum', item) for item in period['periods'])
@@ -6260,6 +6326,39 @@ def _build_text_report():
                 f"{float(item.get('leftover_shares') or 0):g} Stück, "
                 f"{fmt_de(float(item.get('leftover_raw') or 0))} roh: "
                 f"{calculate_tax_report.get_stillhalter_review_reason_label(item.get('reason'))}\n")
+    # Schalterstand dokumentieren, damit der Bericht ohne GUI nachvollziehbar
+    # bleibt (wie bei der FX-Saldo-Korrektur).
+    if cross_year_details or prior_zufluss_details:
+        if not sh_export:
+            sh_export = f"\nSTILLHALTERPRÄMIEN (BMF Rn. 25-35)\n"
+        if zuflussprinzip_aktiv:
+            sh_export += "  Zuflussprinzip (BMF Rn. 25, 33): AKTIV\n"
+            if cross_year_details:
+                sh_export += (
+                    f"    → {len(cross_year_details)} Andienung(en) mit "
+                    f"Vorjahres-Prämie: {fmt_de(cross_year_premium)} EUR "
+                    "herausgerechnet\n")
+            if prior_zufluss_details and prior_zufluss_correction > 0:
+                sh_export += (
+                    f"    → {len(prior_zufluss_details)} Position(en) aus "
+                    f"Glattstellungen von Vorjahres-Shorts: "
+                    f"{fmt_de(prior_zufluss_correction)} EUR "
+                    "Prämie abgezogen\n")
+        else:
+            sh_export += (
+                "  Zuflussprinzip (BMF Rn. 25, 33): DEAKTIVIERT (Vergleichsrechnung)\n"
+                f"    → {fmt_de(zufluss_off_total)} EUR Vorjahres-Prämien "
+                "bleiben im Steuerjahr. Kein Wahlrecht: Nach BMF gehören sie\n"
+                "      ins Verkaufsjahr; die Rechnung unterstellt, dass sie dort "
+                "nicht angesetzt\n"
+                "      wurden. Fehlen sie dort, kann eine Berichtigungspflicht "
+                "bestehen (§ 153 Abs. 1 AO).\n")
+            put_lots = audit.get('cross_year_put_corrections', []) or []
+            if put_lots:
+                sh_export += (
+                    f"    → Nicht enthalten: {len(put_lots)} Verkaufsposition(en) "
+                    "aus Put-Andienungen früherer Jahre bleiben auf\n"
+                    "      Strike-Basis korrigiert (Aktien oder Fondsanteile).\n")
 
     ttax_export = ""
     ttax_details = (audit.get('transaction_tax', {}) or {}).get('details', []) or []
@@ -6526,6 +6625,10 @@ def _build_text_report():
             preview['status'], *preview['periods'], *preview['warnings'],
             'Nur gebuchte Werte, ohne simulierte Schließungen.',
         ])
+    zufluss_off_header = (" (VERGLEICHSRECHNUNG OHNE ZUFLUSSPRINZIP)"
+                          if not zuflussprinzip_aktiv and (
+                              cross_year_details or prior_zufluss_details)
+                          else "")
     report_text = f"""ANLAGE KAP {steuerjahr} - {title}
 Erstellt: {created_at}
 Basiswährung: {d.get('base_currency', 'USD')}
@@ -6549,7 +6652,7 @@ TOPF 2: SONSTIGES (inkl. Termingeschäfte){fx_partial_suffix}
   Saldo Sonstiges:       {fmt_de(final['topf_2']):>14} EUR
 {topf2_detail_export}{special_products_export}{fx_export}{sh_export}{ttax_export}{prior_wht_export}{inv_export}
 ═══════════════════════════════════════════════════
-ANLAGE KAP {"ZWISCHENSTAND" if preview else "EINTRAGUNGEN"}
+ANLAGE KAP {"ZWISCHENSTAND" if preview else "EINTRAGUNGEN"}{zufluss_off_header}
 {"" if abs(final['zeile_7']) <= 0.01 else f"  Zeile 7 (inländischer Steuerabzug): {fmt_de(final['zeile_7']):>7} EUR" + chr(10) + f"  Zeile 37 (Kapitalertragsteuer): {fmt_de(final['zeile_37']):>10} EUR" + chr(10) + f"  Zeile 38 (Solidaritätszuschlag): {fmt_de(final['zeile_38']):>9} EUR" + chr(10)}
   Zeile 19 (Netto):      {fmt_de(final['zeile_19']):>14} EUR{fx_partial_suffix}
   Zeile 20 (Aktiengewinne): {fmt_de(final['zeile_20']):>11} EUR
@@ -6564,9 +6667,19 @@ ANLAGE KAP {"ZWISCHENSTAND" if preview else "EINTRAGUNGEN"}
 # ── Renderer: Export ─────────────────────────────────────────────────────────
 
 def _build_export_trade_details():
-    """Trade-Details inkl. Tageskurs-Korrekturzeilen (bei aktivem Toggle)."""
+    """Trade-Details inkl. Tageskurs-Korrekturzeilen (bei aktivem Toggle).
+
+    Ohne Zuflussprinzip fehlen die Korrekturzeilen der Vorjahres-
+    Glattstellungen: Ihr Abzug ist dann nicht in final enthalten.
+    """
     trade_details = list(d.get('trade_details', []))
-    if trade_details and tageskurs_aktiv:
+    # Tageskurs-Zeilen hängen am ungefilterten Bestand: Auch wenn die einzige
+    # Detailzeile eine Zufluss-Korrektur war, bleibt die Kurskorrektur sichtbar.
+    has_trade_details = bool(trade_details)
+    if not zuflussprinzip_aktiv:
+        trade_details = [row for row in trade_details
+                         if row.get('source') != 'zufluss_korrektur']
+    if has_trade_details and tageskurs_aktiv:
         for lot in d.get('fx_correction_details', []):
             # Zeilen mit geschätztem Eröffnungskurs bleiben auch bei Delta 0
             # sichtbar: Erst der echte Kurs zeigt, ob es eine Korrektur gibt.
@@ -6661,6 +6774,15 @@ def _build_exports():
         'has_so_data': has_so_data,
         'so_taxable': so_taxable,
         'so_free': so_free,
+        'zufluss_off_note': (
+            f"Zuflussprinzip ausgeschaltet (Vergleichsrechnung, kein "
+            f"Wahlrecht; BMF Rn. 25, 33): {fmt_de(zufluss_off_total)} EUR "
+            "Vorjahres-Prämien bleiben im Steuerjahr. Fehlen sie in der "
+            "Erklärung des Verkaufsjahres, kann eine Berichtigungspflicht "
+            "bestehen (§ 153 Abs. 1 AO)"
+            if not zuflussprinzip_aktiv and (cross_year_details
+                                             or prior_zufluss_details)
+            else ''),
     }
     xlsx_data = None
     xlsx_error = None

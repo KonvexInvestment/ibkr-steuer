@@ -563,6 +563,12 @@ def build_topf2_breakdown(topf2_by_category, dividends_eur, interest_eur,
     Tageskurs adjustments are signed changes to the existing gross gain and
     loss columns. Keeping both components separate makes every displayed row
     add up to the reported gross totals as well as to the net Topf-2 amount.
+    ``zufluss_adjustment`` is the signed Zufluss toggle effect, always in the
+    loss column: negative when prior-year assignment premiums leave the tax
+    year, positive when the toggle is off and the premium of prior-year
+    closings comes back. The core books that closing correction as a loss of
+    'Stillhalterprämien' (add_topf2_detail with a negative amount), so the
+    positive adjustment cancels it there and both columns stay additive.
     """
     rows = []
 

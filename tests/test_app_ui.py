@@ -922,6 +922,107 @@ def test_future_option_assignment_is_transparent_in_ui():
     assert fut_rows, "FUT-Close-Zeile muss als korrigiert markiert sein"
 
 
+PRIOR_SHORT_OPEN = """
+      <Trades>
+        <Trade accountId="U123" assetCategory="OPT" conid="123" underlyingSymbol="SYN" symbol="SYN 251219P00100000" description="SYN 19DEC25 100 P" strike="100" putCall="P" expiry="2025-12-19" currency="EUR" tradeID="o1" transactionID="o1" reportDate="2024-12-20" tradeDate="2024-12-20" dateTime="2024-12-20 10:00:00" buySell="SELL" openCloseIndicator="O" quantity="-1" tradePrice="2" closePrice="2" proceeds="200" cost="-199" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-1" transactionType="ExchTrade" multiplier="100" levelOfDetail="EXECUTION" />
+      </Trades>
+"""
+
+PRIOR_SHORT_CLOSE = """
+      <Trades>
+        <Trade accountId="U123" assetCategory="OPT" conid="123" underlyingSymbol="SYN" symbol="SYN 251219P00100000" description="SYN 19DEC25 100 P" strike="100" putCall="P" expiry="2025-12-19" currency="EUR" tradeID="c1" transactionID="c1" reportDate="2025-02-10" tradeDate="2025-02-10" dateTime="2025-02-10 10:00:00" buySell="BUY" openCloseIndicator="C" quantity="1" tradePrice="0.5" closePrice="0.5" proceeds="-50" cost="199" fifoPnlRealized="148" fxRateToBase="1" ibCommission="-1" transactionType="ExchTrade" multiplier="100" levelOfDetail="EXECUTION" />
+      </Trades>
+"""
+
+
+def test_zufluss_toggle_covers_prior_year_closings():
+    """Vorjahres-Short (Prämie 199 EUR) im Steuerjahr zurückgekauft (IBKR-PnL
+    148 EUR). An: nur der Rückkauf zählt, Zeile 19 = -51 EUR. Aus: die
+    Prämie bleibt im Steuerjahr, Zeile 19 = 148 EUR; Hinweis, Aufschlüsselung
+    und Export folgen dem Schalter."""
+    import io
+    from openpyxl import load_workbook
+
+    dataset = make_dataset([
+        ("history_2024.xml", make_xml(body=PRIOR_SHORT_OPEN,
+                                      from_date="2024-01-01",
+                                      to_date="2024-12-31")),
+        ("main_2025.xml", make_xml(body=PRIOR_SHORT_CLOSE)),
+    ])
+    at = run_app(dataset, nav='kap')
+    assert_no_exception(at, "Vorjahres-Glattstellung")
+    report = at.session_state['snapshot']['payload']['merged']
+    assert abs(report['audit']['prior_zufluss_correction_eur'] - 199) < 1e-9
+    assert not [c for c in report['audit'].get('stillhalter_details', [])
+                if c.get('is_cross_year')]
+
+    dataset_id = dataset['dataset_id']
+    toggle_key = f"_ui_tg_zufluss_{dataset_id[:12]}"
+    assert at.checkbox(key=toggle_key).value is True
+    availability = ui_model.toggle_availability(report)
+    on = ui_model.build_final_values(report, ui_model.effective_toggles(
+        ui_model.default_toggles(), availability))
+    assert abs(on['zeile_19'] + 51) < 1e-9, on['zeile_19']
+    assert "Interner Abstimmungsfehler" not in "\n".join(
+        e.value for e in at.error)
+
+    at.checkbox(key=toggle_key).uncheck().run()
+    assert_no_exception(at, "Zuflussprinzip aus")
+    toggles = at.session_state['domain'][dataset_id]['toggles']
+    assert toggles['zufluss'] is False
+    off = ui_model.build_final_values(
+        report, ui_model.effective_toggles(toggles, availability))
+    assert abs(off['zeile_19'] - 148) < 1e-9, off['zeile_19']
+    assert abs(off['zeile_19'] - (off['topf_1'] + off['topf_2'])) < 1e-9
+    assert "Interner Abstimmungsfehler" not in "\n".join(
+        e.value for e in at.error)
+    assert "Zufluss-Anpassung" in all_markdown(at)
+
+    at.session_state['nav'] = 'rechenwege'
+    at.run()
+    assert_no_exception(at, "Rechenwege bei Zuflussprinzip aus")
+    rendered = all_markdown(at)
+    assert "Zuflussprinzip ausgeschaltet" in rendered
+    assert "Glattstellungen nicht korrigiert" in rendered
+
+    at.session_state['nav'] = 'export'
+    at.run()
+    assert_no_exception(at, "Export bei Zuflussprinzip aus")
+    exports = at.session_state['export_cache']
+    assert "Zuflussprinzip (BMF Rn. 25, 33): DEAKTIVIERT (Vergleichsrechnung)" in exports['txt']
+    assert "199,00 EUR Vorjahres-Prämien bleiben im Steuerjahr" in exports['txt']
+    assert "Berichtigungspflicht bestehen (§ 153 Abs. 1 AO)" in exports['txt']
+    assert ("EINTRAGUNGEN (VERGLEICHSRECHNUNG OHNE ZUFLUSSPRINZIP)"
+            in exports['txt'])
+    wb = load_workbook(io.BytesIO(exports['xlsx']))
+    details = wb['Trade-Details 2025']
+    assert not [row for row in details.iter_rows(values_only=True)
+                if row and any(isinstance(v, str)
+                               and 'Vorjahres-Zufluss-Korrektur' in v
+                               for v in row)]
+    summary_text = [v for row in wb['Zusammenfassung'].iter_rows(values_only=True)
+                    for v in row if isinstance(v, str)]
+    assert any(v.startswith("Zuflussprinzip ausgeschaltet (Vergleichsrechnung, "
+                            "kein Wahlrecht; BMF Rn. 25, 33): 199,00 EUR")
+               for v in summary_text), summary_text[:20]
+
+    at.checkbox(key=toggle_key).check().run()
+    at.session_state['nav'] = 'export'
+    at.run()
+    exports = at.session_state['export_cache']
+    assert "Zuflussprinzip (BMF Rn. 25, 33): AKTIV" in exports['txt']
+    assert "VERGLEICHSRECHNUNG OHNE ZUFLUSSPRINZIP" not in exports['txt']
+    wb = load_workbook(io.BytesIO(exports['xlsx']))
+    assert [row for row in wb['Trade-Details 2025'].iter_rows(values_only=True)
+            if row and any(isinstance(v, str)
+                           and 'Vorjahres-Zufluss-Korrektur' in v
+                           for v in row)]
+    assert not any(
+        isinstance(v, str) and v.startswith("Zuflussprinzip ausgeschaltet")
+        for row in wb['Zusammenfassung'].iter_rows(values_only=True)
+        for v in row)
+
+
 def _french_ftt_body(described_quantity=170):
     """Realmuster: Tages-FTT ueber zwei Kauf-Fills derselben
     Sekunde, Verkauf am Folgetag in zwei Fills derselben Sekunde, drei Lots."""
@@ -1552,6 +1653,7 @@ if __name__ == '__main__':
         test_transferred_stock_uses_purchase_day_rate_of_other_account,
         test_partnership_trade_is_included_in_topf2_with_notice_and_export,
         test_future_option_assignment_is_transparent_in_ui,
+        test_zufluss_toggle_covers_prior_year_closings,
         test_transaction_tax_daily_aggregate_is_transparent_in_ui,
         test_stock_split_assignment_is_transparent_in_ui,
         test_guidance_copy_and_rechenwege_grouping,

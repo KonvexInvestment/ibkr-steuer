@@ -385,6 +385,181 @@ def test_final_values_zufluss_subtracts_cross_year_premium():
     assert abs(final['options_gain'] - (500.0 - 40.0)) < 1e-9
 
 
+def _prior_close_report(**audit):
+    """Core-Rohwerte: Die Prämie des glattgestellten Vorjahres-Shorts (25 EUR)
+    ist schon von options_gain, Topf 2 und Zeile 19 abgezogen."""
+    base = {
+        'stillhalter_details': [],
+        'cross_year_premium_eur': 0.0,
+        'prior_zufluss_details': [
+            {'symbol': 'XYZ 250117P00100000', 'sell_year': 2024,
+             'quantity': 1, 'premium_eur': 25.0}],
+        'prior_zufluss_correction_eur': 25.0,
+    }
+    base.update(audit)
+    return make_report(audit=base)
+
+
+def test_zufluss_toggle_available_with_prior_closings_only():
+    # Ohne Vorjahres-Andienung muss der Schalter trotzdem erscheinen: Ein
+    # nicht verfügbarer Toggle wirkt als aus und gäbe die Prämie zurück.
+    report = _prior_close_report()
+    availability = ui_model.toggle_availability(report)
+    assert availability['zufluss'] is True
+    toggles = ui_model.effective_toggles(
+        ui_model.default_toggles(), availability)
+    assert toggles['zufluss'] is True
+    final = ui_model.build_final_values(report, toggles)
+    assert abs(final['zeile_19'] - 1310.0) < 1e-9
+    assert abs(final['topf_2'] - 510.0) < 1e-9
+    assert abs(final['options_gain'] - 500.0) < 1e-9
+    assert final['adj_prior_close'] == 0
+    assert ui_model.toggle_availability(make_report())['zufluss'] is False
+
+
+def test_final_values_zufluss_off_restores_prior_close_premium():
+    report = _prior_close_report()
+    toggles = ui_model.effective_toggles(
+        dict(ui_model.default_toggles(), zufluss=False),
+        ui_model.toggle_availability(report))
+    final = ui_model.build_final_values(report, toggles)
+    assert abs(final['zeile_19'] - (1310.0 + 25.0)) < 1e-9
+    assert abs(final['topf_2'] - (510.0 + 25.0)) < 1e-9
+    assert abs(final['options_gain'] - (500.0 + 25.0)) < 1e-9
+    assert abs(final['zeile_22'] - 100.0) < 1e-9
+    assert abs(final['zeile_19'] - (final['topf_1'] + final['topf_2'])) < 1e-9
+    assert final['adj_prior_close'] == 25.0
+    assert final['adj_cross'] == 0
+
+
+def test_final_values_zufluss_switches_both_sources_together():
+    report = _prior_close_report(
+        stillhalter_details=[{'is_cross_year': True, 'premium_eur': 40.0}],
+        cross_year_premium_eur=40.0,
+    )
+    availability = ui_model.toggle_availability(report)
+    on = ui_model.build_final_values(report, ui_model.effective_toggles(
+        ui_model.default_toggles(), availability))
+    off = ui_model.build_final_values(report, ui_model.effective_toggles(
+        dict(ui_model.default_toggles(), zufluss=False), availability))
+    # An: Andienungsprämie heraus, Glattstellungsprämie bleibt abgezogen.
+    assert abs(on['zeile_19'] - (1310.0 - 40.0)) < 1e-9
+    # Aus: beide Vorjahres-Prämien bleiben im Steuerjahr.
+    assert abs(off['zeile_19'] - (1310.0 + 25.0)) < 1e-9
+    assert abs((off['zeile_19'] - on['zeile_19']) - (40.0 + 25.0)) < 1e-9
+    for final in (on, off):
+        assert abs(final['zeile_19']
+                   - (final['topf_1'] + final['topf_2'])) < 1e-9
+
+
+def test_zufluss_off_notice_only_when_switched_off():
+    report = _prior_close_report()
+    ids_on = {n['id'] for n in ui_model.collect_notices(
+        report, {'zufluss_on': True})}
+    assert 'zufluss_off' not in ids_on
+    assert 'zufluss_off' not in {
+        n['id'] for n in ui_model.collect_notices(
+            make_report(), {'zufluss_on': False})}
+    notices = {n['id']: n for n in ui_model.collect_notices(
+        report, {'zufluss_on': False})}
+    notice = notices['zufluss_off']
+    assert notice['class'] == 'transparenz'
+    assert '1 Position(en) aus Glattstellungen mit 25.00 EUR' in notice['body']
+    assert 'BMF Rn. 25 und 33' in notice['body']
+    assert '§ 153 Abs. 1 AO' in notice['body']
+    assert '\u2014' not in notice['body']
+    assert 'Put-Andienungen' not in notice['body']
+    assert 'am Exportende noch offen' not in notice['body']
+
+
+def test_zufluss_off_notice_names_put_basis_and_open_prior_shorts():
+    # Strike-Basis aus Vorjahres-Put-Andienungen hängt nicht am Schalter;
+    # ausgeschaltet nennt der Hinweis sie, ebenso noch offene Vorjahres-Shorts.
+    report = _prior_close_report(
+        cross_year_put_corrections=[
+            {'symbol': 'XYZ', 'shares': 100, 'correction_eur': 30.0},
+            {'symbol': 'XYZ', 'shares': 50, 'correction_eur': 15.0}],
+        open_short_lots=[
+            {'date': '2024-11-04', 'premium_eur': 10.0, 'quantity': 1},
+            {'date': '2025-03-03', 'premium_eur': 80.0, 'quantity': 1}])
+    body = {n['id']: n for n in ui_model.collect_notices(
+        report, {'zufluss_on': False})}['zufluss_off']['body']
+    assert ('Bei 2 Verkaufsposition(en) aus Put-Andienungen früherer Jahre'
+            in body)
+    # Kein Betrag und kein Topf: correction_eur trifft auch Fonds und steht
+    # vor Tageskurs-Korrektur.
+    assert 'Topf 1' not in body and '45.00' not in body
+    assert '1 Short-Position(en) aus Vorjahren sind am Exportende noch offen' in body
+
+
+def test_zufluss_off_topf2_breakdown_cancels_core_loss_entry():
+    # Der Core bucht den Abzug als Verlust der Kategorie Stillhalterprämien
+    # (IBKR-Gewinn 525 enthält die Vorjahres-Prämie, -25 Korrektur, -100
+    # echte Verluste). Ausgeschaltet hebt die Zufluss-Anpassung in derselben
+    # Spalte genau diesen Eintrag auf; beide Spalten bleiben additiv.
+    report = _prior_close_report()
+    toggles = ui_model.effective_toggles(
+        dict(ui_model.default_toggles(), zufluss=False),
+        ui_model.toggle_availability(report))
+    final = ui_model.build_final_values(report, toggles)
+    breakdown = ui_model.calculate_tax_report.build_topf2_breakdown(
+        {'Stillhalterprämien': {'gain': 525.0, 'loss': -125.0}},
+        final['dividends'], final['interest'],
+        zufluss_adjustment=final['adj_prior_close'] - final['adj_cross'],
+    )
+    row = next(r for r in breakdown['rows'] if r['label'] == 'Zufluss-Anpassung')
+    assert row['gain'] == 0.0 and row['loss'] == 25.0
+    assert abs(breakdown['net'] - final['topf_2']) < 1e-9
+    assert abs(breakdown['total_gain'] - final['dividends'] - final['interest']
+               - 525.0) < 1e-9
+    assert abs(breakdown['total_loss'] - (-100.0)) < 1e-9
+
+
+def test_zufluss_off_ignores_non_positive_core_correction():
+    # Der Core zieht nur eine positive Summe ab; ausgeschaltet darf die
+    # Ansicht dann auch nichts zurückgeben.
+    report = _prior_close_report(prior_zufluss_correction_eur=-0.5)
+    toggles = ui_model.effective_toggles(
+        dict(ui_model.default_toggles(), zufluss=False),
+        ui_model.toggle_availability(report))
+    final = ui_model.build_final_values(report, toggles)
+    assert final['adj_prior_close'] == 0
+    assert final['zufluss_prior_premium_kept'] == 0
+    assert abs(final['zeile_19'] - 1310.0) < 1e-9
+
+
+def test_zufluss_preview_caution_needs_visible_toggle():
+    # Ohne Vorjahres-Andienung oder -Glattstellung ist der Schalter nicht
+    # verfügbar und wirkt als aus, ohne final zu ändern: kein Vorbehalt.
+    context = {'preview': {'pending': [], 'groups': []}}
+    report = make_report(audit={
+        'stillhalter_details': [], 'prior_zufluss_details': [],
+        'open_short_lots': [{'date': '2024-11-04', 'premium_eur': 0.0,
+                             'quantity': 1}]})
+    assert ui_model.toggle_availability(report)['zufluss'] is False
+    vm = ui_model.build_view_model(report, [], {}, context)
+    assert ui_model.ZUFLUSS_OFF_PREVIEW_CAUTION not in vm['preview']['cautions']
+
+
+def test_zufluss_off_preview_cautions_prior_year_open_shorts():
+    context = {'preview': {'pending': [], 'groups': []}}
+    lots = [
+        {'date': '2024-11-04', 'premium_eur': 0.0, 'quantity': 1},
+        {'date': '2025-03-03', 'premium_eur': 80.0, 'quantity': 1},
+    ]
+    report = _prior_close_report(open_short_lots=lots)
+    off = {'toggles': dict(ui_model.default_toggles(), zufluss=False)}
+    vm = ui_model.build_view_model(report, [], off, context)
+    assert ui_model.ZUFLUSS_OFF_PREVIEW_CAUTION in vm['preview']['cautions']
+    vm_on = ui_model.build_view_model(report, [], {}, context)
+    assert ui_model.ZUFLUSS_OFF_PREVIEW_CAUTION not in vm_on['preview']['cautions']
+    # Nur Lots des Steuerjahres oder übertragene Shorts: kein Vorbehalt.
+    own_year = _prior_close_report(open_short_lots=[
+        lots[1], dict(lots[0], transferred=True)])
+    vm_own = ui_model.build_view_model(own_year, [], off, context)
+    assert ui_model.ZUFLUSS_OFF_PREVIEW_CAUTION not in vm_own['preview']['cautions']
+
+
 def test_final_values_invstg_off_reintegrates_etf():
     report = make_report(kap_inv={
         'etf_by_isin': {'XX1': {'gain': 300.0}},
@@ -525,6 +700,10 @@ def full_trigger_report():
             'stillhalter_details': [
                 {'is_cross_year': True, 'premium_eur': 40.0}],
             'cross_year_premium_eur': 40.0,
+            'prior_zufluss_details': [
+                {'symbol': 'III', 'sell_year': 2024, 'quantity': 1,
+                 'premium_eur': 25.0}],
+            'prior_zufluss_correction_eur': 25.0,
             'stillhalter_unmatched': [
                 {'symbol': 'AAA', 'expiry': '2025-01-17'},
                 {'symbol': 'BBB', 'type': 'cross_year'},
@@ -603,12 +782,13 @@ def full_trigger_context():
                               'creditable_tax_eur': 1.0}],
         'dba_beta_enabled': True,
         'invstg_on': True,
+        'zufluss_on': False,
     }
 
 
 NOTICE_REGISTRY = {
     'stillhalter_unmatched', 'stillhalter_prior_lot_unmatched',
-    'zufluss_unmatched', 'option_close_open_unresolved',
+    'zufluss_unmatched', 'zufluss_off', 'option_close_open_unresolved',
     'unrouted_asset_categories',
     'unhandled_activity_codes', 'partnership_included_topf2',
     'no_invstg_manual_assignment',
