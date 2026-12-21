@@ -6616,8 +6616,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                           if t.get('conid')},
         conid_by_symbol={t.get('symbol'): t.get('conid') for t in trades
                          if t.get('symbol') and t.get('conid')})
-    # CLOSED_LOTs der Optionen: Beleg für übertragene Shorts, deren
-    # Übertragszeilen keine Kostenbasis tragen (_transfer_closed_lot_rows).
+    # CLOSED_LOTs der Optionen: Beleg der fortgeführten Kostenbasis
+    # übertragener Shorts bei ihrer Glattstellung (_transfer_close_adjustments).
     option_closed_lots = [
         lot for lot in load_csv(os.path.join(ib_tax_dir, 'closed_lots.csv'))
         if lot.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
