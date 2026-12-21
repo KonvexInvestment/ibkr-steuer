@@ -13,13 +13,16 @@ Upload-Validierung (Duplikate, Ueberlappung, Fremd-XML,
 Multi-Statement-Dateien), Exportvollstaendigkeit.
 """
 
+import ast
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import ui_model  # noqa: E402
 
+from streamlit import config as st_config  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 APP_PATH = os.path.join(
@@ -1147,6 +1150,315 @@ def test_manual_no_invstg_assignment_moves_unknown_etp_to_topf2():
     assert "Manuell als Kein Investmentfonds zugeordnet" in txt
 
 
+# ── Farbschema (dunkel/hell) ────────────────────────────────────────────────
+
+CONFIG_PATH = os.path.join(os.path.dirname(APP_PATH), ".streamlit", "config.toml")
+DESIGN_TOGGLE_KEY = "_ui_design_toggle"
+
+
+def _app_constant(name):
+    with open(APP_PATH, encoding='utf-8') as handle:
+        tree = ast.parse(handle.read())
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(getattr(t, 'id', None) == name for t in node.targets)):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"{name} fehlt in app.py")
+
+
+THEME_OPTION_NAMES = ('base', 'primaryColor', 'backgroundColor',
+                      'secondaryBackgroundColor', 'textColor')
+
+
+def _native_theme_options():
+    return {name: st_config.get_option(f"theme.{name}")
+            for name in THEME_OPTION_NAMES}
+
+
+def _set_native_theme_options(options):
+    for name, value in options.items():
+        st_config.set_option(f"theme.{name}", value)
+
+
+def native_theme_snapshot():
+    """Die theme.*-Optionen gelten prozessweit; jeder AppTest stellt Wert und
+    Herkunft danach wieder her (siehe __main__)."""
+    return {name: (st_config.get_option(f"theme.{name}"),
+                   st_config.get_where_defined(f"theme.{name}"))
+            for name in THEME_OPTION_NAMES}
+
+
+def restore_native_theme(snapshot):
+    for name, (value, where_defined) in snapshot.items():
+        st_config.set_option(f"theme.{name}", value, where_defined)
+
+
+_THEME_BEFORE_TEST = []
+
+
+def setup_function(_function=None):
+    """Auch fuer pytest und Einzelaufrufe: theme.*-Optionen sichern."""
+    _THEME_BEFORE_TEST.append(native_theme_snapshot())
+
+
+def teardown_function(_function=None):
+    if _THEME_BEFORE_TEST:
+        restore_native_theme(_THEME_BEFORE_TEST.pop())
+
+
+def test_dark_design_matches_streamlit_config_and_stlite_bundle():
+    themes = _app_constant('NATIVE_THEMES')
+    palettes = _app_constant('DESIGN_PALETTES')
+    dark = themes['dunkel']
+
+    # Das Theme des ersten Laufs kommt aus config.toml (lokal) und index.html
+    # (stlite); beide muessen der dunklen Fassung in app.py entsprechen.
+    with open(CONFIG_PATH, encoding='utf-8') as handle:
+        config_text = handle.read()
+    theme_section = config_text.split("[theme]", 1)[1].split("\n[", 1)[0]
+    from_config = dict(re.findall(r'^(\w+)\s*=\s*"([^"]*)"', theme_section,
+                                  flags=re.M))
+    assert from_config == dark, from_config
+    with open(INDEX_PATH, encoding='utf-8') as handle:
+        index_html = handle.read()
+    from_index = dict(re.findall(r'"theme\.(\w+)":\s*"([^"]*)"', index_html))
+    assert from_index == dark, from_index
+
+    assert set(themes) == set(palettes) == {'dunkel', 'hell'}
+    assert set(palettes['dunkel']) == set(palettes['hell'])
+    assert themes['hell']['base'] == 'light'
+    for design, palette in palettes.items():
+        native = themes[design]
+        assert palette['bg'] == native['backgroundColor'], design
+        assert palette['ink'] == native['textColor'], design
+        assert palette['accent'] == native['primaryColor'], design
+
+
+def _toggle_glyph(at):
+    """Sichtbares Zielsymbol des Schalters (aus _design_toggle_glyph_css)."""
+    found = re.findall(r'stIconMaterial"\]::before \{ content: "(\w+)"; \}',
+                       all_markdown(at))
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _toggle_identity(at):
+    """Was stlite (Streamlit 1.45) in die Widget-ID des Schalters rechnet."""
+    toggle = at.button(key=DESIGN_TOGGLE_KEY)
+    return toggle.label, toggle.help, toggle.proto.icon
+
+
+def test_design_switch_on_start_screen():
+    saved = native_theme_snapshot()
+    themes = _app_constant('NATIVE_THEMES')
+    palettes = _app_constant('DESIGN_PALETTES')
+    try:
+        _set_native_theme_options(themes['dunkel'])
+        at = run_app()
+        assert_no_exception(at, "Start-Screen dunkel")
+        toggle = at.button(key=DESIGN_TOGGLE_KEY)
+        assert _toggle_glyph(at) == 'light_mode'
+        identity = _toggle_identity(at)
+        assert identity[0] and identity[1] and identity[2], identity
+        assert f"--bg: {palettes['dunkel']['bg']};" in all_markdown(at)
+
+        # Start-Screen endet mit st.stop(): der Wechsel muss trotzdem
+        # Streamlits Theme umstellen und im Folgelauf das helle CSS zeigen.
+        toggle.click()
+        at.run()
+        assert_no_exception(at, "Start-Screen hell")
+        assert at.session_state['ui_design'] == 'hell'
+        assert _native_theme_options() == themes['hell']
+        rendered = all_markdown(at)
+        assert f"--bg: {palettes['hell']['bg']};" in rendered
+        assert f"--bg: {palettes['dunkel']['bg']};" not in rendered
+        assert 'start-title' in rendered
+        assert _toggle_glyph(at) == 'dark_mode'
+        # Gleiche Beschriftung, Tooltip und Symbol: unter stlite bleibt die
+        # Widget-ID und damit der Tastaturfokus auf dem Schalter erhalten.
+        assert _toggle_identity(at) == identity
+    finally:
+        restore_native_theme(saved)
+
+
+def test_design_switch_keeps_report_state_and_restores_dark():
+    saved = native_theme_snapshot()
+    themes = _app_constant('NATIVE_THEMES')
+    palettes = _app_constant('DESIGN_PALETTES')
+    try:
+        _set_native_theme_options(themes['dunkel'])
+        dataset = make_dataset([("synthetic_2025.xml", make_xml())])
+        at = run_app(dataset, nav='kap')
+        assert_no_exception(at, "Bericht dunkel")
+        generation = at.session_state['compute_generation']
+        snapshot_key = at.session_state['snapshot']['input_key']
+
+        at.button(key=DESIGN_TOGGLE_KEY).click()
+        at.run()
+        assert_no_exception(at, "Bericht hell")
+        assert _native_theme_options() == themes['hell']
+        assert f"--bg: {palettes['hell']['bg']};" in all_markdown(at)
+        # Das Farbschema ist reine Darstellung: Bereich und Berechnung bleiben.
+        assert at.session_state['nav'] == 'kap'
+        assert at.session_state['compute_generation'] == generation
+        assert at.session_state['snapshot']['input_key'] == snapshot_key
+
+        # Navigation im hellen Design loest keinen weiteren Wechsel aus.
+        at.session_state['nav'] = 'overview'
+        at.run()
+        assert_no_exception(at, "Navigation hell")
+        assert _native_theme_options() == themes['hell']
+        assert _toggle_glyph(at) == 'dark_mode'
+
+        # "Alle Daten entfernen" setzt das Farbschema nicht zurueck.
+        at.button(key="_ui_reset_all").click()
+        at.run()
+        assert_no_exception(at, "Reset hell")
+        assert at.session_state['ui_design'] == 'hell'
+        assert 'start-title' in all_markdown(at)
+
+        at.button(key=DESIGN_TOGGLE_KEY).click()
+        at.run()
+        assert_no_exception(at, "zurueck dunkel")
+        assert at.session_state['ui_design'] == 'dunkel'
+        assert _native_theme_options() == themes['dunkel']
+        assert f"--bg: {palettes['dunkel']['bg']};" in all_markdown(at)
+    finally:
+        restore_native_theme(saved)
+
+
+def test_unknown_design_value_falls_back_to_dark():
+    saved = native_theme_snapshot()
+    themes = _app_constant('NATIVE_THEMES')
+    try:
+        _set_native_theme_options(themes['dunkel'])
+        at = run_app(session={'ui_design': '<b>neon</b>'})
+        assert_no_exception(at, "unbekanntes Farbschema")
+        assert _native_theme_options() == themes['dunkel']
+        assert _toggle_glyph(at) == 'light_mode'
+    finally:
+        restore_native_theme(saved)
+
+
+def test_design_followup_reruns_are_capped():
+    """Lokal kann ein zweiter Tab das prozessweite Theme sofort wieder
+    umstellen. Simuliert wird das, indem theme.*-Optionen nie wirksam werden:
+    der Wechsel bleibt offen, die Folgelaeufe muessen trotzdem enden."""
+    saved = native_theme_snapshot()
+    themes = _app_constant('NATIVE_THEMES')
+    original_set_option = st_config.set_option
+    theme_writes = []
+
+    def overwritten_by_other_tab(key, value, *args, **kwargs):
+        if key.startswith('theme.'):
+            theme_writes.append(key)
+            return None
+        return original_set_option(key, value, *args, **kwargs)
+
+    try:
+        _set_native_theme_options(themes['dunkel'])
+        st_config.set_option = overwritten_by_other_tab
+        at = run_app(session={'ui_design': 'hell'})
+        assert_no_exception(at, "begrenzte Folgelaeufe")
+        # Nutzerlauf plus zwei Folgelaeufe, je fuenf theme.*-Optionen.
+        assert len(theme_writes) == 3 * len(THEME_OPTION_NAMES), theme_writes
+        assert '_design_followup' not in at.session_state
+        # Der naechste Nutzerlauf darf es erneut versuchen.
+        at.run()
+        assert len(theme_writes) == 6 * len(THEME_OPTION_NAMES)
+    finally:
+        st_config.set_option = original_set_option
+        restore_native_theme(saved)
+
+
+def _rgba(color):
+    color = color.strip()
+    if color.startswith('#'):
+        return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5)) + (1.0,)
+    parts = [float(x) for x in re.findall(r'[\d.]+', color)]
+    return tuple(parts[:3]) + ((parts[3],) if len(parts) > 3 else (1.0,))
+
+
+def _over(top, bottom):
+    alpha = top[3]
+    return tuple(t * alpha + b * (1 - alpha) for t, b in zip(top[:3], bottom[:3])) + (1.0,)
+
+
+def _contrast(fg, bg):
+    def lum(rgb):
+        def channel(v):
+            v /= 255
+            return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+        r, g, b = (channel(v) for v in rgb[:3])
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    bg = _rgba(bg) if isinstance(bg, str) else bg
+    fg = _rgba(fg) if isinstance(fg, str) else fg
+    fg = _over(fg, bg) if fg[3] < 1 else fg
+    hi, lo = sorted((lum(fg), lum(bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_palettes_meet_wcag_aa_contrast():
+    """WCAG 2.2 AA fuer beide Schemata: Text 4,5:1 (1.4.3), Feldgrenzen und
+    Bedienelemente 3:1 (1.4.11). Geprueft auf allen Flaechen der Palette und
+    auf den getoenten Hinweisflaechen."""
+    failures = []
+    for design in ('hell', 'dunkel'):
+        failures.extend((design,) + failure
+                        for failure in _palette_contrast_failures(design))
+    assert not failures, failures
+
+    # Streamlit zeichnet Captions mit 60 % Deckkraft; _WCAG_CSS muss sie auf
+    # volle Deckkraft in --ink-3 setzen, und Auswahlfelder behalten im Fokus
+    # einen Akzentrahmen.
+    wcag_css = _app_constant('_WCAG_CSS')
+    with open(APP_PATH, encoding='utf-8') as handle:
+        assert '+ _WCAG_CSS' in handle.read()
+    caption_rule = wcag_css[wcag_css.index('[data-testid="stCaptionContainer"]'):]
+    caption_rule = caption_rule[:caption_rule.index('}')]
+    assert 'opacity: 1' in caption_rule and 'var(--ink-3)' in caption_rule
+    assert '[data-baseweb="select"] > div:focus-within' in wcag_css
+    # Fokusringe deckend in der Akzentfarbe statt Streamlits 50 %-Ring, und
+    # Uploader-Dateigroessen ohne Streamlits 60 %-Textfarbe.
+    focus_rule = wcag_css[wcag_css.index('button:focus-visible'):]
+    focus_rule = focus_rule[:focus_rule.index('}')]
+    assert 'outline: 2px solid var(--accent)' in focus_rule
+    assert '[data-testid="stNumberInputContainer"]:focus-within' in wcag_css
+    assert '[data-testid="stFileUploaderFile"] small' in wcag_css
+
+
+def _palette_contrast_failures(design):
+    pal = _app_constant('DESIGN_PALETTES')[design]
+    native = _app_constant('NATIVE_THEMES')[design]
+    plain = [_rgba(pal[name]) for name in ('bg', 'bg-raised', 'card')]
+    plain.append(_rgba(native['secondaryBackgroundColor']))
+    tinted = [_over(_rgba(pal[tint]), base) for tint in
+              ('card-soft', 'accent-dim', 'ok-dim', 'warn-dim', 'crit-dim')
+              for base in plain[:3]]
+    failures = []
+    for text in ('ink', 'ink-2', 'ink-3', 'accent', 'ok', 'warn', 'crit'):
+        for surface in plain + tinted:
+            ratio = _contrast(pal[text], surface)
+            if ratio < 4.5:
+                failures.append((text, surface, round(ratio, 2)))
+    for surface in plain + [_over(_rgba(pal['accent-dim']), plain[0])]:
+        ratio = _contrast(pal['control-border'], surface)
+        if ratio < 3:
+            failures.append(('control-border', surface, round(ratio, 2)))
+    for surface in (native['secondaryBackgroundColor'], pal['card']):
+        ratio = _contrast(pal['placeholder'], surface)
+        if ratio < 4.5:
+            failures.append(('placeholder', surface, round(ratio, 2)))
+    # Streamlit leitet Platzhalter in Auswahlfeldern aus textColor mit 60 %
+    # Deckkraft ab; die Felder haben die Kartenfarbe (var(--card)).
+    faded = _rgba(native['textColor'])[:3] + (0.6,)
+    if _contrast(faded, pal['card']) < 4.5:
+        failures.append(('textColor 60 %', pal['card'], round(_contrast(faded, pal['card']), 2)))
+    if _contrast(pal['on-accent'], pal['accent']) < 4.5:
+        failures.append(('on-accent', pal['accent'], round(_contrast(pal['on-accent'], pal['accent']), 2)))
+    return failures
+
+
 if __name__ == '__main__':
     tests = [
         test_manual_no_invstg_assignment_moves_unknown_etp_to_topf2,
@@ -1181,15 +1493,24 @@ if __name__ == '__main__':
         test_transaction_tax_daily_aggregate_is_transparent_in_ui,
         test_stock_split_assignment_is_transparent_in_ui,
         test_guidance_copy_and_rechenwege_grouping,
+        test_dark_design_matches_streamlit_config_and_stlite_bundle,
+        test_design_switch_on_start_screen,
+        test_design_switch_keeps_report_state_and_restores_dark,
+        test_unknown_design_value_falls_back_to_dark,
+        test_design_followup_reruns_are_capped,
+        test_palettes_meet_wcag_aa_contrast,
     ]
     failures = 0
     for fn in tests:
+        setup_function(fn)
         try:
             fn()
             print(f"  {fn.__name__}: OK")
         except AssertionError as exc:
             failures += 1
             print(f"  {fn.__name__}: FAIL - {exc}")
+        finally:
+            teardown_function(fn)
     if failures:
         raise SystemExit(1)
     print("OK: AppTest-Verhalten (Seam, Nav, Persistenz, Cache, Reset)")

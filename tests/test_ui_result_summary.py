@@ -184,11 +184,15 @@ def test_state_architecture_invariants():
         ui_source = ui_model_file.read()
 
     # Zwei-Zustands-Modell: Start-Screen endet mit st.stop(), bevor der
-    # Berichtsmodus beginnt.
+    # Berichtsmodus beginnt. _stop() schiebt vorher einen offenen
+    # Farbschema-Wechsel per Neulauf nach und ruft dann st.stop().
     assert 'st-key-start_upload_card' in source
+    stop_helper = source[source.index('def _stop():'):]
+    stop_helper = stop_helper[:stop_helper.index('\n\n')]
+    assert 'st.stop()' in stop_helper
     # Fenster gross genug fuer den Hero-Block inkl. Ablauf-SVG.
     start_pos = source.index('class="start-title"')
-    assert 'st.stop()' in source[start_pos:start_pos + 8000]
+    assert '_stop()' in source[start_pos:start_pos + 8000]
 
     # Upload-Snapshot: XML/CSV haben getrennte Callbacks und getrennte
     # Start-/Sidebar-Widget-Keys. Ein leer neu montiertes Schwester-Widget

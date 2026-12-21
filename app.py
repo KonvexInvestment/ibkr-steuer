@@ -27,6 +27,7 @@ from collections import defaultdict
 from datetime import datetime as _dt
 
 import streamlit as st
+from streamlit import config as _st_config
 
 import extract_ibkr_data
 import calculate_tax_report
@@ -54,28 +55,246 @@ st.set_page_config(
 # Akzentblau, semantische Statusfarben, System-Font-Stack (Offline-Paritaet
 # lokal/stlite). Signatur: die ELSTER-Formularzeile als Objekt (Zeilen-Chip,
 # gepunktete Fuehrungslinie, tabellarischer Betrag).
+#
+# Zwei Farbschemata: dunkel (Standard) und hell, umschaltbar ueber den Knopf
+# oben rechts. Die Wahl gilt fuer die laufende Sitzung; nach dem Neuladen ist
+# die Seite wieder dunkel. Alle Farben des eigenen CSS stehen in
+# DESIGN_PALETTES. Streamlits eigene Bedienelemente (Tabellen, Auswahlfelder,
+# Upload) faerbt das Streamlit-Theme in NATIVE_THEMES. Streamlit schickt das
+# Theme zu Beginn jedes Laufs an den Browser; ein Wechsel wird deshalb erst mit
+# dem naechsten Lauf sichtbar und am Laufende per st.rerun() nachgeschoben.
 
-st.markdown("""
-<style>
+DEFAULT_DESIGN = 'dunkel'
+
+# Die dunkle Fassung muss mit .streamlit/config.toml und der Theme-Konfiguration
+# in index.html uebereinstimmen (tests/test_app_ui.py prueft das): Von dort
+# kommt das Theme des allerersten Laufs, bevor app.py etwas setzen kann.
+NATIVE_THEMES = {
+    'dunkel': {
+        'base': 'dark',
+        'primaryColor': '#7aa5f8',
+        'backgroundColor': '#0c0e12',
+        'secondaryBackgroundColor': '#151924',
+        'textColor': '#eef1f6',
+    },
+    'hell': {
+        'base': 'light',
+        'primaryColor': '#1e5cd6',
+        'backgroundColor': '#f6f7f9',
+        'secondaryBackgroundColor': '#eef0f4',
+        'textColor': '#14171d',
+    },
+}
+
+DESIGN_PALETTES = {
+    'dunkel': {
+        'bg': '#0c0e12',
+        'bg-raised': '#10131a',
+        'card': '#151924',
+        'card-soft': 'rgba(255,255,255,0.025)',
+        'line': 'rgba(255,255,255,0.07)',
+        'line-soft': 'rgba(255,255,255,0.045)',
+        'leader': 'rgba(255,255,255,0.14)',
+        'accent': '#7aa5f8',
+        'accent-dim': 'rgba(122,165,248,0.13)',
+        'accent-border': 'rgba(122,165,248,0.28)',
+        'accent-hover': 'rgba(122,165,248,0.22)',
+        'accent-strong': 'rgba(122,165,248,0.55)',
+        'on-accent': '#0c0e12',
+        'ok': '#3ecf8e',
+        'ok-dim': 'rgba(62,207,142,0.10)',
+        'ok-border': 'rgba(62,207,142,0.3)',
+        'ok-border-soft': 'rgba(62,207,142,0.25)',
+        'warn': '#e8b04b',
+        'warn-dim': 'rgba(232,176,75,0.10)',
+        'warn-border': 'rgba(232,176,75,0.3)',
+        'crit': '#f0716c',
+        'crit-dim': 'rgba(240,113,108,0.10)',
+        'crit-border': 'rgba(240,113,108,0.3)',
+        'ink': '#eef1f6',
+        'ink-2': '#9aa3b2',
+        'ink-3': '#8a93a3',
+        'on-overlay': '#eef1f6',
+        'sv-code': 'rgba(255,255,255,0.10)',
+        'start-glow-accent': 'rgba(122,165,248,0.10)',
+        'start-glow-ok': 'rgba(62,207,142,0.045)',
+        'upload-card-bg': 'rgba(21,25,36,0.92)',
+        'upload-card-border': 'rgba(122,165,248,0.18)',
+        'upload-card-shadow': '0 24px 70px rgba(0,0,0,0.24)',
+        'play-shadow': '0 6px 22px rgba(0,0,0,0.45), 0 0 0 6px rgba(122,165,248,0.22)',
+        'uploader-start-bg': 'rgba(122,165,248,0.055)',
+        'uploader-start-hover-bg': 'rgba(122,165,248,0.09)',
+        'control-border': '#646c7b',
+        'placeholder': '#7b8597',
+    },
+    'hell': {
+        'bg': '#f6f7f9',
+        'bg-raised': '#eef0f4',
+        'card': '#ffffff',
+        'card-soft': 'rgba(15,23,42,0.025)',
+        'line': 'rgba(15,23,42,0.10)',
+        'line-soft': 'rgba(15,23,42,0.065)',
+        'leader': 'rgba(15,23,42,0.20)',
+        'accent': '#1e5cd6',
+        'accent-dim': 'rgba(30,92,214,0.08)',
+        'accent-border': 'rgba(30,92,214,0.30)',
+        'accent-hover': 'rgba(30,92,214,0.14)',
+        'accent-strong': 'rgba(30,92,214,0.55)',
+        'on-accent': '#ffffff',
+        'ok': '#0b7345',
+        'ok-dim': 'rgba(11,115,69,0.08)',
+        'ok-border': 'rgba(11,115,69,0.3)',
+        'ok-border-soft': 'rgba(11,115,69,0.25)',
+        'warn': '#925309',
+        'warn-dim': 'rgba(146,83,9,0.08)',
+        'warn-border': 'rgba(146,83,9,0.3)',
+        'crit': '#b53530',
+        'crit-dim': 'rgba(181,53,48,0.07)',
+        'crit-border': 'rgba(181,53,48,0.3)',
+        'ink': '#14171d',
+        'ink-2': '#4a5263',
+        'ink-3': '#5d6574',
+        'on-overlay': '#ffffff',
+        'sv-code': 'rgba(15,23,42,0.10)',
+        'start-glow-accent': 'rgba(30,92,214,0.07)',
+        'start-glow-ok': 'rgba(11,115,69,0.04)',
+        'upload-card-bg': 'rgba(255,255,255,0.92)',
+        'upload-card-border': 'rgba(30,92,214,0.16)',
+        'upload-card-shadow': '0 24px 70px rgba(15,23,42,0.08)',
+        'play-shadow': '0 6px 22px rgba(15,23,42,0.25), 0 0 0 6px rgba(30,92,214,0.16)',
+        'uploader-start-bg': 'rgba(30,92,214,0.04)',
+        'uploader-start-hover-bg': 'rgba(30,92,214,0.07)',
+        'control-border': '#7d8491',
+        'placeholder': '#5d6574',
+    },
+}
+
+
+def _normalize_design(value):
+    return value if value in NATIVE_THEMES else DEFAULT_DESIGN
+
+
+def _applied_design():
+    """Farbschema, das Streamlit dem Browser zu Beginn dieses Laufs geschickt
+    hat. Ohne gesetztes Theme (etwa im AppTest) gilt das dunkle."""
+    return 'hell' if _st_config.get_option('theme.base') == 'light' else 'dunkel'
+
+
+def _queue_native_theme(design):
+    """Setzt Streamlits Theme fuer den naechsten Lauf. Die Optionen gelten
+    prozessweit: lokal teilen sich alle Tabs eines Servers dieses Theme, jeder
+    Tab gleicht es bei seinem naechsten Lauf auf die eigene Wahl an. Im
+    Browser (stlite) hat jeder Tab einen eigenen Prozess."""
+    for option, value in NATIVE_THEMES[design].items():
+        _st_config.set_option(f'theme.{option}', value)
+
+
+def _design_vars_css(design):
+    variables = ''.join(f'--{name}: {value}; '
+                        for name, value in DESIGN_PALETTES[design].items())
+    return f':root {{ {variables}}}'
+
+
+# WCAG 2.2 AA in beiden Schemata: Text mindestens 4,5:1 (1.4.3), Feldgrenzen,
+# offene Checkboxen und Fokusringe mindestens 3:1 (1.4.11). Die Paletten oben
+# halten das ein (tests/test_app_ui.py rechnet es nach); _WCAG_CSS hebt
+# Streamlits eigene Elemente darauf: Streamlit zeichnet Textfelder ohne
+# sichtbaren Rahmen, Checkboxen mit zu schwachem Rand, Fokusringe in der
+# Akzentfarbe mit 50 % Deckkraft und Captions mit 60 % Deckkraft; die
+# allgemeine Select-Regel im Design-CSS ueberdeckt ausserdem Streamlits
+# Fokusrahmen, und ein Zahlenfeld verliert ihn, solange sein Plus/Minus den
+# Fokus haelt.
+_WCAG_CSS = """
+    [data-testid="stTextInputRootElement"]:not(:focus-within),
+    [data-testid="stNumberInputContainer"]:not(:focus-within),
+    [data-baseweb="select"] > div:not(:focus-within) {
+        border-color: var(--control-border) !important;
+    }
+    [data-testid="stTextInputRootElement"]:focus-within,
+    [data-testid="stNumberInputContainer"]:focus-within,
+    [data-baseweb="select"] > div:focus-within {
+        border-color: var(--accent) !important;
+    }
+    [data-testid="stCheckbox"] label:has(> input:not(:checked)) > span:first-child {
+        border-color: var(--control-border) !important;
+    }
+    button:focus-visible,
+    [data-testid="stExpander"] summary:focus-visible,
+    [data-testid="stCheckbox"] label:has(> input:focus-visible) > span:first-child {
+        outline: 2px solid var(--accent) !important; outline-offset: 2px;
+    }
+    [data-testid="stTextInputRootElement"] input::placeholder,
+    [data-testid="stNumberInputContainer"] input::placeholder {
+        color: var(--placeholder) !important; opacity: 1;
+    }
+    [data-testid="stCaptionContainer"] {
+        opacity: 1; color: var(--ink-3);
+    }
+    [data-testid="stFileUploaderFile"] small,
+    [data-testid="stFileUploaderPagination"] small {
+        color: var(--ink-3) !important;
+    }
+"""
+
+
+# Beschriftung, Symbol und Tooltip des Schalters bleiben gleich: stlite
+# (Streamlit 1.45) bildet daraus die Widget-ID, ein Wechsel wuerde den Knopf
+# neu anlegen und den Tastaturfokus verlieren. Das sichtbare Symbol nennt das
+# Ziel des Klicks (Sonne: hell, Mond: dunkel) und kommt deshalb aus dem CSS.
+_DESIGN_TOGGLE_LABEL = "Farbschema wechseln"
+_DESIGN_TOGGLE_HELP = "Helles oder dunkles Design"
+_DESIGN_TOGGLE_GLYPHS = {'dunkel': 'light_mode', 'hell': 'dark_mode'}
+
+
+def _design_toggle_glyph_css(design):
+    glyph = _DESIGN_TOGGLE_GLYPHS[_normalize_design(design)]
+    return ('.st-key-_ui_design_toggle button [data-testid="stIconMaterial"]'
+            '::before { content: "' + glyph + '"; }')
+
+
+def _toggle_design():
+    current = _normalize_design(st.session_state.get('ui_design'))
+    st.session_state['ui_design'] = 'hell' if current == 'dunkel' else 'dunkel'
+    # Jeder Klick bekommt eigene Folgelaeufe, auch wenn fastReruns einen
+    # Folgelauf vor dem Lesen seines Zaehlers abgebrochen hat.
+    st.session_state.pop('_design_followup', None)
+
+
+# Hoechstens so viele Folgelaeufe in Serie: Lokal koennen zwei Tabs mit
+# verschiedener Wahl das prozessweite Theme wechselseitig umstellen; die
+# Grenze verhindert, dass sie sich dabei endlos neu starten.
+_DESIGN_FOLLOWUP_LIMIT = 2
+
+_design_wanted = _normalize_design(st.session_state.get('ui_design'))
+# Zaehlt die Folgelaeufe in Serie; ein vom Nutzer ausgeloester Lauf beginnt
+# bei 0, weil nur _finish_run den Zaehler fuer den naechsten Lauf setzt.
+_design_followup = st.session_state.pop('_design_followup', 0)
+# Das CSS folgt dem Theme, das der Browser in diesem Lauf tatsaechlich hat;
+# ein offener Wechsel wird am Laufende per Neulauf nachgeschoben.
+_design_shown = _applied_design()
+_design_pending = _design_wanted != _design_shown
+if _design_pending:
+    _queue_native_theme(_design_wanted)
+
+
+def _finish_run():
+    """Ein offener Farbschema-Wechsel braucht einen weiteren Lauf, weil
+    Streamlit das Theme nur zu Laufbeginn schickt. Erst am Laufende neu starten,
+    damit alle Widgets dieses Laufs gerendert sind und ihren State behalten."""
+    if _design_pending and _design_followup < _DESIGN_FOLLOWUP_LIMIT:
+        st.session_state['_design_followup'] = _design_followup + 1
+        st.rerun()
+
+
+def _stop():
+    _finish_run()
+    st.stop()
+
+
+st.markdown("<style>" + _design_vars_css(_design_shown)
+            + _WCAG_CSS
+            + _design_toggle_glyph_css(_design_wanted) + """
     :root {
-        --bg: #0c0e12;
-        --bg-raised: #10131a;
-        --card: #151924;
-        --card-soft: rgba(255,255,255,0.025);
-        --line: rgba(255,255,255,0.07);
-        --line-soft: rgba(255,255,255,0.045);
-        --accent: #7aa5f8;
-        --accent-dim: rgba(122,165,248,0.13);
-        --accent-border: rgba(122,165,248,0.28);
-        --ok: #3ecf8e;
-        --ok-dim: rgba(62,207,142,0.10);
-        --warn: #e8b04b;
-        --warn-dim: rgba(232,176,75,0.10);
-        --crit: #f0716c;
-        --crit-dim: rgba(240,113,108,0.10);
-        --ink: #eef1f6;
-        --ink-2: #9aa3b2;
-        --ink-3: #667082;
         --radius-xs: 6px;
         --radius-sm: 10px;
         --radius: 12px;
@@ -163,10 +382,11 @@ st.markdown("""
     }
     .kap-leader {
         flex: 1; min-width: 1.2rem;
-        border-bottom: 1px dotted rgba(255,255,255,0.14);
+        border-bottom: 1px dotted var(--leader);
         transform: translateY(-0.28em);
     }
     .kap-value {
+        color: var(--ink);
         font-size: 0.95rem; font-weight: 650;
         font-variant-numeric: tabular-nums;
         text-align: right; white-space: nowrap; flex-shrink: 0;
@@ -174,7 +394,7 @@ st.markdown("""
     .kap-row.highlight .kap-desc { color: var(--ink); font-weight: 600; }
     .kap-row.highlight .kap-value { font-size: 1.05rem; font-weight: 700; }
     .kap-row.highlight .kap-badge {
-        background: var(--accent); color: #0c0e12; border-color: var(--accent);
+        background: var(--accent); color: var(--on-accent); border-color: var(--accent);
     }
 
     /* ── Status-Chips ── */
@@ -186,9 +406,9 @@ st.markdown("""
         border: 1px solid var(--line);
         color: var(--ink-2); background: var(--card-soft);
     }
-    .status-chip.ok { color: var(--ok); border-color: rgba(62,207,142,0.3); background: var(--ok-dim); }
-    .status-chip.warning { color: var(--warn); border-color: rgba(232,176,75,0.3); background: var(--warn-dim); }
-    .status-chip.crit { color: var(--crit); border-color: rgba(240,113,108,0.3); background: var(--crit-dim); }
+    .status-chip.ok { color: var(--ok); border-color: var(--ok-border); background: var(--ok-dim); }
+    .status-chip.warning { color: var(--warn); border-color: var(--warn-border); background: var(--warn-dim); }
+    .status-chip.crit { color: var(--crit); border-color: var(--crit-border); background: var(--crit-dim); }
     .kap-row-status { margin-left: 0.5rem; transform: translateY(-0.1em); }
 
     /* ── Metric-Grid ── */
@@ -286,6 +506,43 @@ st.markdown("""
         color: var(--ink-3); font-size: 0.74rem; line-height: 1.55; margin-top: 0.7rem;
     }
 
+    /* ── Farbschema-Schalter oben rechts (beide Zustände) ──
+       Rundes Symbol im Platz des ausgeblendeten Streamlit-Menüs; links
+       daneben bleibt Streamlits Laufanzeige sichtbar. Die Beschriftung steht
+       im Tooltip und bleibt für Screenreader im Button. Das Symbol im Button
+       ist fest; sichtbar ist das Ersatzsymbol aus _design_toggle_glyph_css. */
+    .st-key-_ui_design_toggle {
+        position: fixed; top: 1rem; right: 1rem; z-index: 999991;
+        width: auto !important;
+    }
+    .st-key-_ui_design_toggle button {
+        width: 2rem; height: 2rem; min-height: 2rem; padding: 0;
+        display: flex; align-items: center; justify-content: center; gap: 0;
+        border-radius: 999px; border: 1px solid var(--line);
+        background: var(--card); color: var(--ink-2);
+    }
+    .st-key-_ui_design_toggle button:hover,
+    .st-key-_ui_design_toggle button:focus-visible {
+        border-color: var(--accent-border); color: var(--ink);
+    }
+    .st-key-_ui_design_toggle button:focus-visible {
+        outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+    .st-key-_ui_design_toggle button [data-testid="stMarkdownContainer"] {
+        position: absolute; width: 1px; height: 1px; margin: -1px;
+        overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+    }
+    .st-key-_ui_design_toggle button > span,
+    .st-key-_ui_design_toggle button [data-testid="stIconMaterial"] {
+        margin: 0 !important;
+    }
+    .st-key-_ui_design_toggle button [data-testid="stIconMaterial"] {
+        font-size: 0 !important;
+    }
+    .st-key-_ui_design_toggle button [data-testid="stIconMaterial"]::before {
+        font-size: 1.25rem; line-height: 1;
+    }
+
     /* ── Sidebar ── */
     [data-testid="stSidebar"] {
         background: var(--bg-raised);
@@ -342,8 +599,8 @@ st.markdown("""
     }
     .stApp:has(.start-title) {
         background:
-            radial-gradient(circle at 18% 20%, rgba(122,165,248,0.10), transparent 28rem),
-            radial-gradient(circle at 82% 72%, rgba(62,207,142,0.045), transparent 24rem),
+            radial-gradient(circle at 18% 20%, var(--start-glow-accent), transparent 28rem),
+            radial-gradient(circle at 82% 72%, var(--start-glow-ok), transparent 24rem),
             var(--bg);
     }
     .start-title {
@@ -362,7 +619,7 @@ st.markdown("""
     .start-trust-chip {
         display: inline-flex; align-items: center;
         color: var(--ok); background: var(--ok-dim);
-        border: 1px solid rgba(62,207,142,0.25); border-radius: 999px;
+        border: 1px solid var(--ok-border-soft); border-radius: 999px;
         padding: 0.28rem 0.62rem; font-size: 0.7rem; font-weight: 650;
     }
     /* Ablauf-Grafik: dieselbe Formular-Sprache wie die kap-row
@@ -371,7 +628,7 @@ st.markdown("""
     .start-visual svg { width: 100%; height: auto; display: block; }
     .start-visual text { font-family: inherit; }
     .sv-card { fill: var(--card); stroke: var(--line); }
-    .sv-code { fill: rgba(255,255,255,0.10); }
+    .sv-code { fill: var(--sv-code); }
     .sv-glyph {
         fill: var(--accent); font-size: 13px; font-weight: 650;
         font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -389,9 +646,9 @@ st.markdown("""
     .sv-badge { fill: var(--accent-dim); stroke: var(--accent-border); }
     .sv-badge.fill { fill: var(--accent); stroke: var(--accent); }
     .sv-badge-text { fill: var(--accent); font-size: 9.5px; font-weight: 700; }
-    .sv-badge-text.fill { fill: var(--bg); }
+    .sv-badge-text.fill { fill: var(--on-accent); }
     .sv-leader {
-        stroke: rgba(255,255,255,0.14); stroke-width: 1.4;
+        stroke: var(--leader); stroke-width: 1.4;
         stroke-dasharray: 1.5 3.6;
     }
     .sv-value {
@@ -405,10 +662,10 @@ st.markdown("""
         .sv-flow { animation: none; }
     }
     .st-key-start_upload_card {
-        background: rgba(21,25,36,0.92);
-        border: 1px solid rgba(122,165,248,0.18);
+        background: var(--upload-card-bg);
+        border: 1px solid var(--upload-card-border);
         border-radius: var(--radius-lg); padding: 1.15rem 1.2rem 1rem 1.2rem;
-        box-shadow: 0 24px 70px rgba(0,0,0,0.24);
+        box-shadow: var(--upload-card-shadow);
     }
     .start-upload-kicker {
         color: var(--accent); font-size: 0.68rem; font-weight: 700;
@@ -441,7 +698,7 @@ st.markdown("""
        Station 1 sitzt bei x = 57 von 520 der Grafik, also bei knapp 11 %. */
     .video-card::before {
         content: ""; position: absolute; left: calc(57 / 520 * 100% - 1px);
-        top: -31px; height: 30px; border-left: 2px dashed rgba(122,165,248,0.55);
+        top: -31px; height: 30px; border-left: 2px dashed var(--accent-strong);
     }
     .video-card::after {
         content: ""; position: absolute; left: calc(57 / 520 * 100% - 4px);
@@ -463,15 +720,15 @@ st.markdown("""
         width: 42px; height: 42px; margin: -21px 0 0 -21px;
         border-radius: 50%; background: var(--accent);
         display: flex; align-items: center; justify-content: center;
-        box-shadow: 0 6px 22px rgba(0,0,0,0.45), 0 0 0 6px rgba(122,165,248,0.22);
+        box-shadow: var(--play-shadow);
         transition: transform 160ms ease;
     }
     .video-card:hover .video-card-play { transform: scale(1.08); }
-    .video-card-play svg { width: 18px; height: 18px; fill: #0c0e12; margin-left: 2px; }
+    .video-card-play svg { width: 18px; height: 18px; fill: var(--on-accent); margin-left: 2px; }
     .video-card-dauer {
         position: absolute; right: 6px; bottom: 6px;
         padding: 1px 6px; border-radius: 5px;
-        background: rgba(0,0,0,0.72); color: var(--ink);
+        background: rgba(0,0,0,0.72); color: var(--on-overlay);
         font-size: 0.66rem; font-weight: 700; font-variant-numeric: tabular-nums;
     }
     .video-card-text { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
@@ -485,14 +742,14 @@ st.markdown("""
     }
     .video-card-meta { color: var(--ink-3); font-size: 0.72rem; line-height: 1.45; }
     .stApp:has(.start-title) [data-testid="stFileUploader"] {
-        background: rgba(122,165,248,0.055);
-        border-color: rgba(122,165,248,0.28);
+        background: var(--uploader-start-bg);
+        border-color: var(--accent-border);
         transition: border-color 160ms ease, background 160ms ease,
                     transform 160ms ease;
     }
     .stApp:has(.start-title) [data-testid="stFileUploader"]:hover {
-        border-color: rgba(122,165,248,0.55);
-        background: rgba(122,165,248,0.09);
+        border-color: var(--accent-strong);
+        background: var(--uploader-start-hover-bg);
         transform: translateY(-1px);
     }
     .start-foot {
@@ -515,7 +772,7 @@ st.markdown("""
     /* ── Streamlit-Widgets angleichen ── */
     [data-testid="stFileUploader"] {
         background: var(--card-soft);
-        border: 1px dashed rgba(255,255,255,0.14);
+        border: 1px dashed var(--leader);
         border-radius: var(--radius-lg);
         padding: 0.4rem;
     }
@@ -569,7 +826,7 @@ st.markdown("""
         color: var(--accent);
         border-radius: var(--radius-sm); font-weight: 600; padding: 0.6rem;
     }
-    [data-testid="stDownloadButton"] > button:hover { background: rgba(122,165,248,0.22); }
+    [data-testid="stDownloadButton"] > button:hover { background: var(--accent-hover); }
     /* Sekundaere Buttons (ausserhalb der Navigation) in die Karten-Sprache */
     [data-testid="stButton"] button[kind="secondary"] {
         background: var(--card-soft);
@@ -711,6 +968,18 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
+# Der Schalter sitzt per CSS fest oben rechts und erscheint auf dem
+# Start-Screen wie im Bericht. Beschriftung, Symbol und Tooltip bleiben fest
+# (siehe _DESIGN_TOGGLE_LABEL); das Zielsymbol setzt _design_toggle_glyph_css.
+st.button(
+    _DESIGN_TOGGLE_LABEL,
+    key="_ui_design_toggle",
+    icon=":material/contrast:",
+    type="tertiary",
+    help=_DESIGN_TOGGLE_HELP,
+    on_click=_toggle_design,
+)
+
 
 # ── Format- und Baustein-Helper ──────────────────────────────────────────────
 
@@ -789,7 +1058,7 @@ def kap_row(zeile: str, label: str, value: float, highlight: bool = False,
         f'{status_html}'
         f'</div>'
         f'<span class="kap-leader"></span>'
-        f'<span class="kap-value" style="color:#eef1f6">{fmt(display_val)}</span>'
+        f'<span class="kap-value">{fmt(display_val)}</span>'
         f'</div>'
     )
 
@@ -1988,7 +2257,7 @@ if not _dataset_files:
             'übernommen.' + _legal_links_html() + '</div>',
             unsafe_allow_html=True,
         )
-    st.stop()
+    _stop()
 
 _dataset_id = _dataset.get('dataset_id', '')
 _dom = _domain(_dataset_id)
@@ -2257,7 +2526,7 @@ if not _cache_hit:
             'title': 'Berechnung nicht möglich', 'body': str(exc),
             'target': None,
         }), unsafe_allow_html=True)
-        st.stop()
+        _stop()
     except Exception as exc:  # noqa: BLE001 — Fehler sichtbar machen
         st.markdown(notice_html({
             'class': 'fehler', 'severity': 'kritisch',
@@ -2265,7 +2534,7 @@ if not _cache_hit:
             'target': None,
         }), unsafe_allow_html=True)
         st.exception(exc)
-        st.stop()
+        _stop()
 
     # Atomarer Commit: ein alter Lauf darf keinen inzwischen neu
     # angeforderten Key ueberschreiben (fastReruns).
@@ -2276,7 +2545,7 @@ if not _cache_hit:
         st.session_state['snapshot'] = _computed
         _snapshot = _computed
     else:
-        st.stop()
+        _stop()
 
 _payload = _snapshot['payload']
 d = _payload['merged']
@@ -6472,3 +6741,4 @@ if final['fx_incomplete']:
     }), unsafe_allow_html=True)
 
 _PAGE_RENDERERS[_nav_current]()
+_finish_run()
