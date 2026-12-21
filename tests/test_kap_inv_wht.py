@@ -5,6 +5,7 @@ import csv
 import io
 import math
 import os
+import re
 import sys
 import tempfile
 
@@ -316,6 +317,7 @@ def test_reversal_without_distribution_in_tax_year_is_a_review_case():
     assert round(details[0]["reversal_remainder_eur"], 2) == -10.00
     assert form["status"] == "distribution_reversal_review_required"
     assert any("Stornierte Ausschüttungen" in w for w in form["warnings"])
+    assert not any(re.search(r"\.\d{2} EUR", w) for w in form["warnings"]), form["warnings"]
     assert not form["negative_distribution_details"]
 
 

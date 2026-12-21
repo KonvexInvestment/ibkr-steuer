@@ -10,6 +10,7 @@ Kursmodi, in Zeile 22 und in der Topf-2-Aufschlüsselung. Fiktiver Kontrakt,
 USD, EUR-Basis.
 """
 import contextlib
+import copy
 import io
 import os
 import sys
@@ -21,10 +22,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import tax_preview
 import ui_model
-from calculate_tax_report import IncompleteReportError, calculate_tax
+from calculate_tax_report import (
+    IncompleteReportError,
+    _transferred_assignment_sales,
+    calculate_tax,
+)
 from extract_ibkr_data import (
     extract_fx_multi_xml,
     extract_option_transfers_from_root,
+    extract_put_assignment_purchases,
     merge_option_transfers,
     parse_ibkr_xml,
 )
@@ -453,6 +459,106 @@ class TransferredLong(unittest.TestCase):
                         + transfer('UA', 'UB', 'OUT', cost='250', contract=call,
                                    position=1, open_day='2026-09-01'))
         self.assertEqual(compute(xml)['audit']['long_option_bases'], [])
+
+
+STOCK = dict(assetCategory='STK', conid='77', symbol='XYZ', currency='USD')
+
+
+def stock_lot(quantity='100', cost='4800', transactionID='A1', **values):
+    return dict(STOCK, levelOfDetail='CLOSED_LOT', quantity=quantity, cost=cost,
+                openDateTime='2026-06-19 16:20:00', dateTime='2026-09-01 10:00:00',
+                reportDate='2026-09-01', transactionID=transactionID, **values)
+
+
+def put_assignment(strike='50', transactionID='A1'):
+    return dict(accountId='UA', symbol='XYZ', currency='USD', tradePrice=strike,
+                transactionID=transactionID)
+
+
+class TransferredAssignedStock(unittest.TestCase):
+    """Aktien aus einer Put-Andienung in Konto UA, nach Übertrag in UB verkauft:
+    Das Ergebnis enthält die Prämie noch einmal, gemeldet als Prüffall."""
+
+    def sales(self, lots, assignments, year=2026, account='UB'):
+        return _transferred_assignment_sales(lots, assignments, year, account)
+
+    def premium(self, lot, assignment=None):
+        sale, = self.sales([lot], [assignment or put_assignment()])
+        return sale['premium_raw']
+
+    def test_premium_is_strike_minus_carried_basis(self):
+        sale, = self.sales([stock_lot()], [put_assignment()])
+        self.assertEqual((sale['account_id'], sale['from_account'],
+                          sale['assignment_date'], sale['quantity']),
+                         ('UB', 'UA', '2026-06-19', 100))
+        self.assertAlmostEqual(sale['premium_raw'], 200.0)
+
+    def test_two_strikes_of_the_same_day_stay_apart(self):
+        low, high = self.sales(
+            [stock_lot(), stock_lot(cost='5150', transactionID='A2')],
+            [put_assignment(), put_assignment('55', 'A2')])
+        self.assertAlmostEqual(low['premium_raw'], 200.0)
+        self.assertAlmostEqual(high['premium_raw'], 350.0)
+
+    def test_only_the_assigned_purchase_counts(self):
+        # Börsenkauf oder eigene Andienung zur selben Zeit, Lot von einem
+        # anderen Broker (ohne ID), Short-Lot, Verkauf in einem anderen Jahr.
+        for lot in (stock_lot(transactionID='B7'), stock_lot(transactionID=''),
+                    stock_lot(quantity='-100', cost='-4800')):
+            self.assertEqual(self.sales([lot], [put_assignment()]), [])
+        self.assertEqual(self.sales([stock_lot()], [put_assignment()], year=2025), [])
+        self.assertEqual(self.sales([stock_lot()], [put_assignment(transactionID='')]),
+                         [])
+
+    def test_split_after_the_transfer(self):
+        # 4:1 mit neuer conid: die ID des Kaufs bleibt.
+        self.assertAlmostEqual(self.premium(
+            stock_lot(quantity='400', _split_factor=4.0)), 200.0)
+
+    def test_unclear_amount_is_left_open(self):
+        # Split nur beim abgebenden Konto gebucht (vorwärts, auch bei
+        # Teilverkauf, und rückwärts), Verhältnis unbelegt, Strike oder
+        # Kostenbasis fehlt.
+        for lot in (stock_lot(quantity='400'), stock_lot(cost='1200'),
+                    stock_lot(quantity='25'), stock_lot(_split_factor=None),
+                    stock_lot(cost='')):
+            self.assertIsNone(self.premium(lot), lot)
+        self.assertIsNone(self.premium(stock_lot(), put_assignment('')))
+
+    def test_extraction_takes_only_put_assignments(self):
+        row = dict(STOCK, levelOfDetail='EXECUTION', transactionType='BookTrade',
+                   buySell='BUY', openCloseIndicator='O', notes='A', quantity='100',
+                   tradePrice='50', dateTime='20260619;162000', transactionID='A1')
+        others = [dict(row, notes='Ex'), dict(row, buySell='SELL'),
+                  dict(row, transactionType='ExchTrade', notes=''),
+                  dict(row, levelOfDetail='CLOSED_LOT'), dict(row, assetCategory='OPT')]
+        stmt = ET.fromstring('<FlexStatement accountId="UA"><Trades>' + ''.join(
+            f'<Trade {attrs(**r)} />' for r in [row, dict(row, notes='A;P')] + others)
+            + '</Trades></FlexStatement>')
+        self.assertEqual(extract_put_assignment_purchases(stmt), [put_assignment()] * 2)
+
+    def test_notice_names_account_and_premium(self):
+        self.assertIsNone(ui_model._transferred_assignment_notice({}))
+        notice = ui_model._transferred_assignment_notice({
+            'transferred_assignment_sales': self.sales(
+                [stock_lot(cost='3765.5')], [put_assignment()])})
+        self.assertEqual((notice['class'], notice['severity']), ('prueffall', 'kritisch'))
+        self.assertIn('Put-Andienung im Konto UA', notice['body'])
+        self.assertIn('zusammen rund 1.234,50 USD', notice['body'])
+        self.assertNotIn('nicht bestimmen', notice['body'])
+
+    def test_merge_keeps_all_accounts_and_unknown_amounts_are_named(self):
+        report = compute(account_b())
+        other = copy.deepcopy(report)
+        report['audit']['transferred_assignment_sales'] = \
+            self.sales([stock_lot()], [put_assignment()], account='UB')
+        other['audit']['transferred_assignment_sales'] = \
+            self.sales([stock_lot()], [put_assignment('')], account='UC')
+        merged = load_merge_report_data()([report, other])
+        body = ui_model._transferred_assignment_notice(merged['audit'])['body']
+        self.assertIn('2 Verkaufsposition(en) (XYZ) im Konto UB, UC', body)
+        self.assertIn('rund 200,00 USD (bei 1 Position(en) lässt sich der Betrag '
+                      'nicht bestimmen)', body)
 
 
 class Preview(unittest.TestCase):

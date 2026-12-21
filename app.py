@@ -1292,6 +1292,9 @@ def classify_xmls(xml_files):
                 # USD/EUR-Kurse der Vorschau (USD-Basis) und Kurspool für
                 # andere Konten derselben Basiswährung (_run_compute).
                 'rates': extract_ibkr_data.extract_conversion_rates(stmt),
+                # Für Verkäufe in anderen Konten nach einem Depotübertrag.
+                'put_assignments':
+                    extract_ibkr_data.extract_put_assignment_purchases(stmt),
             }
             accounts.setdefault(account_id, []).append(entry)
         except Exception as exc:
@@ -1646,6 +1649,7 @@ def merge_report_data(reports):
         'transfer_zufluss_details': [],
         'option_transfers_in': [],
         'option_transfer_assignments': [],
+        'transferred_assignment_sales': [],
         'account_ids': [],
         'zufluss_unmatched': [],
         'option_close_open_unresolved': [],
@@ -1761,6 +1765,8 @@ def merge_report_data(reports):
         merged_audit['option_transfers_in'].extend(a.get('option_transfers_in', []) or [])
         merged_audit['option_transfer_assignments'].extend(
             a.get('option_transfer_assignments', []) or [])
+        merged_audit['transferred_assignment_sales'].extend(
+            a.get('transferred_assignment_sales', []) or [])
         for account in a.get('account_ids', []) or []:
             if account not in merged_audit['account_ids']:
                 merged_audit['account_ids'].append(account)
@@ -2478,6 +2484,13 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                         row for xs in accounts.values() for x in xs
                         if x['currency'] == main_xml['currency']
                         for row in x['rates']
+                    ])
+                    # Angediente Aktien der übrigen Konten: Nach einem Übertrag
+                    # hierher steckt ihre Prämie noch in der Kostenbasis.
+                    extract_ibkr_data.write_other_account_put_assignments(tmp, [
+                        row for other_id, xs in accounts.items()
+                        if other_id != acct_id
+                        for x in xs for row in x['put_assignments']
                     ])
 
                     d_acct = calculate_tax_report.calculate_tax(
@@ -5684,7 +5697,7 @@ Jede Teilfüllung wird einzeln umgerechnet. Ein gewichteter Durchschnittskurs w�
 
 **Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Vorjahres-XMLs müssen mit hochgeladen werden (beim Start oder über "Daten ändern" in der Sidebar), damit der Original-SELL gefunden wird. Findet das Tool zu einer Andienung im Steuerjahr keinen Original-Verkauf (fehlendes oder lückenhaftes Vorjahres-XML), erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde. Wird ein Short aus einem Vorjahr im Steuerjahr glattgestellt, verfällt er oder wird er bar ausgeglichen, enthält IBKRs Ergebnis die Prämie noch einmal; das Tool zieht sie zum Kurs des Verkaufstags ab, sodass im Steuerjahr nur der Rückkaufpreis oder der Barausgleich zählt. Ohne Tageskurs-Methode bleibt bei Fremdwährungsoptionen zusätzlich die Kursdifferenz der Prämie zwischen Verkaufstag und dem Kurs, mit dem IBKR die Schließung bucht, im Ergebnis. Beides steuert der Schalter „Zuflussprinzip“ in der Sidebar. Ausgeschaltet bleiben die Vorjahres-Prämien angedienter und glattgestellter Shorts im Steuerjahr. Das ist eine Vergleichsrechnung für den Fall, dass diese Prämien in der Erklärung des Verkaufsjahres nicht angesetzt wurden, und kein Wahlrecht bei der Zuordnung: Nach BMF Rn. 25 und 33 ist die Prämie bei Vereinnahmung zu erfassen, also im Verkaufsjahr (§ 11 Abs. 1 EStG). Fehlen sie dort, kann eine Pflicht bestehen, jene Erklärung zu berichtigen (§ 153 Abs. 1 AO); wurden sie dort angesetzt, wären sie ausgeschaltet doppelt erfasst. Prämien von Shorts, die im Steuerjahr verkauft wurden, zählen in beiden Stellungen im Steuerjahr; übertragene Shorts werden unabhängig vom Schalter korrigiert. Ebenfalls unabhängig vom Schalter bleibt die Strike-Basis von Aktien und Fondsanteilen aus Put-Andienungen früherer Jahre: Ausgeschaltet fehlt eine Prämie, die auch im Andienungsjahr nicht angesetzt wurde; der Hinweis „Zuflussprinzip ausgeschaltet“ nennt die Anzahl der betroffenen Verkäufe.
 
-**Optionsüberträge zwischen Konten:** Wird eine Option per Depotübertrag von einem Konto in ein anderes verschoben (Sektion `<Transfers>` der Flex Query), führt IBKR die Kostenbasis fort. Bei einem übertragenen Short ist die Prämie beim abgebenden Konto im Verkaufsjahr zugeflossen; ein Rückkauf oder Verfall im empfangenden Konto enthält sie im IBKR-Ergebnis noch einmal. Das Tool zieht die fortgeführte Kostenbasis deshalb wie bei einer Future-Option-Andienung direkt vom Ergebnis der schließenden Ausführung ab und rechnet die Prämie auch aus der Tageskurs-Korrektur heraus. Im empfangenden Konto zählt so nur der Rückkaufpreis zum Kurs des Rückkauftags, als Verlust in Zeile 22. Die Kostenbasis stammt aus der Closed-Lot-Zeile der Schließung, die IBKR mit Eröffnungstag und Kosten des abgebenden Kontos fortführt, ersatzweise aus den Kostenangaben des Übertrags; belegt keine der beiden sie, bricht die Berechnung ab. Passt keine Closed-Lot-Zeile zum Übertrag, zieht das Tool die Kostenbasis laut Übertrag ab, rechnet die Prämie aber nicht aus der Tageskurs-Korrektur dieser Glattstellung heraus; das erscheint als Prüffall. Eine Andienung eines übertragenen Shorts wird nicht korrigiert, sondern als Prüffall gemeldet. Ist das abgebende Konto nicht hochgeladen und wurde der Short im Steuerjahr eröffnet, fehlen dessen Prämien in der Berechnung; auch das erscheint als Prüffall. Das Tool geht davon aus, dass beide Konten derselben steuerpflichtigen Person gehören. Übertragene Long-Optionen gehen mit ihren ursprünglichen Kaufkosten in den Vergleich der Steuervorschau.
+**Optionsüberträge zwischen Konten:** Wird eine Option per Depotübertrag von einem Konto in ein anderes verschoben (Sektion `<Transfers>` der Flex Query), führt IBKR die Kostenbasis fort. Bei einem übertragenen Short ist die Prämie beim abgebenden Konto im Verkaufsjahr zugeflossen; ein Rückkauf oder Verfall im empfangenden Konto enthält sie im IBKR-Ergebnis noch einmal. Das Tool zieht die fortgeführte Kostenbasis deshalb wie bei einer Future-Option-Andienung direkt vom Ergebnis der schließenden Ausführung ab und rechnet die Prämie auch aus der Tageskurs-Korrektur heraus. Im empfangenden Konto zählt so nur der Rückkaufpreis zum Kurs des Rückkauftags, als Verlust in Zeile 22. Die Kostenbasis stammt aus der Closed-Lot-Zeile der Schließung, die IBKR mit Eröffnungstag und Kosten des abgebenden Kontos fortführt, ersatzweise aus den Kostenangaben des Übertrags; belegt keine der beiden sie, bricht die Berechnung ab. Passt keine Closed-Lot-Zeile zum Übertrag, zieht das Tool die Kostenbasis laut Übertrag ab, rechnet die Prämie aber nicht aus der Tageskurs-Korrektur dieser Glattstellung heraus; das erscheint als Prüffall. Eine Andienung eines übertragenen Shorts wird nicht korrigiert, sondern als Prüffall gemeldet. Dasselbe gilt für Aktien und Fondsanteile, die im abgebenden Konto aus einer Put-Andienung stammen, übertragen und dann im empfangenden Konto verkauft wurden: Ihre fortgeführte Kostenbasis ist um die Prämie gemindert, die beim abgebenden Konto als Stillhalterprämie zählt, und das Veräußerungsergebnis enthält sie noch einmal. Der Prüffall nennt die Prämie (Strike minus Kostenbasis), soweit sie sich eindeutig bestimmen lässt; erkannt wird das nur, wenn der Export des abgebenden Kontos mit der Andienung hochgeladen ist. Ist das abgebende Konto nicht hochgeladen und wurde der Short im Steuerjahr eröffnet, fehlen dessen Prämien in der Berechnung; auch das erscheint als Prüffall. Das Tool geht davon aus, dass beide Konten derselben steuerpflichtigen Person gehören. Übertragene Long-Optionen gehen mit ihren ursprünglichen Kaufkosten in den Vergleich der Steuervorschau.
 
 **Cross-Year Put-Korrektur:** Wenn Aktien aus Put-Assignments früherer Jahre im Steuerjahr verkauft werden, wird IBKR's PnL korrigiert. Die Prämie war bereits im Assignment-Jahr versteuert und darf die Anschaffungskosten nicht mindern. Das Matching läuft über FIFO-Lots; Schreibweisen desselben Basiswerts (Handelsplatz-Suffix, Ticker-Wechsel im Jahresverlauf) werden dabei über die Kontraktnummer oder ISIN zusammengeführt. Die Korrektur geht vorrangig an den Verkauf, an dessen Tag IBKR das Lot aus der Andienung geschlossen hat, und nur für Reste ohne passendes Schlussdatum nach FIFO an weitere Verkäufe.
 

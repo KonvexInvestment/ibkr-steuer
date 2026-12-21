@@ -263,6 +263,44 @@ def extract_option_short_sales(stmt):
     })
 
 
+PUT_ASSIGNMENTS_CSV = 'other_account_put_assignments.csv'
+PUT_ASSIGNMENT_FIELDS = ['accountId', 'symbol', 'currency', 'tradePrice',
+                         'transactionID']
+
+
+def extract_put_assignment_purchases(stmt):
+    """Stock purchases that this statement booked through put assignments.
+
+    IBKR books the delivered shares at the strike (``tradePrice``, code ``A``),
+    while the later CLOSED_LOT carries the strike minus the option premium and
+    the ``transactionID`` of this purchase. If the shares are moved to another
+    account and sold there, that account has no trace of the assignment.
+    """
+    account = stmt.get('accountId', '')
+    return [
+        dict({f: row.get(f, '') for f in PUT_ASSIGNMENT_FIELDS},
+             accountId=account or row.get('accountId', ''))
+        for row in stmt.iter('Trade')
+        if row.get('assetCategory') == 'STK'
+        and row.get('levelOfDetail', 'EXECUTION') in ('EXECUTION', '')
+        and row.get('transactionType') == 'BookTrade'
+        and row.get('buySell') == 'BUY'
+        and 'A' in [code.strip() for code in (row.get('notes') or '').split(';')]
+        and row.get('transactionID')
+    ]
+
+
+def write_other_account_put_assignments(output_dir, rows):
+    """Put assignments of the other uploaded accounts for calculate_tax."""
+    if not rows:
+        return
+    path = os.path.join(output_dir, PUT_ASSIGNMENTS_CSV)
+    with open(path, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.DictWriter(f, fieldnames=PUT_ASSIGNMENT_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def extract_conversion_rates(root):
     """Extract ConversionRate elements (official IBKR daily rates) from XML."""
     rows = []
