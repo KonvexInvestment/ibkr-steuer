@@ -276,6 +276,44 @@ def extract_conversion_rates(root):
     return rows
 
 
+CONVERSION_RATE_FIELDS = ['reportDate', 'fromCurrency', 'toCurrency', 'rate']
+
+
+def supplement_conversion_rates(output_dir, rows):
+    """Add ConversionRates from other uploaded statements for missing days.
+
+    IBKR's ConversionRates are the same official daily rates in every
+    statement with the same base currency, so a day this account's exports
+    lack (the purchase day of a position moved in from another account, which
+    keeps its original opening date) can come from another upload. The
+    account's own rows always win; only (reportDate, fromCurrency,
+    toCurrency) keys missing from conversion_rates.csv are added. Returns the
+    number of rows added.
+    """
+    path = os.path.join(output_dir, 'conversion_rates.csv')
+    own = []
+    if os.path.exists(path):
+        with open(path, newline='', encoding='utf-8') as f:
+            own = list(csv.DictReader(f))
+    seen = {(r.get('reportDate'), r.get('fromCurrency'), r.get('toCurrency'))
+            for r in own}
+    added = []
+    for row in rows:
+        key = (row.get('reportDate'), row.get('fromCurrency'),
+               row.get('toCurrency'))
+        if not all(key) or key in seen:
+            continue
+        seen.add(key)
+        added.append({f: row.get(f, '') for f in CONVERSION_RATE_FIELDS})
+    if added:
+        with open(path, 'w', newline='', encoding='utf-8') as f:
+            writer = csv.DictWriter(f, fieldnames=CONVERSION_RATE_FIELDS,
+                                    extrasaction='ignore')
+            writer.writeheader()
+            writer.writerows(own + added)
+    return len(added)
+
+
 def extract_fx_from_root(root, base_curr, fx_fields=None):
     """Extract FX transactions from a parsed XML root element."""
     if fx_fields is None:
