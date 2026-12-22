@@ -77,6 +77,7 @@ def _leg(row, end, base, usd_rates, sales, purchases, prior=frozenset()):
         raise ValueError("Marktwert, Kostenbasis und Ergebnis widersprechen sich")
 
     premium = 0.0
+    purchase_rate = ''
     key = (row['assetCategory'], row['conid'], currency)
     delta = value * fx
     if qty < 0 and not sales[key] and key in prior:
@@ -100,13 +101,46 @@ def _leg(row, end, base, usd_rates, sales, purchases, prior=frozenset()):
                 or purchase['date'] > day.isoformat()):
             raise ValueError("Kaufkosten oder Kaufkurs nicht belegt, Eröffnungs-XML ergänzen")
         delta -= purchase['cost_eur']
+        purchase_rate = purchase.get('rate', '')
     # The short premium was already taxed on receipt, possibly last year.
     return {
         'qty': qty, 'strike': strike, 'pc': pc, 'day': day.isoformat(),
         'symbol': row.get('symbol') or row['conid'], 'premium': premium,
         'cash': value * fx, 'pnl': pnl * fx, 'delta': delta,
-        'fx': fx, 'multiplier': mult,
+        'fx': fx, 'multiplier': mult, 'purchase_rate': purchase_rate,
     }
+
+
+def _purchase_from_lots(summary, rows, eur_rates):
+    """Purchase cost of a long without a loaded purchase, from its LOT rows.
+
+    Open Positions state the opening day and cost of every lot. Only the
+    rate of that day can be missing from the export; ``rate`` names its
+    source (core.opening_day_rate). None unless the lots cover the position.
+    """
+    lots = [row for row in rows if row.get('levelOfDetail') == 'LOT'
+            and all(row.get(f) == summary.get(f)
+                    for f in ('conid', 'currency', 'assetCategory'))]
+    quantity = cost = cost_eur = 0.0
+    days, sources = [], set()
+    for lot in lots:
+        day = parse_ibkr_date(lot.get('openDateTime'))
+        size, basis = _number(lot, 'position'), _number(lot, 'costBasisMoney')
+        if not day or not size or size < 0 or basis is None:
+            return None
+        rate = core.opening_day_rate(summary['currency'], day, eur_rates)
+        if rate is None:
+            return None
+        quantity += size
+        cost += basis
+        cost_eur += basis * rate[0]
+        days.append(day.isoformat())
+        sources.add(rate[1])
+    if not lots or not isclose(quantity, _number(summary, 'position') or 0):
+        return None
+    return {'quantity': quantity, 'cost': cost, 'cost_eur': cost_eur,
+            'date': max(days),
+            'rate': next((s for s in ('substitute', 'ecb') if s in sources), 'daily')}
 
 
 _RIGHT = {'C': 'Call', 'P': 'Put'}
@@ -293,7 +327,7 @@ def _trading_class(row):
     return words[0] if words else ''
 
 
-def _option_groups(account, latest, lots, bases, prior=frozenset()):
+def _option_groups(account, latest, lots, bases, prior=frozenset(), rate_rows=()):
     rows = latest.get('open_options')
     if rows is None:
         return [], ['Open Positions fehlt'], False
@@ -327,6 +361,26 @@ def _option_groups(account, latest, lots, bases, prior=frozenset()):
     if base == 'USD':
         rates = core.fetch_ecb_rates(end.year)
         rates.update(core.usd_conversion_rates(latest['rates'], end.year))
+    eur_rates = None
+    for row in summaries:
+        qty, basis = _number(row, 'position'), _number(row, 'costBasisMoney')
+        key = (row['assetCategory'], row['conid'], row['currency'])
+        known = purchases.get(key)
+        if (not qty or qty < 0 or basis is None or row['currency'] in ('', 'EUR')
+                or known and isclose(known['quantity'], qty)
+                and isclose(known['cost'], basis, abs_tol=0.02)):
+            continue
+        if eur_rates is None:
+            usd_rates = dict(rates)
+            if base == 'USD':
+                for year in {int(r['reportDate'][:4]) for r in rate_rows
+                             if (r.get('reportDate') or '')[:4].isdigit()}:
+                    for day, rate in core.usd_conversion_rates(rate_rows, year).items():
+                        usd_rates.setdefault(day, rate)
+            eur_rates = core.conversion_rates_to_eur(rate_rows, base, usd_rates)
+        found = _purchase_from_lots(row, rows, eur_rates)
+        if found:
+            purchases[key] = found
 
     grouped = defaultdict(list)
     for row in summaries:
@@ -385,8 +439,12 @@ def _option_groups(account, latest, lots, bases, prior=frozenset()):
     return groups, issues, settlement_unknown
 
 
-def build_context(accounts, reports):
-    """Sorted, validated statements for the accounts in the computation."""
+def build_context(accounts, reports, uploads=None):
+    """Sorted, validated statements for the accounts in the computation.
+
+    ``uploads``: every uploaded account, also outside the tax year. Their
+    ConversionRates supply purchase days, as in the computation itself.
+    """
     periods = []
     ends = set()
     warnings = []
@@ -491,7 +549,20 @@ def build_context(accounts, reports):
                 "ins Eröffnungsjahr, für die Glattstellung zählt nur der Rückkaufpreis. "
                 "Zum Abgleich die XML des Vorjahres mit hochladen.")
         positions, problems, unknown = _option_groups(
-            account, latest, lots, audit.get('long_option_bases', []), prior)
+            account, latest, lots, audit.get('long_option_bases', []), prior,
+            [row for others in (uploads or accounts).values() for e in others
+             if e['currency'] == latest['currency'] for row in e.get('rates') or ()])
+        estimated = [leg['symbol'] for g in positions for leg in g['legs']
+                     if leg['purchase_rate'] in ('ecb', 'substitute')]
+        if estimated:
+            guessed = any(leg['purchase_rate'] == 'substitute'
+                          for g in positions for leg in g['legs'])
+            notes.append(
+                f"{account} · {len(estimated)} Long-Position(en) ohne Kauf im Export: "
+                f"{', '.join(estimated)}. Kauftag und Kaufkosten laut Open Positions, "
+                + ("Wechselkurs des Kauftags teils nur geschätzt. "
+                   if guessed else "umgerechnet zum EZB-Referenzkurs des Kauftags. ")
+                + "Genauer wird es mit der XML des Kaufjahres.")
         settlement_unknown |= unknown
         groups.extend(positions)
         issues.extend(f"{account} · {problem}" for problem in problems)

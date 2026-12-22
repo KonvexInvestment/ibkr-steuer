@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 29  # Anlage SO: Haltefrist bei Kauf am 29. Februar.
+SCHEMA_VERSION = 30  # Vorjahres-Shorts ohne Vorjahres-XML über Closed Lots.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 10  # Beträge in Hinweisen in deutscher Schreibweise.
+VIEW_SCHEMA_VERSION = 11  # Hinweis zu Vorjahres-Shorts aus Closed Lots.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -862,6 +862,71 @@ def _zufluss_off_notice(report, ctx):
     )
 
 
+def _prior_openings_notice(openings, ctx):
+    """Prüffall: Vorjahres-Shorts nur über die Closed Lots belegt.
+
+    Zuordnung und Prämie in Handelswährung sind belegt. Offen bleibt, ob die
+    Prämie im Eröffnungsjahr wirklich erklärt wurde, und bei fehlendem Kurs
+    der EUR-Betrag. Sind Tageskurs-Methode und Zuflussprinzip beide an oder
+    beide aus, wirkt der Eröffnungskurs nicht auf Zeile 19
+    (_reconstruct_prior_openings im Core).
+    """
+    years = ', '.join(sorted({o['open_date'][:4] for o in openings}))
+    total = (f"{fmt_de(sum(o['premium_eur'] for o in openings))} EUR (umgerechnet "
+             "zum Kurs des Verkaufstags)")
+    zufluss_on = ctx.get('zufluss_on', True)
+    body = (
+        f"{len(openings)} im Steuerjahr geschlossene Short-Position(en) wurden "
+        f"laut Closed Lots schon früher eröffnet ({years}); ihr Verkauf steht "
+        "in keinem hochgeladenen XML. ")
+    if zufluss_on:
+        body += (
+            f"Ihre Prämien von zusammen {total} gehören ins Jahr des "
+            "Verkaufs (BMF Rn. 25, 33) und sind hier herausgerechnet. Das setzt "
+            "voraus, dass sie in der Steuererklärung des Verkaufsjahres "
+            "enthalten sind. Bitte prüfen.")
+    else:
+        body += (
+            f"Bei ausgeschaltetem Zuflussprinzip bleiben ihre Prämien von "
+            f"zusammen {total} im Steuerjahr.")
+
+    def affects_line_19(opening):
+        # Rückkauf und Verfall: Prämienabzug und Tageskurs-Korrektur nutzen
+        # denselben Kurs und heben sich auf; sind beide aus, kommt er gar
+        # nicht vor. Andienung: Die Prämie steht zu diesem Kurs in Topf 2 und
+        # wird mit Zuflussprinzip zum selben Kurs wieder abgezogen.
+        if opening.get('assigned'):
+            return not zufluss_on
+        return zufluss_on != ctx.get('tageskurs_on', True)
+
+    guessed = [o for o in openings if o['fx_source'] == 'substitute']
+    if guessed:
+        days = sorted({o['fx_day'] for o in guessed})
+        date = calculate_tax_report.format_german_date
+        body += (
+            f" Bei {len(guessed)} Position(en) fehlt der Wechselkurs des "
+            "Verkaufstags. Angesetzt ist der nächstliegende verfügbare Kurs ("
+            + (date(days[0]) if len(days) == 1
+               else f"{date(days[0])} bis {date(days[-1])}")
+            + "), der EUR-Betrag ihrer Prämien ist also geschätzt. "
+            + ("Das wirkt auf Zeile 19." if any(map(affects_line_19, guessed)) else
+               "Auf Zeile 19 wirkt dieser Kurs bei den gewählten Einstellungen "
+               "nicht" + (", auf Zeile 22 kann er sich leicht auswirken."
+                          if zufluss_on else ".")))
+    elif any(o['fx_source'] == 'ecb' for o in openings):
+        body += (" USD-Prämien sind zum EZB-Referenzkurs des Verkaufstags "
+                 "umgerechnet, soweit der Export keinen Kurs enthält.")
+    body += (
+        " Mit dem Vorjahres-XML wird die Rechnung genauer: Nur damit erkennt "
+        "der Rechner auch Aktien und Fondsanteile aus Put-Andienungen früherer "
+        "Jahre, deren Prämie sonst noch im Verkaufsergebnis steckt.")
+    return _notice(
+        'prior_openings_from_lots', 'prueffall', 'normal',
+        'Vorjahres-Shorts ohne Vorjahres-XML zugeordnet', body,
+        'prueffaelle', len(openings), openings,
+    )
+
+
 def _option_transfer_notices(report, audit):
     """Hinweise zu Optionsüberträgen zwischen Konten (Sektion Transfers).
 
@@ -1219,8 +1284,8 @@ def collect_notices(report, context=None):
             f"Für {len(cy_unmatched)} Andienung(en) fehlt der ursprüngliche "
             f"Optionsverkauf: {syms}. Die steuerliche Trennung der Prämie vom "
             "Ergebnis des gelieferten Basiswerts ist damit nicht belegbar. "
-            "Lösung: das Vorjahres-XML mit dem Optionsverkauf zusätzlich "
-            "hochladen.",
+            "Lösung: bei Trades auch die Closed Lots exportieren oder das "
+            "Vorjahres-XML mit dem Optionsverkauf zusätzlich hochladen.",
             'prueffaelle', len(cy_unmatched), cy_unmatched,
         ))
     if prior_unmatched:
@@ -1245,13 +1310,20 @@ def collect_notices(report, context=None):
             'zufluss_unmatched', 'prueffall', 'kritisch',
             'Glattstellung ohne Eröffnungs-Verkauf',
             f"{len(zufluss_unmatched)} Glattstellung(en) ohne Eröffnungs-SELL: "
-            f"{syms}. Ohne das Vorjahres-XML wird die Prämie doppelt "
-            "versteuert (Verkaufsjahr und Schließungsjahr). Lösung: "
-            "Vorjahres-XML hochladen. Kam die Position per Depotübertrag aus "
+            f"{syms}. Kein hochgeladenes XML enthält den Verkauf, und über die "
+            "Closed Lots ließ er sich keinem früheren Jahr zuordnen. Stammt er "
+            "aus einem Vorjahr, wird die Prämie doppelt versteuert (Verkaufsjahr und "
+            "Schließungsjahr). Lösung: bei Trades die Levels of Detail "
+            "Executions und Closed Lots mit allen Feldern exportieren oder "
+            "das Vorjahres-XML hochladen. Kam die Position per Depotübertrag aus "
             "einem anderen Konto, in der Flex Query die Sektion Transfers "
             "aktivieren und den Export des abgebenden Kontos mit hochladen.",
             'prueffaelle', len(zufluss_unmatched), zufluss_unmatched,
         ))
+
+    if audit.get('prior_openings_from_lots'):
+        notices.append(_prior_openings_notice(
+            audit['prior_openings_from_lots'], ctx))
 
     zufluss_off = _zufluss_off_notice(report, ctx)
     if zufluss_off:

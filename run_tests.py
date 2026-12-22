@@ -56,6 +56,7 @@ SYNTHETIC_TESTS = [
     ("Export-ohne-Kontobewegungen", "tests/test_missing_funds_section.py"),
     ("Tageskurs-Bruttozuordnung", "tests/test_tageskurs_gross_bucket.py"),
     ("Cross-Year-Series-Tests", "tests/test_cross_year_series.py"),
+    ("Vorjahres-Shorts-aus-Closed-Lots", "tests/test_prior_openings_from_lots.py"),
     ("Aktiensplit-bei-Andienungen", "tests/test_stock_split_assignments.py"),
     ("Quarterly-History-Extraction", "tests/test_quarterly_history_extraction.py"),
     ("Vorjahr-mit-anderer-Basiswaehrung", "tests/test_history_base_currency.py"),

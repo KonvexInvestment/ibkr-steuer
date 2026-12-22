@@ -33,7 +33,7 @@ Video-Anleitung (3:44) zu den Schritten 1 bis 3 im IBKR-Kundenportal: [XML-Datei
 3. XML-Datei herunterladen
 4. Auf der [Webseite](https://konvexinvestment.github.io/ibkr-steuer/) hochladen, fertig
 
-Das Steuerjahr wird aus dem Berichtszeitraum der XML automatisch erkannt. Für genauere Ergebnisse können zusätzlich Vorjahres-XMLs hochgeladen werden: sie liefern das Stillhalter-Matching über den Jahreswechsel und eine vollständigere Lot-Historie für die FX-Berechnung.
+Das Steuerjahr wird aus dem Berichtszeitraum der XML automatisch erkannt. Für genauere Ergebnisse können zusätzlich Vorjahres-XMLs hochgeladen werden: sie liefern das Stillhalter-Matching über den Jahreswechsel und eine vollständigere Lot-Historie für die FX-Berechnung. Fehlen sie, ordnet der Rechner die Prämie eines Vorjahres-Shorts, der im Steuerjahr zurückgekauft wurde, verfallen ist oder angedient wurde, über die Closed Lots dem Verkaufsjahr zu und meldet das als Prüffall. Aktien aus Put-Andienungen früherer Jahre und genaue Kaufkurse brauchen weiterhin das Vorjahres-XML.
 
 Die technischen XML-Felder sind grundsätzlich unabhängig von der Portalsprache. Am besten getestet ist derzeit eine englische Flex Query; einzelne von IBKR gelieferte Beschreibungstexte können sprachabhängig sein.
 
