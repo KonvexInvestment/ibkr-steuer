@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 31  # Währungsergebnis in EUR aus dem Kontoledger (#123).
+SCHEMA_VERSION = 32  # BITX als sonstiger Investmentfonds im Katalog.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 12  # Hinweise zum selbst ermittelten FX-Ergebnis.
+VIEW_SCHEMA_VERSION = 13  # Bestätigte Fonds mit 0 % Teilfreistellung zählen im Kontrollwert.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -400,7 +400,6 @@ def apply_etf_overrides(kap_inv, kapinv_fx_by_isin, etf_overrides,
         info = etf_by_isin[isin]
         if isin in unconfirmed:
             unconfirmed.remove(isin)
-        old_tfs = info.get('tfs_rate', 0.0)
         raw_gain = info.get('gain', 0)
         raw_loss = info.get('loss', 0)
         raw_div = info.get('div', 0)
@@ -416,14 +415,15 @@ def apply_etf_overrides(kap_inv, kapinv_fx_by_isin, etf_overrides,
             fx_entry.get('taxable_delta', 0)
         ) if tageskurs_active else 0
         new_tk_tax = raw_tk_delta * (1 - new_tfs)
-        if new_tfs != old_tfs:
-            net_taxable_delta += (
-                (new_gain_tax - old_gain_tax)
-                + (new_loss_tax - old_loss_tax)
-                + (new_div_tax - old_div_tax)
-                + (new_tk_tax - old_tk_tax)
-            )
-            tageskurs_taxable_delta += (new_tk_tax - old_tk_tax)
+        # Unconfirmed funds count with factor 0 although their rate is 0.0, so
+        # confirming a 0 % fund changes the taxable amount without a new rate.
+        net_taxable_delta += (
+            (new_gain_tax - old_gain_tax)
+            + (new_loss_tax - old_loss_tax)
+            + (new_div_tax - old_div_tax)
+            + (new_tk_tax - old_tk_tax)
+        )
+        tageskurs_taxable_delta += (new_tk_tax - old_tk_tax)
         info['tfs_rate'] = new_tfs
         info['gain_taxable'] = new_gain_tax
         info['loss_taxable'] = new_loss_tax

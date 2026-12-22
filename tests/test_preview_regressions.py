@@ -347,6 +347,37 @@ class PreviewRegressions(unittest.TestCase):
         at.run()
         self.assertIn(title, at.session_state['export_cache']['txt'])
 
+    def test_confirmed_fund_reaches_estimate(self):
+        # 10.000 Dividende, 6.000 Fondsverlust: ohne Fondsart 25 % + Soli auf
+        # 10.000, bestätigt auf 10.000 - 6.000 * (1 - Teilfreistellung).
+        isin = 'XX0000000001'
+        x = income(sample(), 10000)
+        for tid, day, qty, px, pnl, side in [
+            ('901', '2026-02-03', 1000, 20, 0, 'BUY'),
+            ('902', '2026-06-10', -1000, 14, -6000, 'SELL'),
+        ]:
+            ET.SubElement(
+                x.find('.//Trades'), 'Trade', accountId='DEMO',
+                assetCategory='STK', subCategory='ETF', symbol='FAKE',
+                description='FAKE ETF', conid='900', isin=isin, currency='EUR',
+                tradeID=tid, transactionID=tid, tradeDate=day, reportDate=day,
+                dateTime=day + ' 10:00:00', buySell=side,
+                openCloseIndicator='O' if side == 'BUY' else 'C',
+                quantity=str(qty), tradePrice=str(px), proceeds=str(-qty * px),
+                cost=str(20 * qty), fifoPnlRealized=str(pnl), fxRateToBase='1',
+                ibCommission='0', levelOfDetail='EXECUTION',
+                transactionType='ExchTrade', multiplier='1',
+            )
+        at = app(x)
+        self.assertEqual(balance(at), 2637.5)
+        dataset_id = at.session_state['dataset']['dataset_id']
+        overrides = at.session_state['domain'][dataset_id]['etf_overrides']
+        for tfs, expected in ((0.0, 1055.0), (0.30, 1529.75)):
+            overrides[isin] = tfs
+            at.run()
+            assert_no_exception(at, 'synthetic')
+            self.assertEqual(balance(at), expected, tfs)
+
     def test_distinct_distributions_same_isin(self):
         x = income(income(sample(), 900), 100, -35)
         for i, f in enumerate(x.iter('StatementOfFundsLine')):

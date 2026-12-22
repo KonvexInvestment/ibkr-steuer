@@ -209,6 +209,8 @@ def test_verified_us_funds_have_treaty_rate():
     # ProShares Trust I (1940-Act-RICs) behalten den 15%-Satz
     assert get_foreign_tax_treaty_rate("US74347X8314") == 0.15  # TQQQ
     assert get_foreign_tax_treaty_rate("US74347G4405") == 0.15  # BITO
+    # Volatility Shares Trust (RIC), nicht der VS Trust von SVIX
+    assert get_foreign_tax_treaty_rate("US92864M3016") == 0.15  # BITX
     assert not is_valid_isin("US74347X8492")
     # unbekannte ISINs bleiben unbelegt
     assert get_foreign_tax_treaty_rate("IE00B4L5Y983") is None
