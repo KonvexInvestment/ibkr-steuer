@@ -72,6 +72,7 @@ SYNTHETIC_TESTS = [
     ("Trade-Funds-Dedupe", "tests/test_dedupe.py"),
     ("FX-Rate-Parse-Ausfaelle", "tests/test_fx_rate_parse_failures.py"),
     ("FX-USD-Basiskonto", "tests/test_fx_usd_base.py"),
+    ("FX-Ergebnis-aus-Kontoledger", "tests/test_fx_ledger.py"),
     ("Options-Event-Sammlung", "tests/test_option_event_collection.py"),
     ("Options-Eroeffnung-Schliessung", "tests/test_option_open_close_indicator.py"),
     ("Options-Uebertraege-zwischen-Konten", "tests/test_option_transfers.py"),

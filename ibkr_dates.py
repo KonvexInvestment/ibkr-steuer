@@ -125,6 +125,14 @@ def _no_trading_day_between(after, before):
     return True
 
 
+def periods_connect(end, start):
+    """Whether a statement starting at ``start`` continues one ending at
+    ``end`` without an uncovered trading day (weekends, 1 January)."""
+    end, start = parse_ibkr_date(end), parse_ibkr_date(start)
+    return bool(end and start
+                and (start <= end or _no_trading_day_between(end, start)))
+
+
 def coverage_start(periods):
     """Start of the gapless coverage that ends with the latest period.
 

@@ -40,13 +40,17 @@ On USD-base accounts `get_rate_for_date` takes the USD/EUR rate of the day or of
 
 The Tageskurs rate series uses direct quotes to EUR only, never an inverted EUR to USD row.
 
-## FX sections that cannot be computed
+## FX results that IBKR measures in dollars
 
-For EUR-base exports whose FX section reports `functionalCurrency=USD`, computation continues with that account's entire FX section excluded.
+On USD-base accounts, and on EUR accounts whose `FxTransactions` report `functionalCurrency=USD` (seen after a change of the account base), IBKR measures FX results from the dollar's perspective (EUR as foreign currency). German tax looks at the foreign balance in EUR (BMF letter of 14 May 2025, margin number 131). IBKR's rows are checked (`_raise_fx_currency_error`) but never booked or converted; `fx_dollar_view` in `calculate_tax` switches to an own calculation (Issue #123).
 
-USD-base accounts are handled the same way (`reason: usd_base`): IBKR measures their FX results from the dollar's perspective (EUR as foreign currency), while German tax looks at the USD balance in EUR, which neither IBKR nor the app determines yet (Issue #123); a USD account's FX section is therefore always open, with or without `FxTransactions`; its rows are still checked (`_raise_fx_currency_error`) but never booked. Regression: `tests/test_fx_usd_base.py`.
+`extract_fx_ledger` writes `fx_ledger.csv` in every extraction path: all cash bookings of every currency except EUR, independent of the account base, with an opening row and the closing cash of the CashReport per statement. Because it is measured in EUR, a prior year with another account base connects without a break. `merge_fx_ledgers` counts a booking in the first statement that covers its day, so overlapping exports need no row key; a statement without a ledger covers nothing.
 
-`fx_unresolved` carries the account-scoped review details; `final['fx_incomplete']` marks affected totals as provisional. Zero FX accumulator contributions are not a computed zero result. Preserve this status through account merges, UI, and TXT/XLSX exports; never silently fall back to CSV/FIFO or show the partial totals as ready for filing. Missing or other incompatible FX currency fields still fail closed.
+`calculate_fx_ledger_results` runs a FIFO over these bookings. Every credit is an acquisition and every debit a disposal at the rate of its trade day, also when the balance pays for securities; this matches IBKR's own FIFO on EUR accounts. An inflow first repays debt; the result of a repayment is kept apart (`raw_*`), as for the other sources. An exchange against EUR uses the executed rate of its two legs. `fx_ledger_rate_lookup` values a booking with the same rate series as the securities and income of its export, because a dollar earned and booked on one day must have one value in both results: IBKR's ConversionRates for an EUR-base export, `usd_to_eur_rates` first for a USD-base export.
+
+A balance without known acquisition (before the first export, or after a period without a ledger, unless the balance is unchanged) enters at the rate of its day and is reported with amount and effect (`fx_ledger_opening_estimated`). Between connected statements only the difference to the stated opening balance is adjusted. The closing cash never moves the position; a contradiction is reported (`fx_ledger_gap`). `fx_ledger_no_interest` asks the user to check the tax norm when the balance earned no interest. The evidence per currency is in `audit['fx_ledger']`. Regression: `tests/test_fx_ledger.py`.
+
+Without currency rows in the tax year, an opening balance or a rate, the FX section stays open: `fx_unresolved` carries the account-scoped review details with the `problem`, and `final['fx_incomplete']` marks affected totals as provisional. Zero FX accumulator contributions are not a computed zero result. Preserve this status through account merges, UI, and TXT/XLSX exports; never silently fall back to CSV/FIFO or show the partial totals as ready for filing. Missing or other incompatible FX currency fields still fail closed. Regression: `tests/test_fx_usd_base.py`.
 
 ## Tax engine (`calculate_tax_report.py`)
 

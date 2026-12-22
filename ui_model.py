@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 30  # Vorjahres-Shorts ohne Vorjahres-XML über Closed Lots.
+SCHEMA_VERSION = 31  # Währungsergebnis in EUR aus dem Kontoledger (#123).
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 11  # Hinweis zu Vorjahres-Shorts aus Closed Lots.
+VIEW_SCHEMA_VERSION = 12  # Hinweise zum selbst ermittelten FX-Ergebnis.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -1100,8 +1100,6 @@ def fx_review_note(report):
     issues = report.get('fx_unresolved') or []
     if not issues:
         return ''
-    usd_base = [item for item in issues if item.get('reason') == 'usd_base']
-    functional = [item for item in issues if item.get('reason') != 'usd_base']
     parts = [
         "Vorläufige Teilberechnung – FX ungeklärt. Die übrigen Bereiche wurden "
         "berechnet. Die gesamte FX-Sektion der unten genannten Konten ist "
@@ -1109,66 +1107,127 @@ def fx_review_note(report):
         "deshalb vorläufig: Vor Übernahme in die Steuererklärung muss das "
         "fehlende FX-Ergebnis gesondert ermittelt und berücksichtigt werden. "
         "Nicht ermittelt bedeutet nicht null. Es kann ein Gewinn oder Verlust "
-        "fehlen. FX-Werte anderer, kompatibler Konten bleiben enthalten."
-    ]
-    if functional:
-        parts.append('; '.join(
+        "fehlen. FX-Werte anderer Konten bleiben enthalten.",
+        '\n'.join(
             f"Konto {item.get('account_id') or '?'}: Kontobasiswährung "
-            f"{item['base_currency']}, functionalCurrency={item['functional_currency']}, "
-            f"betroffene FX-Währungen {', '.join(item['fx_currencies'])}; "
-            f"{item['row_count']} abweichende Zeilen im Steuerjahr "
-            f"{item['tax_year']} (erste: {item['first_report_date']})"
-            for item in functional
-        ) + '.')
-        parts.append(
-            "Was nicht passt: Der Export ist nicht zwingend fehlerhaft. IBKR weist "
-            "realizedPL in der Ergebniswährung USD aus, während die Kontobasis EUR "
-            "ist. Eine unveränderte Übernahme würde USD-Beträge fälschlich als EUR "
-            "ausgeben. Auch eine einfache Umrechnung reicht nicht: Die "
-            "Währungsbestände und Anschaffungen müssen aus EUR-Sicht ermittelt "
-            "werden. Daher werden weder diese Rohwerte noch ein ungeprüfter "
-            "FIFO-/CSV-Fallback als Steuerwerte eingesetzt. Die Tageskurs-Umrechnung "
-            "der Wertpapiergeschäfte ist davon getrennt und läuft weiter.")
-        parts.append(
-            "Was benötigt wird: Ein Export mit zur Kontobasis passender "
-            "FX-Ergebniswährung oder eine fachlich geprüfte EUR-FIFO-Ermittlung aus "
-            "vollständigen Kontobewegungen. Für Anfangsbestände braucht man die "
-            "ursprünglichen Anschaffungskosten in EUR (Vorjahresexporte oder "
-            "belegte Anschaffungslose). Ein Stichtagskurs ersetzt diese Historie "
-            "nicht. Bitte beim Ersteller bzw. Steuerberater klären; Währungsfelder "
-            "nicht im XML umbenennen. Ein Vorjahres-Upload allein aktiviert derzeit "
-            "keine automatische Ersatzberechnung.")
-    if usd_base:
-        parts.append('; '.join(
-            f"Konto {item.get('account_id') or '?'}: Kontobasiswährung USD, "
-            f"Steuerjahr {item['tax_year']}"
+            f"{item['base_currency']}, Steuerjahr {item['tax_year']}"
             + (f"; {item['row_count']} FX-Buchungen von IBKR aus Dollar-Sicht "
-               f"(Fremdwährung {', '.join(item['fx_currencies']) or '?'}) "
-               "nicht übernommen" if item.get('row_count') else '')
-            for item in usd_base
-        ) + '.')
-        parts.append(
-            "Was nicht passt: Bei einem Konto mit Basiswährung USD ermittelt IBKR "
-            "Währungsgewinne und -verluste aus Sicht des Dollars; als Fremdwährung "
-            "gilt dort zum Beispiel der Euro. Für die deutsche Steuer ist der Euro "
-            "keine Fremdwährung. Steuerlich relevant sein können dagegen Gewinne "
-            "und Verluste aus dem USD-Guthaben und weiteren Fremdwährungsguthaben, "
-            "gemessen in Euro (BMF-Schreiben vom 14.05.2025, Rn. 131). Diese weist "
-            "IBKR bei einem USD-Konto nicht aus, und die App ermittelt sie derzeit "
-            "nicht. IBKRs Ergebnis aus Dollar-Sicht wird deshalb nicht als "
-            "Steuerwert eingesetzt. Die Tageskurs-Umrechnung der "
-            "Wertpapiergeschäfte ist davon getrennt und läuft weiter.")
-        parts.append(
-            "Was benötigt wird: Eine Ermittlung des Währungsergebnisses auf das "
-            "USD-Guthaben in Euro, mit den Anschaffungskursen der einzelnen "
-            "Zuflüsse in der Reihenfolge ihrer Anschaffung (FIFO). Welche Abflüsse "
-            "dabei als Veräußerung zählen und ob das Ergebnis unter § 20 oder § 23 "
-            "EStG fällt, hängt unter anderem davon ab, ob das Guthaben verzinslich "
-            "ist (unverzinslich: § 23 EStG, also Anlage SO statt Anlage KAP); das "
-            "bitte mit dem Steuerberater klären. Grundlage sind die "
-            "Kontobewegungen in USD (etwa aus der Flex-Sektion Statement of Funds) "
-            "und für den Anfangsbestand die Anschaffungskurse aus den Vorjahren.")
+               f"(functionalCurrency={item['functional_currency']}, Währungen "
+               f"{', '.join(item['fx_currencies']) or '?'}) nicht übernommen"
+               if item.get('row_count') else '')
+            + f". {_fx_ledger_problem(item)}"
+            for item in issues),
+        "Warum IBKRs Werte nicht passen: Der Export ist nicht zwingend "
+        "fehlerhaft. IBKR misst Währungsgewinne und "
+        "-verluste bei diesen Konten in US-Dollar. Für die deutsche Steuer "
+        "zählt das Ergebnis auf das Fremdwährungsguthaben in Euro "
+        "(BMF-Schreiben vom 14.05.2025, Rn. 131). Eine Umrechnung der "
+        "Dollar-Beträge genügt nicht, weil schon Bestände und Anschaffungen "
+        "andere sind. Die App ermittelt das Ergebnis deshalb selbst aus den "
+        "Kontobewegungen, wenn der Export sie vollständig enthält. Die "
+        "Tageskurs-Umrechnung der Wertpapiergeschäfte ist davon getrennt und "
+        "läuft weiter.",
+        "Was benötigt wird: Eine Flex Query mit der Sektion Statement of Funds "
+        "(alle Optionen und Felder, damit auch die Bewegungen je Währung "
+        "enthalten sind), der Sektion Cash Report und unter General "
+        "Configuration „Include Currency Rates?“ auf Yes. Die Exporte der "
+        "Vorjahre liefern zusätzlich die Anschaffungskurse des Guthabens vom "
+        "Jahresanfang.",
+    ]
     return '\n\n'.join(parts)
+
+
+def _fx_ledger_problem(item):
+    """Ein Satz, woran die eigene Rechnung in Euro scheitert."""
+    currency = item.get('problem_currency') or 'eine Währung'
+    return {
+        'balance': f"Für {currency} nennt der Export keinen Anfangssaldo.",
+        'rate': (f"Für {currency} fehlt am {item.get('problem_day') or '?'} "
+                 "ein Umrechnungskurs in Euro."),
+    }.get(item.get('problem'),
+          "Dem Export fehlen die Kontobewegungen je Währung (Statement of Funds).")
+
+
+def _fx_ledger_notices(entries):
+    """Hinweise zum selbst ermittelten Währungsergebnis (audit['fx_ledger'])."""
+    if not entries:
+        return []
+    limit = calculate_tax_report.FX_LEDGER_REVIEW_EUR
+
+    def label(entry):
+        return f"{entry['currency']} (Konto {entry.get('account_id') or '?'})"
+
+    notices = []
+    booked = [e for e in entries if e['booked']]
+    if booked:
+        notices.append(_notice(
+            'fx_ledger_computed', 'transparenz', 'normal',
+            'Währungsergebnis selbst berechnet',
+            "IBKR misst Währungsgewinne bei diesem Konto in US-Dollar. Die App "
+            "hat das Ergebnis deshalb aus den Kontobewegungen in Euro ermittelt: "
+            "Ein Zufluss tilgt zuerst eine Fremdwährungs-Schuld, der Rest ist "
+            "eine Anschaffung zum Tageskurs. Jeder Abfluss vom Guthaben ist eine "
+            "Veräußerung, auch der Kauf von Wertpapieren (BMF Rn. 131; BFH IX R "
+            "11/13 zu § 23 EStG a.F.). Zuerst erworbene Beträge gelten als "
+            "zuerst veräußert. Ergebnis: "
+            + '; '.join(f"{label(e)} {fmt_de(e['net_eur'], signed=True)} EUR"
+                        for e in booked)
+            + ". Das ist in Topf 2 enthalten.",
+            'kap', len(booked), booked))
+
+    openings = [e for e in entries if e['openings'] and abs(
+        e['estimated_quantity']) * e['openings'][0]['rate'] >= limit]
+    if openings:
+        notices.append(_notice(
+            'fx_ledger_opening_estimated', 'prueffall', 'normal',
+            'Anfangsbestand in Fremdwährung mit geschätztem Kurs',
+            "Für einen Teil des Fremdwährungsguthabens fehlt der Export mit der "
+            "Anschaffung. Dieser Teil ist mit dem Kurs am Beginn des "
+            "Zeitraums angesetzt, ab dem die Kontobewegungen lückenlos "
+            "vorliegen: "
+            + '; '.join(
+                f"{label(e)} {fmt_de(e['estimated_quantity'])} im Steuerjahr "
+                "verwendet, Ergebnis daraus "
+                f"{fmt_de(e['estimated_result_eur'], signed=True)} EUR"
+                for e in openings)
+            + ". Steuerlich zählen die tatsächlichen Anschaffungskurse. Lade "
+            "die Exporte der Vorjahre dazu (mit Statement of Funds und "
+            "Währungskursen), dann rechnet die App mit den echten Kursen.",
+            'prueffaelle', len(openings), openings))
+
+    gaps = [(e, gap) for e in entries for gap in e['gaps']
+            if abs(gap['value_eur']) >= limit]
+    if gaps:
+        notices.append(_notice(
+            'fx_ledger_gap', 'prueffall', 'normal',
+            'Kontobewegungen und Kontostand weichen ab',
+            "Die Bewegungen im Statement of Funds ergeben nicht den Kontostand, "
+            "den der Export selbst nennt (Cash Report oder Saldo zu Beginn des "
+            "nächsten Exports). Differenz: "
+            + '; '.join(f"{label(e)} am {gap['date']} "
+                        f"{fmt_de(gap['quantity'], signed=True)}"
+                        for e, gap in gaps)
+            + ". Vermutlich fehlt eine Bewegung oder steht doppelt im Export; "
+            "ihr Währungsergebnis ist nicht enthalten. Für spätere Exporte ist "
+            "die Differenz zum Kurs des Tages eingebucht. Bitte den Zeitraum "
+            "neu exportieren und vergleichen.",
+            'prueffaelle', len(gaps), [e for e, _gap in gaps]))
+
+    quiet = [e for e in entries
+             if not e['credit_interest']
+             and max(e['gain_eur'], -e['loss_eur']) >= limit]
+    if quiet:
+        notices.append(_notice(
+            'fx_ledger_no_interest', 'prueffall', 'normal',
+            'Fremdwährungsguthaben ohne Habenzinsen',
+            "Im Steuerjahr gab es keine Habenzinsen auf "
+            + ', '.join(label(e) for e in quiet)
+            + ". Das Währungsergebnis steht in Topf 2, weil die App das Konto "
+            "als verzinslich behandelt. Bei einem unverzinslichen Guthaben "
+            "wäre es ein privates Veräußerungsgeschäft (§ 23 EStG, Anlage SO, "
+            "Jahresfrist; BMF Rn. 131). Bitte prüfen, welcher Fall vorliegt.",
+            'prueffaelle', len(quiet), quiet))
+    return notices
 
 
 def fx_preview_caution(report):
@@ -1178,11 +1237,8 @@ def fx_preview_caution(report):
         return ''
     accounts = sorted({item.get('account_id') or '?' for item in issues})
     label = 'Konto' if len(accounts) == 1 else 'Konten'
-    usd = (' Bei Basiswährung USD geht es um das Ergebnis auf das USD-Guthaben und '
-           'weitere Fremdwährungsguthaben, gemessen in Euro.'
-           if any(item.get('reason') == 'usd_base' for item in issues) else '')
     return (f"FX ungeklärt ({label} {', '.join(accounts)}): Das Fremdwährungsergebnis "
-            f"ist nicht ermittelt und fehlt in dieser Schätzung.{usd} Es kann die "
+            f"ist nicht ermittelt und fehlt in dieser Schätzung. Es kann die "
             "Reststeuer erhöhen oder senken. Die Formularwerte bleiben vorläufig, "
             "Details im Bereich Prüffälle.")
 
@@ -1267,6 +1323,7 @@ def collect_notices(report, context=None):
             'FX ungeklärt – übrige Bereiche berechnet', fx_note,
             'kap', len(report['fx_unresolved']), report['fx_unresolved'],
         ))
+    notices.extend(_fx_ledger_notices(audit.get('fx_ledger') or []))
     if audit.get('funds_gaps'):
         notices.append(_funds_section_notice(audit['funds_gaps']))
 
@@ -1898,7 +1955,8 @@ def collect_notices(report, context=None):
 
     xml_has_fx = report.get('xml_has_fx_data', True)
     fx_source = report.get('fx_source', 'none')
-    if not xml_has_fx and fx_source != 'csv' and not fx_note:
+    if (not xml_has_fx and fx_source not in ('csv', 'ledger')
+            and not fx_note):
         # Die Näherung rechnet aus den Kontobewegungen; ohne sie gibt es
         # kein Währungsergebnis.
         fx_effect = (

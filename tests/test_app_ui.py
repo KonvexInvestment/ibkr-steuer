@@ -525,8 +525,8 @@ def test_incompatible_fx_currency_keeps_marked_partial_snapshot():
     assert "functionalCurrency=USD" in rendered
     assert "Kontobasiswährung EUR" in rendered
     assert "nicht zwingend fehlerhaft" in rendered
-    assert "ursprünglichen Anschaffungskosten in EUR" in rendered
-    assert 'keine automatische Ersatzberechnung' in rendered
+    assert "Dem Export fehlen die Kontobewegungen je Währung" in rendered
+    assert "Include Currency Rates?" in rendered
     assert 'Berechneter FX-Anteil der übrigen Konten' in rendered
     assert 'Konto 2 (Synthetic) · FX ungeklärt' in rendered
     assert "<br><br>" in rendered, "Erklaerung in lesbare Absaetze gliedern"
@@ -560,6 +560,34 @@ def test_incompatible_fx_currency_keeps_marked_partial_snapshot():
     assert_no_exception(at, 'Datensatzwechsel entfernt FX-Prueffall')
     assert 'FX ungeklärt' not in all_markdown(at)
     assert not at.session_state['snapshot']['payload']['merged']['fx_unresolved']
+
+
+def test_own_fx_result_next_to_an_ibkr_result():
+    """Ein Konto mit eigener FIFO in EUR, eines mit IBKRs Ergebnis (#123)."""
+    from test_fx_ledger import statement
+    ibkr = statement(base='EUR', account='U2', body='''<FxTransactions>
+        <FxTransaction reportDate="2026-04-10" functionalCurrency="EUR"
+          fxCurrency="USD" quantity="-10" realizedPL="7" code="C"
+          levelOfDetail="TRANSACTION" /></FxTransactions>''')
+    dollar = statement(base='EUR', account='U1', body='''<FxTransactions>
+        <FxTransaction reportDate="2026-04-10" functionalCurrency="USD"
+          fxCurrency="EUR" quantity="-10" realizedPL="999" code="C"
+          levelOfDetail="TRANSACTION" /></FxTransactions>''')
+    at = run_app(make_dataset([('a.xml', dollar), ('b.xml', ibkr)]), nav='kap')
+    assert_no_exception(at, 'Ledger- und IBKR-Konto')
+    merged = at.session_state['snapshot']['payload']['merged']
+    assert merged['fx_source'] == 'mixed' and not merged['fx_unresolved']
+    assert abs(merged['fx_total_gain'] - (43 + 7)) < 1e-6
+    rendered = all_markdown(at)
+    assert 'je Konto verschiedene Quellen' in rendered
+    assert 'IBKR-Rohwert' not in rendered
+    assert 'FX ungeklärt' not in rendered
+    at.session_state['nav'] = 'export'
+    at.run()
+    assert_no_exception(at, 'Export')
+    text = at.session_state['export_cache']['txt']
+    assert 'Anfangsbestand in Fremdwährung mit geschätztem Kurs' in text
+    assert 'FX fehlt' not in text
 
 
 def test_fx_partial_single_account_has_no_zero_fx_result():
@@ -1698,6 +1726,7 @@ if __name__ == '__main__':
         test_failed_compute_commits_no_snapshot,
         test_incompatible_fx_currency_keeps_marked_partial_snapshot,
         test_fx_partial_single_account_has_no_zero_fx_result,
+        test_own_fx_result_next_to_an_ibkr_result,
         test_fx_currency_guidance_escapes_xml_content,
         test_quarterly_fx_fills_reach_final_values,
         test_mixed_valid_and_non_flex_xml_is_a_hard_error,

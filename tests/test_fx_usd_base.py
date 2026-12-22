@@ -2,9 +2,10 @@
 
 IBKR reports FX results of a USD-base account from the dollar's perspective
 (functionalCurrency USD, foreign currency e.g. EUR). German tax looks at the
-USD balance in EUR, which IBKR does not report and the app does not determine.
-The account's FX section therefore stays open (not zero) and the report is
-provisional, as for an EUR account whose FX result IBKR reports in USD.
+USD balance in EUR. The app computes that from the currency ledger
+(tests/test_fx_ledger.py). These tests cover exports without such a ledger:
+the FX section stays open (not zero) and the report is provisional, as for an
+EUR account whose FX result IBKR reports in USD.
 """
 import contextlib
 import csv
@@ -126,7 +127,7 @@ class UsdBaseFx(unittest.TestCase):
         note = ui_model.fx_review_note(merged)
         self.assertIn('Konto U1: Kontobasiswährung USD', note)
         self.assertIn('Konto U2: Kontobasiswährung USD', note)
-        self.assertEqual(note.count('Was nicht passt:'), 1)
+        self.assertEqual(note.count('Warum IBKRs Werte nicht passen:'), 1)
         self.assertIn('FX ungeklärt (Konten U1, U2)', ui_model.fx_preview_caution(merged))
 
     def test_other_base_currency_stops(self):
@@ -153,14 +154,13 @@ class UsdBaseFx(unittest.TestCase):
         self.assertEqual((issue['reason'], issue['row_count']), ('usd_base', 0))
         note = ui_model.fx_review_note(report)
         self.assertIn('Kontobasiswährung USD, Steuerjahr 2026.', note)
-        self.assertIn('USD-Guthaben', note)
+        self.assertIn('Statement of Funds', note)
         self.assertNotIn('functionalCurrency=', note)
         ids = {n['id'] for n in ui_model.collect_notices(report)}
         self.assertIn('fx_currency_unresolved', ids)
         self.assertNotIn('missing_fx_transactions', ids)
         caution = ui_model.fx_preview_caution(report)
         self.assertIn('FX ungeklärt (Konto U1)', caution)
-        self.assertIn('USD-Guthaben und weitere Fremdwährungsguthaben, gemessen in Euro', caution)
 
     def test_eur_base_keeps_ibkr_result(self):
         report = _report('EUR', [
@@ -176,9 +176,10 @@ class UsdBaseFx(unittest.TestCase):
         self.assertEqual(eur['fx_unresolved'][0]['reason'], 'functional_currency')
         note = ui_model.fx_review_note(
             {'fx_unresolved': eur['fx_unresolved'] + usd['fx_unresolved']})
-        self.assertIn('Konto U2: Kontobasiswährung EUR, functionalCurrency=USD', note)
+        self.assertIn('Konto U2: Kontobasiswährung EUR', note)
+        self.assertIn('functionalCurrency=USD, Währungen HKD', note)
         self.assertIn('Konto U1: Kontobasiswährung USD', note)
-        self.assertEqual(note.count('Was nicht passt:'), 2)
+        self.assertEqual(note.count('Warum IBKRs Werte nicht passen:'), 1)
 
 
 if __name__ == '__main__':
