@@ -5,6 +5,7 @@ Nutzt test_data/audit_expectations.json als Referenz (echte IBKR-Daten, gitignor
 Vergleicht die GUI-defaults Werte: Tageskurs-Methode, InvStG/KAP-INV und
 Zuflussprinzip sind aktiv; die optionale DBA-Quellensteuer-Beta ist aus.
 Damit decken die Tests genau das ab, was der User ohne Beta-Opt-in sieht.
+Ohne test_data/ (frischer Klon, CI) laufen nur die synthetischen Tests.
 
 Usage:
     python run_tests.py              # alle verfügbaren Szenarien
@@ -84,6 +85,7 @@ SYNTHETIC_TESTS = [
     ("UI-Eintragungsuebersicht", "tests/test_ui_result_summary.py"),
     ("UI-Model-Schicht", "tests/test_ui_model.py"),
     ("App-Verhalten (AppTest)", "tests/test_app_ui.py"),
+    ("Repo-Regeln", "tests/test_repo_rules.py"),
 ]
 
 
@@ -247,16 +249,8 @@ def tageskurs_rate_mismatches(rd, out_dir):
     return problems, compared
 
 
-def run_tests():
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    os.chdir(script_dir)
-
-    audit_path = os.path.join(script_dir, 'test_data', 'audit_expectations.json')
-    if not os.path.exists(audit_path):
-        print("FEHLER: test_data/audit_expectations.json nicht gefunden.")
-        print("Audit-Daten (echte IBKR-XMLs) werden lokal benötigt.")
-        sys.exit(1)
-
+def run_audit_scenarios(audit_path):
+    """Audit-Szenarien gegen echte Exporte; beendet den Lauf bei Abweichungen."""
     with open(audit_path) as f:
         expectations = json.load(f)
 
@@ -354,6 +348,8 @@ def run_tests():
     if failed > 0:
         sys.exit(1)
 
+
+def run_synthetic_tests():
     # Synthetische Regressionen: echte Audit-Daten decken nicht alle Edge-Cases ab.
     print(f"\n{'-'*60}")
     print("Synthetische Regressionstests")
@@ -366,6 +362,29 @@ def run_tests():
         if completed.returncode != 0:
             print(f"  FAIL  {label}")
             sys.exit(1)
+
+
+def run_tests():
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    os.chdir(script_dir)
+
+    # Ohne die gitignorierten Audit-Daten laufen nur die synthetischen Tests.
+    # Das steht am Anfang und am Ende, damit Gruen nicht nach Vollabdeckung
+    # aussieht.
+    audit_path = os.path.join(script_dir, 'test_data', 'audit_expectations.json')
+    audit_available = os.path.exists(audit_path)
+    without_audit = (
+        "HINWEIS: test_data/audit_expectations.json fehlt; die "
+        "Audit-Szenarien gegen echte IBKR-Exporte sind NICHT gelaufen."
+    )
+    if audit_available:
+        run_audit_scenarios(audit_path)
+    else:
+        print(without_audit)
+
+    run_synthetic_tests()
+    if not audit_available:
+        print(without_audit)
 
 
 if __name__ == '__main__':

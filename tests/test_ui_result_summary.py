@@ -73,32 +73,32 @@ def test_summary_keeps_every_form_value_and_status():
     render = load_summary_renderer()
     final = {
         "zeile_7": 17.25,
-        "zeile_19": 23152.16,
-        "zeile_20": 846.82,
-        "zeile_22": 27853.77,
-        "zeile_23": 397.82,
+        "zeile_19": 12345.67,
+        "zeile_20": 1500.25,
+        "zeile_22": 2750.40,
+        "zeile_23": 640.10,
         "zeile_37": 4.31,
         "zeile_38": 0.24,
-        "quellensteuer": 449.75,
+        "quellensteuer": 210.35,
     }
     kap_inv_lines = [
         {
             "line": 8,
             "kind": "distribution",
             "fund_type": "Sonstige Investmentfonds",
-            "amount_raw_eur": 4823.88,
+            "amount_raw_eur": 3120.45,
         },
         {
             "line": 14,
             "kind": "sale",
             "fund_type": "Aktienfonds",
-            "amount_raw_eur": -3442.84,
+            "amount_raw_eur": -1875.90,
         },
         {
             "line": 26,
             "kind": "sale",
             "fund_type": "Sonstige Investmentfonds",
-            "amount_raw_eur": -210.78,
+            "amount_raw_eur": -95.60,
         },
     ]
     rendered = render(
@@ -122,14 +122,14 @@ def test_summary_keeps_every_form_value_and_status():
         "17,25 €",
         "4,31 €",
         "0,24 €",
-        "23.152,16 €",
-        "846,82 €",
-        "27.853,77 €",
-        "397,82 €",
-        "449,75 €",
-        "4.823,88 €",
-        "-3.442,84 €",
-        "-210,78 €",
+        "12.345,67 €",
+        "1.500,25 €",
+        "2.750,40 €",
+        "640,10 €",
+        "210,35 €",
+        "3.120,45 €",
+        "-1.875,90 €",
+        "-95,60 €",
         "123,45 €",
     ]
     for value in expected_values:

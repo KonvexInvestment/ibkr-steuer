@@ -94,15 +94,16 @@ Falls PowerShell die Aktivierung blockiert, kann die App auch ohne Aktivierung g
 
 ### Tests
 
-Die synthetischen Regressionstests in `tests/` laufen ohne weitere Daten und decken die bekannten Fehlerklassen ab (Cross-Year-Stillhalter, FX-FIFO, KAP-INV, Kategorie-Routing und weitere):
+Die synthetischen Regressionstests in `tests/` laufen ohne weitere Daten und decken die bekannten Fehlerklassen ab (Cross-Year-Stillhalter, FX-FIFO, KAP-INV, Kategorie-Routing und weitere). Alle zusammen oder einzeln:
 
 ```bash
+python run_tests.py
 python tests/test_cross_year_series.py
 python tests/test_asset_category_routing.py
 python tests/test_fx_negative_balance.py
 ```
 
-`python run_tests.py` startet zusätzlich Audit-Szenarien gegen echte IBKR-Exporte und ruft danach alle in seiner `SYNTHETIC_TESTS`-Liste registrierten Testdateien aus `tests/` auf. Der Runner benötigt dafür ein lokales `test_data/`-Verzeichnis, das echte Kontodaten enthält und deshalb nicht im Repository liegt. Ohne dieses Verzeichnis bricht er ab.
+`python run_tests.py` ruft alle in seiner `SYNTHETIC_TESTS`-Liste registrierten Testdateien aus `tests/` auf. Liegt lokal ein `test_data/`-Verzeichnis mit echten Kontodaten, laufen vorher zusätzlich Audit-Szenarien gegen echte IBKR-Exporte. Das Verzeichnis gehört nicht ins Repository; ohne es meldet der Runner, dass die Audit-Szenarien fehlen, und führt nur die synthetischen Tests aus. Dieselben Tests laufen bei jedem Pull Request in GitHub Actions.
 
 ## Steuerliche Grundlagen
 

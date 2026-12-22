@@ -1749,7 +1749,7 @@ def collect_notices(report, context=None):
             "nach § 1 Abs. 3 Nr. 2 InvStG nicht unter das InvStG; das Tool "
             "rechnet die realisierten IBKR-Werte vollständig ein. Streng nach "
             "deutschem Recht kann eine Jahresallokation (Schedule K-1/K-3, "
-            "z. B. über taxpackagesupport.com) erforderlich sein — "
+            "z. B. über taxpackagesupport.com) erforderlich sein. "
             "Einzelbeträge inkl. Verlustanteil (Z. 22) stehen im Bereich "
             f"Prüffälle sowie im Export.{wht_hint}",
             'prueffaelle', len(partnership), sorted(partnership.items()),
