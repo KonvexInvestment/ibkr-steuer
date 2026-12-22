@@ -64,11 +64,11 @@ def fmt_de(value, decimals=2, signed=False):
 
 
 def _so_one_year_later(open_date):
-    """Use the same March 1 fallback for leap-day purchases in both lot paths."""
+    """Return the last taxable day, February 28 for leap-day purchases."""
     try:
         return open_date.replace(year=open_date.year + 1)
     except ValueError:
-        return open_date.replace(year=open_date.year + 1, month=3, day=1)
+        return open_date.replace(year=open_date.year + 1, day=28)
 
 
 def safe_float(val, default=0.0):

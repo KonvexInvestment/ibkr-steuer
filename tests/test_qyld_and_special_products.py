@@ -1350,11 +1350,12 @@ def test_manual_so_fifo_fallback_counts_buys_without_etf_marker():
 
 
 def test_so_leap_day_fifo_matches_closed_lot():
+    """A leap-day purchase is taxable through February 28 and tax-free from March 1."""
     isin = "DE000A0S9GB0"
     buy = dict(_etp_sale("BUY", "4GLD", isin, 0), buySell="BUY", quantity="10",
                dateTime="2024-02-29 10:00:00", tradeDate="2024-02-29",
                reportDate="2024-02-29")
-    for day, expected_free in (("2025-02-28", 0), ("2025-03-01", 0), ("2025-03-02", 100)):
+    for day, expected_free in (("2025-02-28", 0), ("2025-03-01", 100), ("2025-03-02", 100)):
         sell = dict(_etp_sale("SELL", "4GLD", isin, 100),
                     dateTime=f"{day} 10:00:00", tradeDate=day, reportDate=day)
         lot = dict(sell, openDateTime=buy["dateTime"], quantity="10")
