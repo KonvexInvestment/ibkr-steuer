@@ -1076,7 +1076,7 @@ def fetch_ecb_rates(tax_year):
 def get_rate_for_date(target_date, rates_map):
     if not rates_map:
         raise RuntimeError(
-            f"get_rate_for_date({target_date}) ohne Wechselkurs-Map aufgerufen — "
+            f"get_rate_for_date({target_date}) ohne Wechselkurs-Map aufgerufen: "
             f"calculate_tax muss USD-Base-Validierung am Eingang sicherstellen."
         )
 
@@ -10060,7 +10060,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             default_fallback_rate = usd_to_eur_rates[last_date]
         else:
             raise RuntimeError(
-                "PnL-Summary-Fallback: USD-Base ohne Wechselkurse — "
+                "PnL-Summary-Fallback: USD-Base ohne Wechselkurse: "
                 "diese Bedingung sollte durch die Eingangs-Validierung in calculate_tax abgefangen sein."
             )
 

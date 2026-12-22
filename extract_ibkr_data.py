@@ -1316,8 +1316,8 @@ def parse_ibkr_xml(xml_file_path, output_dir):
     flex_statements = root.findall('.//FlexStatement')
     if not flex_statements:
         raise ValueError(
-            f"Kein FlexStatement in {os.path.basename(xml_file_path)} gefunden — "
-            f"ist das ein IBKR-Flex-Query-Export?"
+            f"Kein FlexStatement in {os.path.basename(xml_file_path)} gefunden: "
+            f"Ist das ein IBKR-Flex-Query-Export?"
         )
     if len(flex_statements) > 1:
         acct_ids = [s.get('accountId', '?') for s in flex_statements]
