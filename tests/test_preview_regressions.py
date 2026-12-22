@@ -193,7 +193,6 @@ class PreviewRegressions(unittest.TestCase):
         markdown = all_markdown(at)
         self.assertEqual(balance(at), 2152.20)
         self.assertIn('FX ungeklärt (Konto DEMO): Das Fremdwährungsergebnis', markdown)
-        self.assertIn('USD-Guthaben und weitere Fremdwährungsguthaben', markdown)
         at.session_state['nav'] = 'export'
         at.run()
         assert_no_exception(at, 'USD-Export')

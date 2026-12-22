@@ -193,6 +193,20 @@ def test_partnership_topf2_and_stillhalter_addback_matches_ibkr():
     print("  OK  US-Personengesellschaften in Topf 2 gleichen Plausibilitaet ab")
 
 
+def test_own_fx_result_is_not_compared_with_ibkrs_dollar_result():
+    """IBKR misst FX dort in USD; auch ohne Buchung im Ledger kein Vergleich."""
+    def plaus(**overrides):
+        report = base_report(**overrides)
+        report['csv_category_totals']['Devisen'] = {'gain': 50, 'loss': 0, 'net': 50}
+        return build_plausibility(report, TOGGLES)
+
+    assert not plaus()['all_match'], "Gegenprobe: ohne Ledger wird verglichen"
+    result = plaus(fx_source='ledger')
+    assert result['all_match']
+    assert 'FX (Devisen) Netto' not in [row['label'] for row in result['rows']]
+    print("  OK  Selbst ermitteltes FX-Ergebnis ohne Vergleich mit IBKRs Dollar-Wert")
+
+
 if __name__ == '__main__':
     print("Plausibilitaetscheck: Stillhalter-Addbacks")
     test_future_assignment_correction_is_added_back()
@@ -201,4 +215,5 @@ if __name__ == '__main__':
     test_stock_correction_addback_still_applies()
     test_prior_year_withholding_is_added_back()
     test_partnership_topf2_and_stillhalter_addback_matches_ibkr()
+    test_own_fx_result_is_not_compared_with_ibkrs_dollar_result()
     print("OK: Plausibilitaetscheck rechnet Aktien- und Future-Korrekturen zurueck")

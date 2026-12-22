@@ -24,6 +24,14 @@ FX_FIELDS = ['date', 'settleDate', 'currency', 'fxRateToBase', 'activityCode',
 # calculate_tax_report._source_base_currency.
 HISTORY_BASE_FIELD = '__base_currency__'
 
+# Ledger aller Währungen außer EUR, unabhängig von der Kontobasis (Issue #123).
+# fx_transactions.csv lässt die Basiswährung weg; bei USD-Basis fehlt dort
+# gerade das USD-Guthaben.
+FX_LEDGER_CSV = 'fx_ledger.csv'
+FX_LEDGER_FIELDS = ['kind', 'periodFrom', 'periodTo', 'baseCurrency',
+                    'currency', 'reportDate', 'date', 'activityCode', 'activityDescription', 'amount',
+                    'eurRate', 'transactionID']
+
 
 def get_statement_period(stmt):
     """Return a validated, ISO-normalized FlexStatement period."""
@@ -538,6 +546,139 @@ def merge_option_transfers(row_groups):
     return merged
 
 
+def extract_fx_ledger(root):
+    """Currency ledger of one statement in EUR terms, whatever the account base.
+
+    One 'start' row per currency other than EUR, its bookings in the order of
+    the export (IBKR's running balance follows it) and an 'end' row with the
+    closing cash of the CashReport. ``eurRate`` is the executed rate of an
+    exchange against EUR: both legs share the transactionID. A statement whose
+    StmtFunds section or its level "Currency" is not in the export yields a
+    single 'missing' row instead; an empty section means nothing was booked.
+    """
+    stmt = root.find('.//FlexStatement')
+    scope = stmt if stmt is not None else root
+    period_from, period_to = get_statement_period(stmt)
+    # The base decides which rate series values this statement's bookings.
+    period = {'periodFrom': period_from, 'periodTo': period_to,
+              'baseCurrency': account_info_from_root(root)['currency']}
+    funds = scope.find('.//StmtFunds')
+    lines = [normalize_ibkr_row(row.attrib)
+             for row in (funds if funds is not None else [])]
+    currency_lines = [row for row in lines
+                      if row.get('levelOfDetail') == 'Currency']
+    if funds is None or (lines and not currency_lines):
+        return [{'kind': 'missing', **period}]
+
+    def number(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    legs = {}
+    for row in currency_lines:
+        if (row.get('activityCode') == 'FOREX' and row.get('transactionID')
+                and 'Leg' in row.get('activityDescription', '')):
+            legs.setdefault(row['transactionID'], []).append(
+                (row.get('currency'), number(row.get('amount')) or 0.0))
+
+    def executed_rate(row):
+        pair = legs.get(row.get('transactionID'), [])
+        euro = [abs(amount) for curr, amount in pair if curr == 'EUR']
+        other = [abs(amount) for curr, amount in pair if curr != 'EUR']
+        if len(euro) != 1 or len(other) != 1 or not euro[0] or not other[0]:
+            return ''
+        return repr(euro[0] / other[0])
+
+    starting, bookings = {}, {}
+    for row in currency_lines:
+        curr = row.get('currency')
+        if not curr or curr == 'EUR':
+            continue
+        text = row.get('activityDescription', '')
+        if text == 'Starting Balance':
+            starting.setdefault(curr, number(row.get('balance')))
+        elif text != 'Ending Balance' and number(row.get('amount')):
+            bookings.setdefault(curr, []).append(row)
+    cash = {row.get('currency'): row for row in scope.iter('CashReportCurrency')
+            if row.get('levelOfDetail') == 'Currency'
+            and row.get('currency') != 'EUR'}
+
+    ledger = []
+    for curr in sorted({*starting, *bookings, *cash}):
+        rows = bookings.get(curr, [])
+        # The balance before the first booking is the position the ledger
+        # really starts from; the other sources only serve quiet currencies.
+        first = number(rows[0].get('balance')) if rows else None
+        report = cash.get(curr)
+        opening = (first - number(rows[0].get('amount')) if first is not None
+                   else starting.get(curr))
+        if opening is None and report is not None:
+            opening = number(report.get('startingCash'))
+        closing = (number(report.get('endingCash'))
+                   if report is not None else None)
+        ledger.append({'kind': 'start', 'currency': curr, **period,
+                       'amount': '' if opening is None else repr(opening)})
+        ledger.extend({
+            'kind': 'booking', **period,
+            **{field: row.get(field, '') for field in (
+                'currency', 'reportDate', 'date', 'activityCode',
+                'activityDescription', 'amount', 'transactionID')},
+            # The commission of an exchange shares its ID, not its rate.
+            'eurRate': (executed_rate(row)
+                        if row.get('activityCode') == 'FOREX'
+                        and 'Leg' in row.get('activityDescription', '') else ''),
+        } for row in rows)
+        if closing is not None:
+            ledger.append({'kind': 'end', 'currency': curr, **period,
+                           'amount': repr(closing)})
+    return ledger
+
+
+def merge_fx_ledgers(ledgers):
+    """Statement ledgers in time order without double-booked days.
+
+    Exports of one account may overlap (CLI). A booking counts in the first
+    statement that covers its day, so no key has to tell a repeated export
+    from two equal bookings. Rows of a statement that adds no day are dropped.
+    A statement without a ledger covers nothing and only stays if no other
+    export contains its period.
+    """
+    merged, covered = [], ''
+    ledgers = [rows for rows in ledgers if rows]
+    complete = [(rows[0]['periodFrom'], rows[0]['periodTo'])
+                for rows in ledgers if rows[0]['kind'] != 'missing']
+    for rows in sorted(ledgers, key=lambda r: (r[0]['periodFrom'],
+                                               r[0]['periodTo'])):
+        start, end = rows[0]['periodFrom'], rows[0]['periodTo']
+        if rows[0]['kind'] == 'missing':
+            if not any(a <= start and end <= b for a, b in complete):
+                merged.extend(rows)
+            continue
+        if covered and end <= covered:
+            continue
+        if covered and start <= covered:
+            # The opening balance belongs to the already covered first day.
+            rows = [row for row in rows
+                    if row['kind'] == 'end'
+                    or (row['kind'] == 'booking'
+                        and row.get('reportDate', '') > covered)]
+        merged.extend(rows)
+        covered = end
+    return merged
+
+
+def write_fx_ledger(output_dir, ledgers):
+    """Schreibt fx_ledger.csv immer, auch leer: kein Rest im Ordner."""
+    rows = merge_fx_ledgers(ledgers)
+    path = os.path.join(output_dir, FX_LEDGER_CSV)
+    with open(path, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.DictWriter(f, fieldnames=FX_LEDGER_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def write_option_transfers(output_dir, rows):
     """Schreibt transfers.csv immer, auch leer: kein veralteter Rest im Ordner."""
     headers = sorted({field for row in rows for field in row}) or ['assetCategory']
@@ -902,6 +1043,11 @@ def extract_fx_multi_xml(xml_files, output_dir):
             writer.writerows(deduped_conv)
         print(f"Saved {len(deduped_conv)} merged ConversionRates to {cr_path} (aus {len(xml_files)} XMLs)")
 
+    # 6. Currency ledger of ALL XMLs. It is measured in EUR, so a prior year
+    # with another account base connects like any other.
+    write_fx_ledger(output_dir, [
+        extract_fx_ledger(ET.parse(path).getroot()) for path in xml_files])
+
 
 def extract_quarterly_xmls(xml_files, output_dir):
     """Merge multiple quarterly XMLs (same account, same year) into combined CSVs.
@@ -943,6 +1089,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
     acct_data = None
     ca_section_missing = False
     funds_gaps = []
+    fx_ledgers = []
     fx_trans_count = 0
     statement_periods = []
     documents_seen = set()
@@ -984,6 +1131,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
         if corporate_actions_section(root) == 'missing':
             ca_section_missing = True
         funds_gaps.append(funds_gap(root, info['currency']))
+        fx_ledgers.append(extract_fx_ledger(root))
         if acct_data is not None and info['currency'] != base_curr:
             raise FlexExportError(
                 "Unterschiedliche Basiswährungen im selben Steuerjahr: "
@@ -1272,6 +1420,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
         print(f"  Saved {len(deduped_conv)} merged ConversionRates")
 
     write_funds_gaps(output_dir, funds_gaps)
+    write_fx_ledger(output_dir, fx_ledgers)
 
     # AccountInfo
     if acct_data:
@@ -1554,6 +1703,7 @@ def parse_ibkr_xml(xml_file_path, output_dir):
         writer.writerow(acct_data)
     print(f"Saved account info (base currency: {acct_data.get('currency', '?')}) to {acct_path}")
     write_funds_gaps(output_dir, [funds_gap(root, base_curr)])
+    write_fx_ledger(output_dir, [extract_fx_ledger(root)])
     write_option_transfers(
         output_dir, merge_option_transfers([extract_option_transfers_from_root(root)]))
 

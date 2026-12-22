@@ -1,6 +1,7 @@
 
 import csv
 import io
+import itertools
 import math
 import os
 import re
@@ -13,6 +14,7 @@ from ibkr_dates import (
     normalize_ibkr_datetime,
     normalize_ibkr_row,
     parse_ibkr_date,
+    periods_connect,
     unsupported_date_fields,
 )
 
@@ -1588,6 +1590,271 @@ def _finalize_fx_state(state, tax_year, statement_end=None):
     if state['balance'] < -0.01 and last_date:
         end = statement_end or datetime(tax_year, 12, 31).date()
         _add_fx_negative_days(state['days_negative'], last_date, end, tax_year)
+
+
+# Kleinere Beträge verschieben das Währungsergebnis höchstens um wenige Euro;
+# erst ab hier nennt ein Prüffall geschätzte Kurse und Saldodifferenzen.
+FX_LEDGER_REVIEW_EUR = 100.0
+
+
+def fx_ledger_rate_lookup(conversion_rows, usd_to_eur_rates=None):
+    """Return rate(currency, day, base, forward): the daily rate to EUR or None.
+
+    Quotes against EUR come first (either direction), then the cross rate over
+    USD: a USD-base export quotes every currency against USD only. The day
+    itself or up to seven days before counts (weekends, holidays); ``forward``
+    also accepts the next seven days, for a balance dated before the first
+    quote.
+
+    ``usd_to_eur_rates`` (date -> rate) is the series that values the
+    securities and income of a USD-base account. For bookings of a USD-base
+    export it takes precedence: a dollar earned and booked on the same day
+    must have one value in both results, otherwise the difference would be
+    taxed nowhere. EUR-base exports value both with IBKR's ConversionRates.
+    """
+    quotes = defaultdict(dict)
+    for (currency, day), rate in _daily_conversion_rates(
+            conversion_rows, 'EUR').items():
+        quotes[currency][str(day)[:10]] = rate
+    to_usd = defaultdict(dict)
+    for (currency, day), rate in _daily_conversion_rates(
+            conversion_rows, 'USD').items():
+        if currency != 'EUR':
+            to_usd[currency][str(day)[:10]] = rate
+    booked = {str(day)[:10]: rate for day, rate in (usd_to_eur_rates or {}).items()
+              if rate and rate > 0}
+    usd_series = {'USD': {**quotes['USD'], **booked},
+                  'EUR': {**booked, **quotes['USD']}}
+
+    def rate(currency, day, base='EUR', forward=False):
+        start = parse_date(day)
+        if not start:
+            return None
+        usd = usd_series.get(base, usd_series['EUR'])
+        steps = list(range(0, 8)) + ([-i for i in range(1, 8)] if forward else [])
+        for back in steps:
+            key = (start - timedelta(days=back)).isoformat()
+            direct = (usd if currency == 'USD' else quotes[currency]).get(key)
+            if direct:
+                return direct
+            cross = to_usd[currency].get(key)
+            if cross and usd.get(key):
+                return cross * usd[key]
+        return None
+
+    return rate
+
+
+def _fx_ledger_book(position, amount, rate, origin=''):
+    """Book a flow, FIFO. Returns the closed parts (quantity, result, origin).
+
+    ``position`` holds lots and debts as [quantity, rate, origin]; only one of
+    the two is ever filled, ``balance`` is their running total. ``origin`` is
+    'opening' or 'gap' for a balance without a booking, else empty.
+
+    An inflow first repays debt, the rest is a new lot; an outflow first uses
+    lots, the rest is new debt. The result of a part is measured between its
+    own two rates, for a repaid debt with the opposite sign.
+    """
+    source, target, sign = ((position['debts'], position['lots'], -1)
+                            if amount > 0 else
+                            (position['lots'], position['debts'], 1))
+    open_quantity, closed = abs(amount), []
+    while open_quantity > 1e-9 and source:
+        lot = source[0]
+        take = min(open_quantity, lot[0])
+        closed.append((take, sign * take * (rate - lot[1]), lot[2]))
+        lot[0] -= take
+        open_quantity -= take
+        if lot[0] <= 1e-9:
+            source.popleft()
+    if open_quantity > 1e-9:
+        target.append([open_quantity, rate, origin])
+    position['balance'] += amount
+    return closed
+
+
+def calculate_fx_ledger_results(ledger_rows, rate_lookup, tax_year,
+                                statement_end=None):
+    """FX result on foreign balances in EUR, FIFO over all cash bookings.
+
+    Used where IBKR does not state the result in EUR (USD-base accounts, EUR
+    accounts with functionalCurrency USD). Every credit is an acquisition and
+    every debit a disposal at the rate of its trade day, also when the balance
+    pays for securities (BMF 14.05.2025 Rn. 131; BFH IX R 11/13 Rn. 21): the
+    same view as IBKR's FxTransactions on EUR accounts. An exchange against
+    EUR uses its executed rate. Repaying a debt is kept apart (raw_*), see
+    is_fx_debt_repayment.
+
+    A balance without known acquisition (before the first export or after a
+    period without a ledger) enters at the rate of its day and is marked as
+    'opening'. Between connected statements only the difference to the stated
+    opening balance is adjusted ('gap'), because the acquisitions are known.
+    The closing cash of the CashReport never moves the position: the next
+    statement or nothing follows it. Returns ``{'problem', 'results',
+    'details'}``; ``problem`` names why nothing can be stated: 'missing' (no
+    currency ledger in the tax year), 'balance' (opening balance unknown) or
+    'rate'.
+    """
+    def failed(problem, currency='', day=''):
+        return {'problem': problem, 'problem_currency': currency,
+                'problem_day': day, 'results': {}, 'details': []}
+
+    year = str(tax_year)
+    in_year = [row for row in ledger_rows
+               if (row.get('periodTo') or '')[:4] == year]
+    if not in_year or any(row['kind'] == 'missing' for row in in_year):
+        return failed('missing')
+
+    positions, totals, details, timelines = {}, {}, {}, defaultdict(list)
+    closing_cash = {}
+
+    def empty_position():
+        return {'lots': deque(), 'debts': deque(), 'balance': 0.0}
+
+    def adjust(currency, target, day, base, origin):
+        """Match the stated balance without a result; False without a rate."""
+        difference = target - positions[currency]['balance']
+        if abs(difference) <= 0.005:
+            return True
+        rate = rate_lookup(currency, day, base, forward=True)
+        if rate is None:
+            return False
+        _fx_ledger_book(positions[currency], difference, rate, origin)
+        details[currency]['openings' if origin == 'opening' else 'gaps'].append({
+            'date': day, 'quantity': difference, 'rate': rate,
+            'value_eur': difference * rate})
+        return True
+
+    previous_end = ''  # '' also after a period without a ledger
+    for (period_from, period_to), group in itertools.groupby(
+            ledger_rows, key=lambda row: (row['periodFrom'], row['periodTo'])):
+        group = list(group)
+        base = group[0].get('baseCurrency') or 'EUR'
+        if group[0]['kind'] == 'missing':
+            previous_end = ''
+            continue
+        connected = bool(previous_end) and periods_connect(previous_end, period_from)
+        previous_end = period_to
+        this_year = period_to[:4] == year
+        booked_currencies = {row['currency'] for row in group
+                             if row['kind'] == 'booking'}
+        if not connected:
+            # Ohne Beleg für die Zwischenzeit trägt nur ein unveränderter
+            # Bestand seine Anschaffungen weiter, siehe die Startzeilen.
+            for currency in set(positions) - {row['currency'] for row in group}:
+                positions[currency] = empty_position()
+
+        for row in group:
+            currency = row['currency']
+            known = currency in positions
+            if not known:
+                positions[currency] = empty_position()
+                details[currency] = {
+                    'currency': currency, 'openings': [], 'gaps': [],
+                    'estimated_quantity': 0.0, 'estimated_result_eur': 0.0,
+                    'credit_interest': False}
+                totals[currency] = {key: 0.0 for key in (
+                    'gain', 'loss', 'raw_gain', 'raw_loss', 'debt_result')}
+                totals[currency].update(disposals=0, repayments=0, start=None)
+            if row['kind'] == 'start':
+                stated = safe_float(row.get('amount'), None)
+                if stated is None:
+                    if this_year and currency in booked_currencies:
+                        return failed('balance', currency, period_from)
+                    continue
+                gap = known and connected
+                if not gap and abs(stated - positions[currency]['balance']) > 0.005:
+                    positions[currency] = empty_position()
+                if not adjust(currency, stated, period_from, base,
+                              'gap' if gap else 'opening'):
+                    if currency in booked_currencies:
+                        return failed('rate', currency, period_from)
+                    continue
+                if this_year and totals[currency]['start'] is None:
+                    totals[currency]['start'] = stated
+                continue
+            if row['kind'] == 'end':
+                closing_cash[currency] = (
+                    safe_float(row.get('amount'), None), period_to, base)
+                continue
+
+            amount = safe_float(row.get('amount'), 0.0)
+            booked = (row.get('reportDate') or row.get('date') or '')[:10]
+            daily = (rate_lookup(currency, row.get('date') or booked, base)
+                     or rate_lookup(currency, booked, base))
+            executed = safe_float(row.get('eurRate'), 0.0)
+            # Ein Umtauschkurs weit neben dem Tageskurs gehört nicht zu dieser
+            # Zeile.
+            if executed > 0 and (daily is None or abs(executed / daily - 1) < 0.03):
+                daily = executed
+            if daily is None:
+                return failed('rate', currency, booked)
+            closing_cash.pop(currency, None)
+            before = positions[currency]['balance']
+            closed = _fx_ledger_book(positions[currency], amount, daily)
+            if booked[:4] != year:
+                continue
+            total, detail = totals[currency], details[currency]
+            if total['start'] is None:
+                total['start'] = before
+            timelines[currency].append((booked, '', amount, before, before + amount))
+            # SYEP-Erträge tragen auch CINT, belegen aber kein verzinstes Guthaben.
+            if (row.get('activityCode') == 'CINT' and amount > 0 and
+                    'credit interest' in (row.get('activityDescription') or '').lower()):
+                detail['credit_interest'] = True
+            if not closed:
+                continue
+            result = sum(part[1] for part in closed)
+            total['raw_gain' if result > 0 else 'raw_loss'] += result
+            if amount > 0:
+                total['repayments'] += 1
+                total['debt_result'] += result
+                continue
+            total['gain' if result > 0 else 'loss'] += result
+            total['disposals'] += 1
+            for quantity, part, origin in closed:
+                if origin == 'opening':
+                    detail['estimated_quantity'] += quantity
+                    detail['estimated_result_eur'] += part
+
+    # Endstand des letzten Exports: Beleg, ohne Wirkung auf das Ergebnis.
+    for currency, (stated, day, base) in closing_cash.items():
+        difference = 0.0 if stated is None else (
+            stated - positions[currency]['balance'])
+        if abs(difference) > 0.005:
+            rate = rate_lookup(currency, day, base, forward=True)
+            details[currency]['gaps'].append({
+                'date': day, 'quantity': difference, 'rate': rate,
+                'value_eur': difference * (rate or 1.0)})
+
+    results = {}
+    for currency, total in totals.items():
+        if not total['disposals'] and not total['repayments']:
+            continue
+        days = _negative_days_from_balance_timeline(
+            timelines[currency], f'{year}-01-01', total['start'] or 0.0,
+            tax_year, statement_end)
+        results[currency] = {
+            'gain': total['gain'], 'loss': total['loss'],
+            'net': total['gain'] + total['loss'],
+            'disposals_count': total['disposals'],
+            'raw_gain': total['raw_gain'], 'raw_loss': total['raw_loss'],
+            'raw_net': total['raw_gain'] + total['raw_loss'],
+            'raw_disposals_count': total['disposals'] + total['repayments'],
+            'debt_repayments': total['repayments'],
+            'debt_repayment_pnl': total['debt_result'],
+            'days_negative': len(days),
+            'starting_balance': total['start'] or 0.0,
+            'final_balance': positions[currency]['balance'],
+            'lots_remaining': len(positions[currency]['lots']),
+        }
+    return {'problem': '', 'problem_currency': '', 'problem_day': '',
+            'results': results,
+            'details': [details[currency] for currency in sorted(details)
+                        if currency in results or any(
+                            abs(gap['value_eur']) >= FX_LEDGER_REVIEW_EUR
+                            for gap in details[currency]['gaps'])]}
 
 
 def calculate_fx_gains(trades, fx_transactions, tax_year, base_currency='EUR',
@@ -10394,73 +10661,106 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     fx_pnl_path = os.path.join(ib_tax_dir, 'fx_realized_pnl.csv')
     fx_option_a_meta = {}
     fx_unresolved = []  # Offene Konto-FX-Sektion; Nullen unten sind nur Summanden.
-    if base_currency == 'USD':
-        # IBKR misst FX-Ergebnisse eines USD-Kontos aus Dollar-Sicht
-        # (functionalCurrency USD, Fremdwaehrung z.B. EUR). Fuer die deutsche
-        # Steuer zaehlt das Fremdwaehrungsguthaben (USD) in EUR; das weist IBKR
-        # nicht aus und die App ermittelt es nicht. Wie beim EUR-Konto mit
-        # USD-Ergebniswaehrung bleibt die FX-Sektion offen, nicht null.
-        usd_base_rows = []
-        if os.path.exists(fx_pnl_path):
-            usd_base_rows = [
-                row for row in load_csv(fx_pnl_path)
-                if getattr(parse_date(row.get('reportDate')), 'year', None) == tax_year]
+    fx_ledger_audit = []  # Belege der eigenen FIFO je Währung
+    tax_fx_rows = []
+    if os.path.exists(fx_pnl_path):
+        tax_fx_rows = [
+            row for row in load_csv(fx_pnl_path)
+            if getattr(parse_date(row.get('reportDate')), 'year', None) == tax_year]
+
+    def fx_row_currencies(row):
+        return ((row.get('functionalCurrency') or '').strip().upper(),
+                (row.get('fxCurrency') or '').strip().upper())
+
+    # IBKR misst FX-Ergebnisse aus Dollar-Sicht (functionalCurrency USD): immer
+    # bei USD-Basis, dort gilt z.B. der Euro als Fremdwaehrung, und bei manchen
+    # EUR-Konten nach einem Wechsel der Kontobasis. Fuer die deutsche Steuer
+    # zaehlt das Fremdwaehrungsguthaben in EUR. IBKRs Zeilen werden deshalb nie
+    # gebucht oder umgerechnet; die FIFO auf das Kontoledger ersetzt sie.
+    def is_dollar_view(row):
+        functional, foreign = fx_row_currencies(row)
+        return functional == 'USD' and foreign not in ('', 'USD')
+
+    dollar_view_rows = [row for row in tax_fx_rows if is_dollar_view(row)]
+    fx_dollar_view = base_currency == 'USD' or (
+        base_currency == 'EUR' and bool(dollar_view_rows))
+    if fx_dollar_view:
         # Unvollstaendige oder widerspruechliche Waehrungsfelder bleiben ein
         # lauter Eingabefehler, auch wenn die Zeilen nicht gebucht werden.
-        for row in usd_base_rows:
-            functional = (row.get('functionalCurrency') or '').strip().upper()
-            foreign = (row.get('fxCurrency') or '').strip().upper()
-            if functional != 'USD' or not foreign or foreign == 'USD':
-                _raise_fx_currency_error(parse_date(row.get('reportDate')),
-                                         functional, foreign, base_currency)
-        fx_unresolved.append({
-            'reason': 'usd_base',
-            'account_id': account_id,
-            'base_currency': base_currency,
-            'functional_currency': 'USD',
-            'fx_currencies': sorted({
-                (row.get('fxCurrency') or '').strip().upper()
-                for row in usd_base_rows} - {''}),
-            'row_count': len(usd_base_rows),
-            'excluded_row_count': len(usd_base_rows),
-            'first_report_date': min(
-                (str(parse_date(row.get('reportDate'))) for row in usd_base_rows),
-                default=''),
-            'tax_year': tax_year,
-        })
-        fx_source = 'unresolved'
-        print('WARNUNG: Konto-FX-Sektion nicht ermittelt (USD-Konto: IBKR misst '
-              'FX aus Dollar-Sicht, Ergebnis auf das USD-Guthaben in EUR fehlt). '
-              'Topf 2 / Zeile 19 / Zeile 22 bleiben vorlaeufig.')
-    if not fx_results and not fx_unresolved and os.path.exists(fx_pnl_path):
-        fx_pnl_rows = load_csv(fx_pnl_path)
-        tax_fx_rows = [row for row in fx_pnl_rows
-                       if getattr(parse_date(row.get('reportDate')), 'year', None) == tax_year]
-        usd_fx_rows = [row for row in tax_fx_rows
-                       if base_currency == 'EUR'
-                       and (row.get('functionalCurrency') or '').strip().upper() == 'USD'
-                       and (row.get('fxCurrency') or '').strip().upper() not in ('', 'USD')]
-        if usd_fx_rows:
-            # Vorab pruefen, damit auch fruehere kompatible Zeilen desselben
-            # Kontos nicht als vermeintlich vollstaendiger FX-Teilwert bleiben.
+        for row in tax_fx_rows:
+            functional, foreign = fx_row_currencies(row)
+            if is_dollar_view(row) or (
+                    functional == base_currency and foreign
+                    and foreign != base_currency):
+                continue
+            _raise_fx_currency_error(parse_date(row.get('reportDate')),
+                                     functional, foreign, base_currency)
+        fx_ledger_path = os.path.join(ib_tax_dir, 'fx_ledger.csv')
+        ledger = calculate_fx_ledger_results(
+            load_csv(fx_ledger_path) if os.path.exists(fx_ledger_path) else [],
+            fx_ledger_rate_lookup(conversion_rows, usd_to_eur_rates),
+            tax_year, statement_end)
+        if ledger['problem']:
             fx_unresolved.append({
-                'reason': 'functional_currency',
+                'reason': ('usd_base' if base_currency == 'USD'
+                           else 'functional_currency'),
+                'problem': ledger['problem'],
+                'problem_currency': ledger['problem_currency'],
+                'problem_day': ledger['problem_day'],
                 'account_id': account_id,
                 'base_currency': base_currency,
                 'functional_currency': 'USD',
                 'fx_currencies': sorted({
-                    row['fxCurrency'].strip().upper() for row in usd_fx_rows}),
-                'row_count': len(usd_fx_rows),
+                    fx_row_currencies(row)[1] for row in dollar_view_rows}),
+                'row_count': len(dollar_view_rows),
                 'excluded_row_count': len(tax_fx_rows),
-                'first_report_date': min(str(parse_date(row['reportDate']))
-                                         for row in usd_fx_rows),
+                'first_report_date': min(
+                    (str(parse_date(row.get('reportDate')))
+                     for row in dollar_view_rows), default=''),
                 'tax_year': tax_year,
             })
             fx_source = 'unresolved'
-            print('WARNUNG: Konto-FX-Sektion nicht ermittelt (EUR-Konto, '
-                  'FX-Ergebniswaehrung USD). Uebrige Berechnung laeuft weiter; '
-                  'Topf 2 / Zeile 19 / Zeile 22 bleiben vorlaeufig. '
-                  'Kein automatischer FIFO- oder CSV-Fallback.')
+            print('WARNUNG: Konto-FX-Sektion nicht ermittelt (IBKR misst FX aus '
+                  'Dollar-Sicht, und das Kontoledger reicht nicht fuer eine eigene '
+                  'Rechnung in EUR). Topf 2 / Zeile 19 / Zeile 22 bleiben '
+                  'vorlaeufig.')
+        else:
+            fx_source = 'ledger'
+            fx_results = ledger['results']
+            fx_has_negative_balance = any(
+                data['days_negative'] for data in fx_results.values())
+            fx_has_prior_data = not any(
+                detail['openings'] for detail in ledger['details'])
+            for data in fx_results.values():
+                for key in ('gain', 'loss', 'net', 'disposals_count'):
+                    data['corrected_' + key] = data[key]
+                    if not fx_margin_correction_enabled:
+                        data[key] = data['raw_' + key]
+            # Erst nach dem Toggle: Die Belege nennen, was in Topf 2 steht.
+            fx_ledger_audit = [
+                {'account_id': account_id, 'tax_year': tax_year, **detail,
+                 **{f'{key}_eur': fx_results.get(detail['currency'], {}).get(key, 0.0)
+                    for key in ('net', 'gain', 'loss')},
+                 'booked': detail['currency'] in fx_results}
+                for detail in ledger['details']]
+            fx_total_gain = sum(data['gain'] for data in fx_results.values())
+            fx_total_loss = sum(data['loss'] for data in fx_results.values())
+            fx_option_a_meta = {
+                'debt_repayments': sum(
+                    data['debt_repayments'] for data in fx_results.values()),
+                'debt_repayment_pnl': sum(
+                    data['debt_repayment_pnl'] for data in fx_results.values()),
+                'open_rows_with_pnl': [],
+                'has_negative_balance': fx_has_negative_balance,
+                'correction_enabled': fx_margin_correction_enabled,
+                'corrected_total': sum(
+                    data['corrected_net'] for data in fx_results.values()),
+                'raw_total': sum(data['raw_net'] for data in fx_results.values()),
+            }
+            print('FX: Ergebnis in EUR per FIFO aus dem Kontoledger ermittelt '
+                  '(IBKR misst bei diesem Konto aus Dollar-Sicht).')
+    if not fx_dollar_view and os.path.exists(fx_pnl_path):
+        fx_pnl_rows = load_csv(fx_pnl_path)
         fx_by_curr = {}
         debt_repayments = 0       # verworfene Zeilen (Schuldtilgung)
         debt_repayment_pnl = 0.0  # deren IBKR-Ergebnis, für die UI-Transparenz
@@ -10471,9 +10771,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 continue
             curr = (row.get('fxCurrency') or '').strip().upper()
             functional_currency = (row.get('functionalCurrency') or '').strip().upper()
-            if (fx_unresolved and functional_currency == 'USD'
-                    and curr not in ('', 'USD')):
-                continue
             # IBKR realizedPL ist in functionalCurrency, nicht zwingend in der
             # Kontobasiswaehrung. Auch Null-/Opening-Zeilen pruefen: Eine andere
             # Referenzwaehrung bedeutet einen anderen FIFO-Bestand. Weder eine
@@ -10481,8 +10778,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             if (functional_currency != base_currency or not functional_currency
                     or not curr or curr == base_currency):
                 _raise_fx_currency_error(rd, functional_currency, curr, base_currency)
-            if fx_unresolved:
-                continue
             pnl_raw = safe_float(row.get('realizedPL'), 0)
             qty = safe_float(row.get('quantity'), 0)
             if not curr or abs(pnl_raw) < 0.001:
@@ -10538,8 +10833,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Negative-Tage-Counter pro Währung aus Timeline ableiten. Currencies mit
         # Margin-Phasen, aber ohne eigene PnL-Zeile, bleiben so in der UI sichtbar.
         for curr in set(fx_by_curr.keys()) | set(fx_balance_timeline.keys()):
-            if fx_unresolved:
-                continue
             final_bal = 0.0
             for d, txid, amt, prev, after in fx_balance_timeline.get(curr, []):
                 final_bal = after
@@ -10604,7 +10897,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # kann er nicht saldogetreu korrigiert werden. Standard: Option B ueberspringen
     # und Option C nutzen. Opt-out: CSV-Rohwert bewusst uebernehmen, aber die
     # Margin-Metadaten fuer die UI sichtbar halten.
-    if (not fx_unresolved and not fx_results and fx_csv_path
+    if (not fx_dollar_view and not fx_results and fx_csv_path
             and os.path.exists(fx_csv_path) and base_currency == 'EUR'):
         if fx_has_negative_balance and fx_margin_correction_enabled:
             print(f"FX: IBKR-CSV-Bericht übersprungen — negativer Währungssaldo im Steuerjahr erkannt, "
@@ -10669,7 +10962,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
     # Option C: FIFO approximation from fx_transactions.csv (mit Saldo-Korrektur)
     fx_path = os.path.join(ib_tax_dir, 'fx_transactions.csv')
-    if (not fx_unresolved and not fx_results and os.path.exists(fx_path)
+    if (not fx_dollar_view and not fx_results and os.path.exists(fx_path)
             and base_currency == 'EUR'):
         fx_transactions = load_csv(fx_path)
         fx_results, fx_total_gain, fx_total_loss, fx_has_prior_data = calculate_fx_gains(
@@ -10711,10 +11004,11 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         for curr, data in sorted(fx_results.items()):
             print(f"  {curr}: Gewinn {data['gain']:,.2f}, Verlust {data['loss']:,.2f}, Netto {data['net']:,.2f} EUR ({data['disposals_count']} Veräußerungen)")
 
-    # Load MTM summary for plausibility comparison
+    # Load MTM summary for plausibility comparison. Both references are stated
+    # in the account base; next to EUR results only an EUR account can use them.
     fx_mtm = {}
     fx_mtm_path = os.path.join(ib_tax_dir, 'fx_mtm_summary.csv')
-    if os.path.exists(fx_mtm_path):
+    if base_currency == 'EUR' and os.path.exists(fx_mtm_path):
         for row in load_csv(fx_mtm_path):
             sym = row.get('symbol', '')
             total = float(row.get('total', 0) or 0)
@@ -10724,7 +11018,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # Load IBKR's own fxTranslationGainLoss as reference
     fx_translation = 0.0
     fx_tgl_path = os.path.join(ib_tax_dir, 'fx_translation.csv')
-    if os.path.exists(fx_tgl_path):
+    if base_currency == 'EUR' and os.path.exists(fx_tgl_path):
         tgl_rows = load_csv(fx_tgl_path)
         if tgl_rows:
             fx_translation = float(tgl_rows[0].get('fxTranslationGainLoss', 0) or 0)
@@ -11741,6 +12035,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "corporate_actions_coverage": corporate_actions_coverage,
             # Exporte ohne Statement of Funds (Notice funds_section_missing).
             "funds_gaps": funds_gaps,
+            "fx_ledger": fx_ledger_audit,
             "unhandled_activity_codes": sorted(
                 unhandled_activity_codes.values(), key=lambda e: e['code']
             ),

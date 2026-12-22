@@ -86,7 +86,7 @@ def test_fx_unresolved_is_explicit_in_finals_and_notice_inventory():
     assert notice['target'] == 'kap'
     assert 'Nicht ermittelt bedeutet nicht null' in notice['body']
     assert 'Konto SYNTHETIC' in notice['body']
-    assert 'Stichtagskurs' in notice['body']
+    assert 'Statement of Funds' in notice['body']
     assert 'missing_fx_transactions' not in {n['id'] for n in notices}
     assert report == original
 
@@ -732,6 +732,15 @@ def full_trigger_report():
                                     'lots_without_closing_execution': 2},
             'corporate_actions_coverage': {
                 'section_missing': 1, 'stock_assignments_without_section': 2},
+            'fx_ledger': [
+                {'account_id': 'U2', 'currency': 'USD', 'booked': True,
+                 'net_eur': -500.0, 'gain_eur': 100.0, 'loss_eur': -600.0,
+                 'openings': [{'date': '2025-01-01', 'quantity': 9000.0,
+                               'rate': 0.9, 'value_eur': 8100.0}],
+                 'gaps': [{'date': '2025-12-31', 'quantity': 400.0,
+                           'rate': 0.9, 'value_eur': 360.0}],
+                 'estimated_quantity': 9000.0,
+                 'estimated_result_eur': -450.0, 'credit_interest': False}],
             'funds_gaps': [
                 {'account_id': 'U2', 'from_date': '2025-01-01',
                  'to_date': '2025-12-31', 'currency': 'USD',
@@ -819,6 +828,8 @@ NOTICE_REGISTRY = {
     'stillhalter_corrections_dropped', 'stillhalter_open_short',
     'future_assignment_corrections', 'closed_lots_missing',
     'closing_execution_unlinked', 'corporate_actions_missing',
+    'fx_ledger_computed', 'fx_ledger_opening_estimated', 'fx_ledger_gap',
+    'fx_ledger_no_interest',
     'funds_section_missing', 'tageskurs_kaufkurs_ersatz', 'prior_year_withholding', 'withholding_refund_surplus',
     'withholding_year_unresolved',
     'option_transfers', 'option_transfer_source_missing',
