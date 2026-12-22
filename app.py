@@ -1647,6 +1647,7 @@ def merge_report_data(reports):
         'transfer_premium_correction_eur': sum(
             r.get('audit', {}).get('transfer_premium_correction_eur', 0) for r in reports),
         'transfer_zufluss_details': [],
+        'funds_gaps': [],
         'option_transfers_in': [],
         'option_transfer_assignments': [],
         'transferred_assignment_sales': [],
@@ -1762,6 +1763,7 @@ def merge_report_data(reports):
         merged_audit['prior_zufluss_details'].extend(a.get('prior_zufluss_details', []))
         merged_audit['transfer_zufluss_details'].extend(
             a.get('transfer_zufluss_details', []) or [])
+        merged_audit['funds_gaps'].extend(a.get('funds_gaps', []) or [])
         merged_audit['option_transfers_in'].extend(a.get('option_transfers_in', []) or [])
         merged_audit['option_transfer_assignments'].extend(
             a.get('option_transfer_assignments', []) or [])
@@ -3046,7 +3048,8 @@ fx_review_text = ui_model.fx_review_note(d)
 
 def _inline_marker(page_id):
     """Schmaler Hinweis in Fachbereichen statt voller Warnboxen."""
-    related = [n for n in prueffall_notices if n.get('target') == page_id]
+    related = [n for n in prueffall_notices
+               if ui_model.notice_affects(n, page_id)]
     if related:
         if len(related) == 1:
             st.caption(
@@ -3493,7 +3496,7 @@ def render_overview():
     else:
         review_items = []
     kap_inv_has_review = any(
-        n.get('target') == 'kap_inv' for n in prueffall_notices
+        ui_model.notice_affects(n, 'kap_inv') for n in prueffall_notices
     )
 
     st.markdown(
@@ -5594,7 +5597,8 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 | XML-Sektion | Inhalt | Filter |
 |---|---|---|
 | `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid` und bei Optionen `underlyingSymbol`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur und Zuordnung von Put-Andienungen zu späteren Verkäufen) |
-| `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Bei einer einzelnen XML-Datei vollständig übernommen; Split-/Quartals-XMLs werden bereits beim Merge dedupliziert. Die Berechnung dedupliziert anschließend nochmals defensiv (Schritt 2) |
+| `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Bei einer einzelnen XML-Datei vollständig übernommen; Split-/Quartals-XMLs werden bereits beim Merge dedupliziert. Die Berechnung dedupliziert anschließend nochmals defensiv (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
+| `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
 | `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
 | `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION`; bei USD-Basis nur Währungsprüfung, kein Steuerwert |
 | `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |

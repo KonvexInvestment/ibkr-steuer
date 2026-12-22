@@ -21,8 +21,6 @@ def sample(rows=(), start='2026-01-02', **kw):
 def income(x, amt, wht=0, sym='AAPL'):
     s = x.find('.//FlexStatement')
     funds = s.find('StmtFunds')
-    if funds is None:
-        funds = ET.SubElement(s, 'StmtFunds')
     for code, desc, amount in [('DIV', 'Cash Dividend', amt),
                                ('FRTAX', 'Withholding Tax', wht)]:
         if amount:
@@ -252,7 +250,7 @@ class PreviewRegressions(unittest.TestCase):
         x = sample(box())
         statement = x.find('.//FlexStatement')
         statement.set('fromDate', '2025-12-31')
-        ET.SubElement(ET.SubElement(statement, 'StmtFunds'), 'StatementOfFundsLine',
+        ET.SubElement(statement.find('StmtFunds'), 'StatementOfFundsLine',
                       accountId='DEMO', currency='EUR', levelOfDetail='BaseCurrency',
                       activityCode='', activityDescription='Starting Balance',
                       amount='0', balance='5000', reportDate='2025-12-31',
@@ -336,6 +334,19 @@ class PreviewRegressions(unittest.TestCase):
         txt = at.session_state['export_cache']['txt']
         self.assertIn('Eröffnungsverkauf nicht belegt', txt)
         self.assertIn('vor 2026 eröffnet', txt)
+
+    def test_missing_funds_section_reaches_estimate_and_txt(self):
+        title = 'Dividenden, Zinsen und Quellensteuer fehlen im Export'
+        x = sample(box())
+        self.assertNotIn(title, all_markdown(app(x)))
+        statement = x.find('.//FlexStatement')
+        statement.remove(statement.find('StmtFunds'))
+        at = app(x)
+        self.assertIn('Schätzung mit', all_markdown(at))
+        self.assertIn(title, all_markdown(at))
+        at.session_state['nav'] = 'export'
+        at.run()
+        self.assertIn(title, at.session_state['export_cache']['txt'])
 
     def test_distinct_distributions_same_isin(self):
         x = income(income(sample(), 900), 100, -35)

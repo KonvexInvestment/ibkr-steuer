@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 27  # Prüffall: übertragene Aktien aus Put-Andienungen.
+SCHEMA_VERSION = 28  # Prüffall: Export ohne Statement of Funds.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 10  # Beträge in Hinweisen in deutscher Schreibweise.
 
@@ -1122,6 +1122,60 @@ def fx_preview_caution(report):
             "Details im Bereich Prüffälle.")
 
 
+# Beträge des Cash Reports im Hinweis, in dieser Reihenfolge.
+_FUNDS_GAP_LABELS = (
+    ('dividends', 'Dividenden und Ersatzzahlungen'),
+    ('interest', 'Zinsen (Haben- und Sollzinsen saldiert)'),
+    ('withholding_tax', 'Quellensteuer (auch deutsche Kapitalertragsteuer)'),
+    ('transaction_tax', 'Transaktionssteuer außerhalb der Trades'),
+    ('cfd_charges', 'CFD-Zinsen und -Gebühren'),
+)
+
+
+def _funds_section_notice(gaps):
+    """Prüffall: Exporte ohne Statement of Funds, mit den Summen als Beleg."""
+    date = calculate_tax_report.format_german_date
+    exports = []
+    for gap in gaps:
+        amounts = ', '.join(
+            f"{name} {fmt_de(gap[key])} {gap['currency']}"
+            for key, name in _FUNDS_GAP_LABELS if abs(gap[key]) >= 0.005)
+        exports.append(
+            f"Konto {gap['account_id'] or '?'}, {date(gap['from_date'])} bis "
+            f"{date(gap['to_date'])}, "
+            + (f"laut Cash Report: {amounts}" if amounts
+               else "Beträge im Export nicht belegt")
+            + (" (im Cash Report fehlen Felder)"
+               if gap['cash_report'] == 'partial' else ""))
+    # Transaktionssteuer mindert das Ergebnis des Geschäfts selbst.
+    trade_lines = any(abs(gap['transaction_tax']) >= 0.005
+                      or gap['cash_report'] != 'complete' for gap in gaps)
+    body = (
+        "Dem Export fehlen die Kontobewegungen (Sektion Statement of Funds). "
+        "Nur dort stehen Dividenden, Zinsen, Quellensteuer und "
+        "Transaktionssteuern einzeln, deshalb sind sie im Ergebnis nicht "
+        "enthalten. Unvollständig sind die Zeilen 19 und 41, bei Fonds die "
+        "Anlage KAP-INV und bei deutschen Dividenden die Zeilen 7, 37 und 38"
+        + (", durch fehlende Transaktionssteuern auch die Zeilen 20, 22 und 23"
+           if trade_lines else "")
+        + f". Betroffen: {'; '.join(exports)}. Diese Angaben dienen nur als "
+        "Beleg und sind nicht verrechnet. Lösung: in der Flex Query die "
+        "Sektion Statement of Funds mit allen Optionen und Feldern aktivieren "
+        "und neu exportieren.")
+    return {
+        **_notice('funds_section_missing', 'prueffall', 'kritisch',
+                  'Dividenden, Zinsen und Quellensteuer fehlen im Export', body,
+                  'kap', len(gaps), [dict(gap) for gap in gaps]),
+        # Fehlende Ausschüttungen betreffen auch die Fondsseite.
+        'also_targets': ('kap_inv',),
+    }
+
+
+def notice_affects(notice, page_id):
+    """Betrifft der Hinweis diesen Bereich (Hauptziel oder weiteres Ziel)?"""
+    return page_id in (notice.get('target'), *notice.get('also_targets', ()))
+
+
 def collect_notices(report, context=None):
     """The complete notice inventory derived from a compute snapshot.
 
@@ -1148,6 +1202,8 @@ def collect_notices(report, context=None):
             'FX ungeklärt – übrige Bereiche berechnet', fx_note,
             'kap', len(report['fx_unresolved']), report['fx_unresolved'],
         ))
+    if audit.get('funds_gaps'):
+        notices.append(_funds_section_notice(audit['funds_gaps']))
 
     unmatched = audit.get('stillhalter_unmatched', []) or []
     cy_unmatched = [u for u in unmatched if u.get('type') != 'cross_year']
@@ -1771,11 +1827,18 @@ def collect_notices(report, context=None):
     xml_has_fx = report.get('xml_has_fx_data', True)
     fx_source = report.get('fx_source', 'none')
     if not xml_has_fx and fx_source != 'csv' and not fx_note:
+        # Die Näherung rechnet aus den Kontobewegungen; ohne sie gibt es
+        # kein Währungsergebnis.
+        fx_effect = (
+            "FX-Gewinne/-Verluste fehlen ganz in den Zeilen 19 und 22, weil "
+            "auch die Kontobewegungen für eine Näherung fehlen."
+            if fx_source == 'none' and audit.get('funds_gaps')
+            else "FX-Gewinne/-Verluste werden nur approximiert.")
         notices.append(_notice(
             'missing_fx_transactions', 'prueffall', 'normal',
             'Keine FX-Transaktionsdaten',
-            "Die Flex Query enthält keine FxTransactions-Sektion; "
-            "FX-Gewinne/-Verluste werden nur approximiert. Lösung: in IBKR "
+            f"Die Flex Query enthält keine FxTransactions-Sektion; {fx_effect} "
+            "Lösung: in IBKR "
             "die Sektion FX Transactions aktivieren, oder bei EUR-Basiskonten "
             "den IBKR-Standardbericht (CSV) zusätzlich hochladen.",
             'prueffaelle',

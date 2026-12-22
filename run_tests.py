@@ -53,6 +53,7 @@ SYNTHETIC_TESTS = [
     ("Tageskurs-alle-Fremdwaehrungen", "tests/test_nonusd_tageskurs.py"),
     ("Kontoinformation-Fallback", "tests/test_account_info_fallback.py"),
     ("Pflichtfelder-Trades", "tests/test_required_trade_fields.py"),
+    ("Export-ohne-Kontobewegungen", "tests/test_missing_funds_section.py"),
     ("Tageskurs-Bruttozuordnung", "tests/test_tageskurs_gross_bucket.py"),
     ("Cross-Year-Series-Tests", "tests/test_cross_year_series.py"),
     ("Aktiensplit-bei-Andienungen", "tests/test_stock_split_assignments.py"),
