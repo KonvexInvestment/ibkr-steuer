@@ -31,8 +31,9 @@ Die Entscheidungen sind:
   gilt die 80-%-Anlagequote für TSLA-Aktien und Derivate zusammen
   ([Kurzprospekt vom 02.04.2024](https://www.sec.gov/Archives/edgar/data/1424958/000119312524083681/d823444d497k.htm)).
   YMAX ist ein Dachfonds, dessen Zielfonds überwiegend Optionen und
-  US-Staatsanleihen einsetzen; einzelne halten Aktien direkt, eine Quote sagt
-  der Prospekt nicht zu
+  US-Staatsanleihen einsetzen; einzelne halten Aktien direkt. Die 80-%-Quote
+  des Prospekts gilt für diese Zielfonds, eine Mindestquote für
+  Kapitalbeteiligungen (§ 2 Abs. 8 InvStG) enthält er nicht
   ([Prospekt vom 27.02.2026, ergänzt am 18.06.2026](https://www.sec.gov/Archives/edgar/data/0001924868/000199937126013072/yieldmax-497_061826.htm)).
 - Registered Closed-End Funds sind ebenfalls Investmentfonds. BXMX, ETB und
   EXG sind wegen ihrer verbindlichen 80-%-Stammaktienpolitik `aktienfonds`.

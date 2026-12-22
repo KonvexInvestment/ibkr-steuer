@@ -803,32 +803,33 @@ _DERIVATIVE_FUNDS = {
     'US92864M3016': (
         'US-Registered-Investment-Company-Fonds (Volatility Shares Trust)',
         'mindestens 80 % Bitcoin-bezogene Instrumente, vor allem Futures; '
-        'keine >50-%-Kapitalbeteiligungsquote',
+        'keine Mindestquote für Kapitalbeteiligungen',
         ('https://www.sec.gov/Archives/edgar/data/1884021/000121390026072183/'
          'ea0295205-01_485bpos.htm',),
     ),
     # Fortführung von US74347G4405 nach dem Reverse-Split 1:2.
     'US74350X4051': (
         'US-Registered-Investment-Company-Fonds (ProShares Trust)',
-        'Bitcoin-Futures und Swaps; keine >50-%-Kapitalbeteiligungsquote',
+        'Bitcoin-Futures und Swaps; keine Mindestquote für Kapitalbeteiligungen',
         ('https://www.proshares.com/press-releases/proshares-announces-share-splits',
          'https://www.proshares.com/our-etfs/strategic/bito'),
     ),
     'US25460G2865': (
         'US-Registered-Investment-Company-Fonds (Direxion Shares ETF Trust)',
         '80-%-Quote gilt für TSLA-Aktien und Derivate zusammen; '
-        'keine eigene >50-%-Kapitalbeteiligungsquote',
+        'keine eigene Mindestquote für Kapitalbeteiligungen',
         ('https://www.sec.gov/Archives/edgar/data/1424958/000119312524083681/'
          'd823444d497k.htm',
          'https://www.direxion.com/uploads/TSLL-TSLS-Fact-Sheet.pdf'),
     ),
     'US88636J6597': (
         'US-Registered-Investment-Company-Dachfonds (Tidal Trust II)',
-        'Zielfonds mit überwiegend optionsbasierter Strategie und US-Staatsanleihen; '
-        'keine >50-%-Kapitalbeteiligungsquote',
+        '80-%-Quote gilt für YieldMax-Zielfonds mit überwiegend optionsbasierter '
+        'Strategie und US-Staatsanleihen; '
+        'keine Mindestquote für Kapitalbeteiligungen',
         ('https://www.sec.gov/Archives/edgar/data/0001924868/000199937126013072/'
          'yieldmax-497_061826.htm',
-         'https://yieldmaxetfs.com/ymax/summary-prospectus'),
+         'https://yieldmaxetfs.com/ymax/prospectus'),
     ),
 }
 for _isin, (_legal_form, _quota_basis, _sources) in _DERIVATIVE_FUNDS.items():
