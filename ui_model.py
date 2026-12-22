@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 32  # BITX als sonstiger Investmentfonds im Katalog.
+SCHEMA_VERSION = 33  # TSLL, YMAX und BITO (neue ISIN) im Katalog.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 13  # Bestätigte Fonds mit 0 % Teilfreistellung zählen im Kontrollwert.
 

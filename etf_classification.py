@@ -217,6 +217,7 @@ ETF_CLASSIFICATION = {
     'US25459W4583': ('SOXL', 'Direxion Daily Semiconductor Bull 3X Shares',     'sonstiger_fonds'),   # cbonds /etf/5683/
     'US25460G1123': ('SOXS', 'Direxion Daily Semiconductor Bear 3X Shares',     'sonstiger_fonds'),   # cbonds /etf/5681/
     'US74347Y7489': ('BOIL', 'ProShares Ultra Bloomberg Natural Gas (2x)',       'sonstiger_fonds'),  # 2x leveraged Nat Gas Futures
+    'US25460G2865': ('TSLL', 'Direxion Daily TSLA Bull 2X ETF',                 'sonstiger_fonds'),  # 2x Einzelaktie, Swaps/Optionen; keine Aktienquote zugesagt
     'US25460G7815': ('NUGT', 'Direxion Daily Gold Miners Index Bull 2X Shares',  'sonstiger_fonds'),  # 2x leveraged, Swaps/Futures
     'US25461A4783': ('DUST', 'Direxion Daily Gold Miners Index Bear 2X Shares',  'sonstiger_fonds'),  # 2x inverse, Swaps/Futures
     'US25460G8318': ('JNUG', 'Direxion Daily Junior Gold Miners Index Bull 2X',  'sonstiger_fonds'),  # 2x leveraged, Swaps/Futures
@@ -357,8 +358,12 @@ ETF_CLASSIFICATION = {
     # --- Kein Investmentfonds: Schuldverschreibungen / ETPs ---
     'DE000A4A59D2': ('BSOL', 'Bitwise Solana Staking ETP (DE)',                 'no_invstg'),  # deutsche ETP-Variante (Schuldverschreibung, kein Fonds)
     'CH1471826029': ('HYPE', '21Shares Hyperliquid Staking ETP',                'no_invstg'),  # Krypto-ETN (CH), einzelner Basiswert; gilt für HYPEEUR und HYPEUSD
+    'US74350X4051': ('BITO', 'ProShares Bitcoin ETF',                           'sonstiger_fonds'),  # neue ISIN seit Reverse-Split 1:2 am 19.11.2026
     'US74347G4405': ('BITO', 'ProShares Bitcoin Strategy ETF',                  'sonstiger_fonds'),  # Investment Company Act 1940, BTC-Futures + Treasuries → InvStG
     'US92864M3016': ('BITX', '2x Bitcoin ETF (Volatility Shares)',              'sonstiger_fonds'),  # Investment Company Act 1940 (nicht VS Trust); BTC-Futures → InvStG
+
+    # --- Options-Einkommensfonds ohne Aktienquote ---
+    'US88636J6597': ('YMAX', 'YieldMax Universe Fund of Option Income ETFs',    'sonstiger_fonds'),  # Dachfonds; Zielfonds überwiegend Optionen + Treasuries
 
     # --- ETNs (Schuldverschreibungen, kein Fonds) ---
     'US06748M1962': ('VXX',  'iPath Series B S&P 500 VIX Short-Term Futures ETN', 'no_invstg'),  # ETN = Inhaberschuldverschreibung
@@ -794,17 +799,51 @@ PRODUCT_CLASSIFICATION_EVIDENCE['LU0290358497'] = _evidence(
     'https://etf.dws.com/download/asset/21148431-c688-4992-b674-a8c122ec6de2',
 )
 
-PRODUCT_CLASSIFICATION_EVIDENCE['US92864M3016'] = {
-    **_evidence(
-        'sonstiger_fonds',
+_DERIVATIVE_FUNDS = {
+    'US92864M3016': (
         'US-Registered-Investment-Company-Fonds (Volatility Shares Trust)',
         'mindestens 80 % Bitcoin-bezogene Instrumente, vor allem Futures; '
         'keine >50-%-Kapitalbeteiligungsquote',
-        'https://www.sec.gov/Archives/edgar/data/1884021/000121390026072183/'
-        'ea0295205-01_485bpos.htm',
+        ('https://www.sec.gov/Archives/edgar/data/1884021/000121390026072183/'
+         'ea0295205-01_485bpos.htm',),
     ),
-    'as_of': '2026-12-22',
+    # Fortführung von US74347G4405 nach dem Reverse-Split 1:2.
+    'US74350X4051': (
+        'US-Registered-Investment-Company-Fonds (ProShares Trust)',
+        'Bitcoin-Futures und Swaps; keine >50-%-Kapitalbeteiligungsquote',
+        ('https://www.proshares.com/press-releases/proshares-announces-share-splits',
+         'https://www.proshares.com/our-etfs/strategic/bito'),
+    ),
+    'US25460G2865': (
+        'US-Registered-Investment-Company-Fonds (Direxion Shares ETF Trust)',
+        '80-%-Quote gilt für TSLA-Aktien und Derivate zusammen; '
+        'keine eigene >50-%-Kapitalbeteiligungsquote',
+        ('https://www.sec.gov/Archives/edgar/data/1424958/000119312524083681/'
+         'd823444d497k.htm',
+         'https://www.direxion.com/uploads/TSLL-TSLS-Fact-Sheet.pdf'),
+    ),
+    'US88636J6597': (
+        'US-Registered-Investment-Company-Dachfonds (Tidal Trust II)',
+        'Zielfonds mit überwiegend optionsbasierter Strategie und US-Staatsanleihen; '
+        'keine >50-%-Kapitalbeteiligungsquote',
+        ('https://www.sec.gov/Archives/edgar/data/0001924868/000199937126013072/'
+         'yieldmax-497_061826.htm',
+         'https://yieldmaxetfs.com/ymax/summary-prospectus'),
+    ),
 }
+for _isin, (_legal_form, _quota_basis, _sources) in _DERIVATIVE_FUNDS.items():
+    PRODUCT_CLASSIFICATION_EVIDENCE[_isin] = {
+        'status': 'verified',
+        'as_of': '2026-12-22',
+        'classification': 'sonstiger_fonds',
+        'legal_form': _legal_form,
+        'invstg_basis': '§ 1 Abs. 2, 3 InvStG i.V.m. § 1 Abs. 1 KAGB',
+        'quota_basis': _quota_basis,
+        'sources': (
+            LEGAL_PRIMARY_SOURCES['invstg'], LEGAL_PRIMARY_SOURCES['kagb_1'],
+            *_sources,
+        ),
+    }
 
 for _isin, _source in {
     'US91232N2071': 'https://www.sec.gov/Archives/edgar/data/1327068/000110465926021501/uso-20251231x10k.htm',
