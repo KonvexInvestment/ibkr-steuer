@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 28  # Prüffall: Export ohne Statement of Funds.
+SCHEMA_VERSION = 29  # Anlage SO: Haltefrist bei Kauf am 29. Februar.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 10  # Beträge in Hinweisen in deutscher Schreibweise.
 

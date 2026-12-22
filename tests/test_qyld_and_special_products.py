@@ -1349,6 +1349,24 @@ def test_manual_so_fifo_fallback_counts_buys_without_etf_marker():
     assert round(rd["zeile_20_stock_gains_eur"], 2) == 0.00
 
 
+def test_so_leap_day_fifo_matches_closed_lot():
+    """A leap-day purchase is taxable through February 28 and tax-free from March 1."""
+    isin = "DE000A0S9GB0"
+    buy = dict(_etp_sale("BUY", "4GLD", isin, 0), buySell="BUY", quantity="10",
+               dateTime="2024-02-29 10:00:00", tradeDate="2024-02-29",
+               reportDate="2024-02-29")
+    for day, expected_free in (("2025-02-28", 0), ("2025-03-01", 100), ("2025-03-02", 100)):
+        sell = dict(_etp_sale("SELL", "4GLD", isin, 100),
+                    dateTime=f"{day} 10:00:00", tradeDate=day, reportDate=day)
+        lot = dict(sell, openDateTime=buy["dateTime"], quantity="10")
+        closed = calculate_fixture(trades=[buy, sell], closed_lots=[lot])["anlage_so"]
+        fifo = calculate_fixture(trades=[buy, sell])["anlage_so"]
+        assert closed["tax_free_gain"] == expected_free, day
+        assert closed["taxable_gain"] == 100 - expected_free, day
+        assert fifo["tax_free_gain"] == closed["tax_free_gain"], day
+        assert fifo["taxable_gain"] == closed["taxable_gain"], day
+
+
 if __name__ == "__main__":
     test_qyld_is_aktienfonds_with_30_percent_tfs()
     test_qyld_sale_and_distribution_route_to_kap_inv()
@@ -1380,4 +1398,5 @@ if __name__ == "__main__":
     test_manual_no_invstg_override_applies_without_etf_marker_on_rows()
     test_manual_no_invstg_names_ignore_option_rows_on_same_isin()
     test_manual_so_fifo_fallback_counts_buys_without_etf_marker()
+    test_so_leap_day_fifo_matches_closed_lot()
     print("OK: QYLD classification and no-InvStG reporting")
