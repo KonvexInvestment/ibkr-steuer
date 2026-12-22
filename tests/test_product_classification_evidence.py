@@ -55,6 +55,8 @@ EXPECTED_HISTORY_ONLY_PRODUCTS = {"US25459Y2072", "LU0290358497"}
 # Swapbasierte Rohstoff-ETCs ohne Lieferanspruch (BMF 14.05.2025 Rn. 57)
 EXPECTED_NO_INVSTG_ETCS = {"JE00B78CGV99", "GB00B15KYG56", "GB00B15KYH63"}
 
+EXPECTED_FUTURES_FUNDS = {"US92864M3016"}  # BITX
+
 
 def test_active_table_contains_only_valid_current_isins():
     assert ETF_CLASSIFICATION_REVIEW == {}
@@ -74,6 +76,7 @@ def test_every_resolved_legal_case_has_consistent_primary_evidence():
         EXPECTED_CEF_EQUITY | EXPECTED_CEF_OTHER | EXPECTED_TRUST_OTHER
         | EXPECTED_PARTNERSHIPS | EXPECTED_COVERED_CALL_EQUITY
         | EXPECTED_HISTORY_ONLY_PRODUCTS | EXPECTED_NO_INVSTG_ETCS
+        | EXPECTED_FUTURES_FUNDS
     )
     assert set(PRODUCT_CLASSIFICATION_EVIDENCE) == expected
     for isin, evidence in PRODUCT_CLASSIFICATION_EVIDENCE.items():
@@ -119,6 +122,7 @@ def test_history_only_upload_products_are_final_and_evidenced():
     assert get_classification("US25459Y2072") == "aktienfonds"
     assert "99,9 %" in PRODUCT_CLASSIFICATION_EVIDENCE["US25459Y2072"]["quota_basis"]
     assert get_classification("LU0290358497") == "sonstiger_fonds"
+    assert get_classification("US92864M3016") == "sonstiger_fonds"
     assert "Swap" in PRODUCT_CLASSIFICATION_EVIDENCE["LU0290358497"]["quota_basis"]
     assert all(is_investment_fund(isin) for isin in EXPECTED_HISTORY_ONLY_PRODUCTS)
     catalog = {
@@ -134,7 +138,7 @@ def test_history_only_upload_products_are_final_and_evidenced():
 
 def test_transparency_catalog_covers_every_active_classification_once():
     catalog = get_classification_catalog()
-    assert len(catalog) == len(ETF_CLASSIFICATION) == 259
+    assert len(catalog) == len(ETF_CLASSIFICATION) == 260
     assert {row["isin"] for row in catalog} == set(ETF_CLASSIFICATION)
 
     required_fields = {
@@ -171,7 +175,7 @@ def test_transparency_catalog_distinguishes_product_evidence_from_rules():
         if row["evidence_status"] == "standard_classification"
     }
     assert product_verified == set(PRODUCT_CLASSIFICATION_EVIDENCE)
-    assert len(product_verified) == 52
+    assert len(product_verified) == 53
     assert standard == set(ETF_CLASSIFICATION) - product_verified
     assert all(catalog_by_isin[isin]["product_sources"] for isin in product_verified)
     assert all(not catalog_by_isin[isin]["product_sources"] for isin in standard)

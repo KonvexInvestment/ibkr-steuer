@@ -358,6 +358,7 @@ ETF_CLASSIFICATION = {
     'DE000A4A59D2': ('BSOL', 'Bitwise Solana Staking ETP (DE)',                 'no_invstg'),  # deutsche ETP-Variante (Schuldverschreibung, kein Fonds)
     'CH1471826029': ('HYPE', '21Shares Hyperliquid Staking ETP',                'no_invstg'),  # Krypto-ETN (CH), einzelner Basiswert; gilt für HYPEEUR und HYPEUSD
     'US74347G4405': ('BITO', 'ProShares Bitcoin Strategy ETF',                  'sonstiger_fonds'),  # Investment Company Act 1940, BTC-Futures + Treasuries → InvStG
+    'US92864M3016': ('BITX', '2x Bitcoin ETF (Volatility Shares)',              'sonstiger_fonds'),  # Investment Company Act 1940 (nicht VS Trust); BTC-Futures → InvStG
 
     # --- ETNs (Schuldverschreibungen, kein Fonds) ---
     'US06748M1962': ('VXX',  'iPath Series B S&P 500 VIX Short-Term Futures ETN', 'no_invstg'),  # ETN = Inhaberschuldverschreibung
@@ -792,6 +793,18 @@ PRODUCT_CLASSIFICATION_EVIDENCE['LU0290358497'] = _evidence(
     'Swap-basierter €STR-Overnight-Index; keine >50-%-Kapitalbeteiligungsquote',
     'https://etf.dws.com/download/asset/21148431-c688-4992-b674-a8c122ec6de2',
 )
+
+PRODUCT_CLASSIFICATION_EVIDENCE['US92864M3016'] = {
+    **_evidence(
+        'sonstiger_fonds',
+        'US-Registered-Investment-Company-Fonds (Volatility Shares Trust)',
+        'mindestens 80 % Bitcoin-bezogene Instrumente, vor allem Futures; '
+        'keine >50-%-Kapitalbeteiligungsquote',
+        'https://www.sec.gov/Archives/edgar/data/1884021/000121390026072183/'
+        'ea0295205-01_485bpos.htm',
+    ),
+    'as_of': '2026-12-22',
+}
 
 for _isin, _source in {
     'US91232N2071': 'https://www.sec.gov/Archives/edgar/data/1327068/000110465926021501/uso-20251231x10k.htm',

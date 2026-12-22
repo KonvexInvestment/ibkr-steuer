@@ -17,6 +17,12 @@ Die Entscheidungen sind:
   § 1 Abs. 2 InvStG i.V.m. § 1 Abs. 1 KAGB. Mangels verbindlicher
   Kapitalbeteiligungsquote sind sie `sonstiger_fonds` mit 0 %
   Teilfreistellung.
+- BITX (Volatility Shares Trust, ergänzt am 22. Dezember 2026) ist nach dem
+  Investment Company Act von 1940 registriert und legt mindestens 80 % in
+  Bitcoin-bezogenen Instrumenten an, vor allem Futures
+  ([Prospekt vom 26.06.2026](https://www.sec.gov/Archives/edgar/data/1884021/000121390026072183/ea0295205-01_485bpos.htm)).
+  Ohne Kapitalbeteiligungsquote ist der Fonds `sonstiger_fonds`. SVIX gehört
+  zum VS Trust, einem anderen Emittenten.
 - Registered Closed-End Funds sind ebenfalls Investmentfonds. BXMX, ETB und
   EXG sind wegen ihrer verbindlichen 80-%-Stammaktienpolitik `aktienfonds`.
   Die übrigen geprüften CEFs sind `sonstiger_fonds`, weil ihre maßgeblichen

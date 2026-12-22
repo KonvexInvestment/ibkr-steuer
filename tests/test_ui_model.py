@@ -624,32 +624,63 @@ def make_kap_inv_with_unknown():
         'etf_by_isin': {
             'XX0000000001': {
                 'ticker': 'FAKE', 'gain': 100.0, 'loss': -50.0, 'div': 20.0,
-                'gain_taxable': 100.0, 'loss_taxable': -50.0,
-                'div_taxable': 20.0, 'tfs_rate': 0.0, 'wht': 3.0,
+                # Unbestätigt: Der Core setzt Satz 0.0 und zählt nichts mit.
+                'gain_taxable': 0.0, 'loss_taxable': 0.0,
+                'div_taxable': 0.0, 'tfs_rate': 0.0, 'wht': 3.0,
             },
         },
         'etf_unknown_isins': ['XX0000000001'],
-        'etf_net_taxable_eur': 70.0,
+        'etf_net_taxable_eur': 0.0,
         'etf_wht_eur': 3.0,
     }
 
 
 def test_apply_etf_overrides_math_and_unconfirmed():
     kap_inv = make_kap_inv_with_unknown()
-    fx_by_isin = {'XX0000000001': {'raw_delta': 10.0, 'taxable_delta': 10.0}}
+    fx_by_isin = {'XX0000000001': {'raw_delta': 10.0, 'taxable_delta': 0.0}}
+    # Rohwerte 100 - 50 + 20 = 70, Tageskurs 10. Vorher zählt nichts mit,
+    # nach der Bestätigung der steuerpflichtige Anteil, auch bei 0 %.
+    for tfs, net, tageskurs in ((0.30, 56.0, 7.0), (0.0, 80.0, 10.0)):
+        confirmed = ui_model.apply_etf_overrides(
+            kap_inv, fx_by_isin, {'XX0000000001': tfs}, tageskurs_active=True)
+        assert abs(confirmed['net_taxable_delta'] - net) < 1e-9, tfs
+        assert abs(confirmed['tageskurs_taxable_delta'] - tageskurs) < 1e-9
     result = ui_model.apply_etf_overrides(
         kap_inv, fx_by_isin, {'XX0000000001': 0.30}, tageskurs_active=True)
     assert result['unconfirmed_unknown_isins'] == []
-    # Deltas: G/V/Div je *0.7 minus alt + Tageskurs 7-10
-    expected = (70.0 - 100.0) + (-35.0 + 50.0) + (14.0 - 20.0) + (7.0 - 10.0)
-    assert abs(result['net_taxable_delta'] - expected) < 1e-9
-    assert abs(result['tageskurs_taxable_delta'] - (-3.0)) < 1e-9
     entry = result['kap_inv']['etf_by_isin']['XX0000000001']
     assert entry['classification'] == 'aktienfonds'
     assert abs(entry['gain_taxable'] - 70.0) < 1e-9
     # Ohne Bestaetigung bleibt die ISIN offen
     result2 = ui_model.apply_etf_overrides(kap_inv, fx_by_isin, {}, True)
     assert result2['unconfirmed_unknown_isins'] == ['XX0000000001']
+
+
+def test_confirmed_zero_rate_fund_in_final_and_form():
+    # Gewinn 100, Verlust -50, Ausschüttung 20, Tageskurs 10. Bestätigt mit
+    # 0 % zählt alles genau einmal und steht in den Zeilen sonstiger Fonds.
+    isin = 'XX0000000001'
+    report = make_report(
+        kap_inv=make_kap_inv_with_unknown(),
+        fx_correction_total=10.0,
+        fx_correction_by_topf={'KAP-INV': 10.0},
+        fx_correction_kap_inv_taxable=0.0,
+        fx_correction_kap_inv_by_isin={
+            isin: {'raw_delta': 10.0, 'taxable_delta': 0.0}},
+    )
+    results = {}
+    for name, overrides in (('offen', {}), ('bestätigt', {isin: 0.0})):
+        vm = ui_model.build_view_model(report, [], {
+            'toggles': ui_model.default_toggles(),
+            'etf_overrides': overrides, 'dba_beta_enabled': False,
+        }, {})
+        results[name] = (
+            vm['final']['etf_net_taxable'],
+            vm['final']['tageskurs_kapinv_corr'],
+            {line['line']: line['amount_raw_eur'] for line in vm['kap_inv_form']['lines']},
+        )
+    assert results['offen'] == (0, 0, {}), results
+    assert results['bestätigt'] == (80.0, 10.0, {8: 20.0, 26: 60.0}), results
 
 
 def test_recalc_wht_per_account_sums_per_pool():
