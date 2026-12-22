@@ -23,6 +23,18 @@ Die Entscheidungen sind:
   ([Prospekt vom 26.06.2026](https://www.sec.gov/Archives/edgar/data/1884021/000121390026072183/ea0295205-01_485bpos.htm)).
   Ohne Kapitalbeteiligungsquote ist der Fonds `sonstiger_fonds`. SVIX gehört
   zum VS Trust, einem anderen Emittenten.
+- BITO trägt seit dem Reverse-Split 1:2 am 19. November 2026 die ISIN
+  US74350X4051 statt US74347G4405
+  ([ProShares-Mitteilung](https://www.proshares.com/press-releases/proshares-announces-share-splits)).
+  Fonds und Einordnung bleiben gleich; der Katalog führt beide Kennnummern.
+- TSLL und YMAX (ergänzt am 22. Dezember 2026) sind `sonstiger_fonds`. Bei TSLL
+  gilt die 80-%-Anlagequote für TSLA-Aktien und Derivate zusammen
+  ([Kurzprospekt vom 02.04.2024](https://www.sec.gov/Archives/edgar/data/1424958/000119312524083681/d823444d497k.htm)).
+  YMAX ist ein Dachfonds, dessen Zielfonds überwiegend Optionen und
+  US-Staatsanleihen einsetzen; einzelne halten Aktien direkt. Die 80-%-Quote
+  des Prospekts gilt für diese Zielfonds, eine Mindestquote für
+  Kapitalbeteiligungen (§ 2 Abs. 8 InvStG) enthält er nicht
+  ([Prospekt vom 27.02.2026, ergänzt am 18.06.2026](https://www.sec.gov/Archives/edgar/data/0001924868/000199937126013072/yieldmax-497_061826.htm)).
 - Registered Closed-End Funds sind ebenfalls Investmentfonds. BXMX, ETB und
   EXG sind wegen ihrer verbindlichen 80-%-Stammaktienpolitik `aktienfonds`.
   Die übrigen geprüften CEFs sind `sonstiger_fonds`, weil ihre maßgeblichen
