@@ -729,6 +729,12 @@ def full_trigger_report():
                                     'lots_without_closing_execution': 2},
             'corporate_actions_coverage': {
                 'section_missing': 1, 'stock_assignments_without_section': 2},
+            'funds_gaps': [
+                {'account_id': 'U2', 'from_date': '2025-01-01',
+                 'to_date': '2025-12-31', 'currency': 'USD',
+                 'cash_report': 'complete', 'dividends': 1200.5,
+                 'interest': 30.0, 'withholding_tax': -150.0,
+                 'transaction_tax': 0.0, 'cfd_charges': 0.0}],
             'fx_rate_parse_failures': {'funds': 1, 'trades': 0},
             'occ_rename_matches': [{'sell_symbol': 'MMM', 'sell_date': 'x',
                                     'close_symbol': 'MMM1', 'close_date': 'y',
@@ -809,7 +815,7 @@ NOTICE_REGISTRY = {
     'stillhalter_corrections_dropped', 'stillhalter_open_short',
     'future_assignment_corrections', 'closed_lots_missing',
     'closing_execution_unlinked', 'corporate_actions_missing',
-    'tageskurs_kaufkurs_ersatz', 'prior_year_withholding', 'withholding_refund_surplus',
+    'funds_section_missing', 'tageskurs_kaufkurs_ersatz', 'prior_year_withholding', 'withholding_refund_surplus',
     'withholding_year_unresolved',
     'option_transfers', 'option_transfer_source_missing',
     'option_transfer_estimated', 'option_transfer_lot_unmatched',

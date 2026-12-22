@@ -6697,6 +6697,28 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     all_funds = load_csv(os.path.join(ib_tax_dir, 'statement_of_funds.csv'))
     funds, funds_duplicates = _dedupe_funds(all_funds)
     print(f"Loaded {len(all_funds)} fund rows. Removed {funds_duplicates} duplicates. Unique funds: {len(funds)}")
+    # Exporte ohne Statement of Funds (extract_ibkr_data.funds_gap): Nur dort
+    # stehen Dividenden, Zinsen, Quellensteuer und Transaktionssteuern
+    # einzeln. Die Summen aus dem Cash Report (Basiswährung) belegen die
+    # Lücke im Prüffall 'funds_section_missing'. Sie werden nicht verrechnet:
+    # Ohne Einzelbuchung fehlen Tageskurs, Fondszuordnung und die Trennung
+    # von Haben- und Sollzinsen.
+    funds_gaps = [
+        {
+            'account_id': row.get('accountId', ''),
+            'from_date': row.get('fromDate', ''),
+            'to_date': row.get('toDate', ''),
+            'currency': row.get('currency', ''),
+            'cash_report': row.get('cash_report', ''),
+            **{key: safe_float(row.get(key)) for key in (
+                'dividends', 'interest', 'withholding_tax',
+                'transaction_tax', 'cfd_charges')},
+        }
+        for row in load_csv(os.path.join(ib_tax_dir, 'funds_gaps.csv'))
+    ]
+    if funds_gaps:
+        print(f"WARNUNG: {len(funds_gaps)} Export(e) ohne Statement of Funds: "
+              "Dividenden, Zinsen und Quellensteuer fehlen im Ergebnis.")
     
     # 2. Build Exchange Rates (USD -> EUR) — only needed for USD-based accounts
     usd_to_eur_rates = {}
@@ -11456,6 +11478,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # Andienung und Verkauf nicht erkennbar (Notice
             # corporate_actions_missing).
             "corporate_actions_coverage": corporate_actions_coverage,
+            # Exporte ohne Statement of Funds (Notice funds_section_missing).
+            "funds_gaps": funds_gaps,
             "unhandled_activity_codes": sorted(
                 unhandled_activity_codes.values(), key=lambda e: e['code']
             ),

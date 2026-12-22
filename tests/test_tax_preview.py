@@ -55,6 +55,7 @@ def sample_xml(rows, account='DEMO', start='2026-01-01', end=END, trades=True):
                               accountId=account, fromDate=start, toDate=end)
     ET.SubElement(statement, 'AccountInformation', accountId=account, currency='EUR')
     executions = ET.SubElement(statement, 'Trades')
+    ET.SubElement(statement, 'StmtFunds')  # selected, nothing booked
     positions = ET.SubElement(statement, 'OpenPositions')
     for row in rows:
         ET.SubElement(positions, 'OpenPosition', row)

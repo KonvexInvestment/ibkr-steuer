@@ -163,6 +163,75 @@ def corporate_actions_section(root):
         else 'missing'
 
 
+# Bookings that only StmtFunds itemizes, as totals of the CashReport
+# (BASE_SUMMARY row, base currency). In the real exports that have both
+# sections the totals equal the StmtFunds rows; transactionTax also contains
+# the tax booked inside the trades (Trade.taxes).
+CASH_REPORT_GROUPS = {
+    'dividends': ('dividends', 'paymentInLieu'),
+    'interest': ('brokerInterest', 'bondInterest', 'insuredDepositInterest'),
+    'withholding_tax': ('withholdingTax', 'withholding871m'),
+    'transaction_tax': ('transactionTax',),
+    'cfd_charges': ('cfdCharges',),
+}
+FUNDS_GAPS_CSV = 'funds_gaps.csv'
+FUNDS_GAP_FIELDS = ['accountId', 'fromDate', 'toDate', 'currency',
+                    'cash_report', *CASH_REPORT_GROUPS]
+
+
+def funds_gap(root, base_currency):
+    """Row for funds_gaps.csv if the export lacks its cash bookings, else None.
+
+    Without StmtFunds, dividends, interest and withholding tax are missing
+    from the result. No gap: the section has rows, or the CashReport proves
+    that nothing was booked, or the section was selected and is empty while
+    no CashReport amount contradicts it. ``cash_report`` is 'complete',
+    'partial' (fields not selected) or 'missing'.
+    """
+    stmt = root.find('.//FlexStatement')
+    scope = stmt if stmt is not None else root
+    funds = scope.find('.//StmtFunds')
+    if funds is not None and len(funds):
+        return None
+    summary = next((row for row in scope.iter('CashReportCurrency')
+                    if row.get('currency') == 'BASE_SUMMARY'), None)
+    values = summary.attrib if summary is not None else {}
+    fields = [f for group in CASH_REPORT_GROUPS.values() for f in group]
+    if not any(values.get(f) for f in fields):
+        state = 'missing'
+    elif all(values.get(f) for f in fields):
+        state = 'complete'
+    else:
+        state = 'partial'
+    amounts = {f: float(values.get(f) or 0) for f in fields}
+    if amounts['transactionTax']:
+        # Tax inside a trade is part of its result and not missing.
+        amounts['transactionTax'] -= sum(
+            float(row.get('taxes') or 0) * float(row.get('fxRateToBase') or 1)
+            for row in scope.iter('Trade')
+            if row.get('levelOfDetail', '') in ('', 'EXECUTION'))
+    totals = {key: sum(amounts[f] for f in group)
+              for key, group in CASH_REPORT_GROUPS.items()}
+    booked = any(abs(amount) >= 0.005 for amount in amounts.values())
+    if not booked and (funds is not None or state == 'complete'):
+        return None
+    from_date, to_date = get_statement_period(stmt)
+    return {
+        'accountId': stmt.get('accountId', '') if stmt is not None else '',
+        'fromDate': from_date, 'toDate': to_date, 'currency': base_currency,
+        'cash_report': state, **{k: str(v) for k, v in totals.items()},
+    }
+
+
+def write_funds_gaps(output_dir, gaps):
+    """Schreibt funds_gaps.csv immer, auch leer: kein Rest im Ordner."""
+    path = os.path.join(output_dir, FUNDS_GAPS_CSV)
+    with open(path, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.DictWriter(f, fieldnames=FUNDS_GAP_FIELDS)
+        writer.writeheader()
+        writer.writerows(gap for gap in gaps if gap)
+
+
 def closing_transaction_id(lot, execution):
     """transactionID der Ausführung, die ein CLOSED_LOT schließt.
 
@@ -873,6 +942,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
     tax_year = None
     acct_data = None
     ca_section_missing = False
+    funds_gaps = []
     fx_trans_count = 0
     statement_periods = []
     documents_seen = set()
@@ -913,6 +983,7 @@ def extract_quarterly_xmls(xml_files, output_dir):
         validate_trade_fields(root, os.path.basename(xml_path))
         if corporate_actions_section(root) == 'missing':
             ca_section_missing = True
+        funds_gaps.append(funds_gap(root, info['currency']))
         if acct_data is not None and info['currency'] != base_curr:
             raise FlexExportError(
                 "Unterschiedliche Basiswährungen im selben Steuerjahr: "
@@ -1200,6 +1271,8 @@ def extract_quarterly_xmls(xml_files, output_dir):
             writer.writerows(deduped_conv)
         print(f"  Saved {len(deduped_conv)} merged ConversionRates")
 
+    write_funds_gaps(output_dir, funds_gaps)
+
     # AccountInfo
     if acct_data:
         acct_data['tax_year'] = tax_year or ''
@@ -1480,6 +1553,7 @@ def parse_ibkr_xml(xml_file_path, output_dir):
         writer.writeheader()
         writer.writerow(acct_data)
     print(f"Saved account info (base currency: {acct_data.get('currency', '?')}) to {acct_path}")
+    write_funds_gaps(output_dir, [funds_gap(root, base_curr)])
     write_option_transfers(
         output_dir, merge_option_transfers([extract_option_transfers_from_root(root)]))
 
