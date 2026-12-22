@@ -710,6 +710,9 @@ def full_trigger_report():
                 {'symbol': 'BBB', 'type': 'cross_year'},
             ],
             'zufluss_unmatched': [{'symbol': 'CCC'}],
+            'prior_openings_from_lots': [
+                {'open_date': '2023-05-02', 'premium_eur': 1234.5,
+                 'fx_source': 'substitute', 'fx_day': '2025-01-02'}],
             'option_close_open_unresolved': [
                 {'symbol': 'RUTW 260227P02470000', 'date': '2025-12-26'}],
             'unrouted_asset_categories': [
@@ -798,7 +801,8 @@ def full_trigger_context():
 
 NOTICE_REGISTRY = {
     'stillhalter_unmatched', 'stillhalter_prior_lot_unmatched',
-    'zufluss_unmatched', 'zufluss_off', 'option_close_open_unresolved',
+    'zufluss_unmatched', 'prior_openings_from_lots', 'zufluss_off',
+    'option_close_open_unresolved',
     'unrouted_asset_categories',
     'unhandled_activity_codes', 'partnership_included_topf2',
     'no_invstg_manual_assignment',

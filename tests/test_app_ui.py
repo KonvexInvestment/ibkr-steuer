@@ -964,6 +964,34 @@ PRIOR_SHORT_CLOSE = """
 """
 
 
+def test_prior_year_short_without_prior_year_xml():
+    """Nur das Steuerjahr hochgeladen: Das Closed Lot belegt den Vorjahres-
+    Short (Prämie 199 EUR). Zeile 19 = -51 EUR, ein normaler Prüffall."""
+    lot = ('<Trade accountId="U123" assetCategory="OPT" conid="123" '
+           'underlyingSymbol="SYN" symbol="SYN 251219P00100000" strike="100" '
+           'putCall="P" expiry="2025-12-19" currency="EUR" transactionID="o1" '
+           'closingTransactionID="c1" reportDate="2025-02-10" tradeDate="2025-02-10" '
+           'dateTime="2025-02-10 10:00:00" openDateTime="2024-11-05 10:00:00" '
+           'buySell="BUY" openCloseIndicator="C" quantity="-1" cost="-199" '
+           'fifoPnlRealized="148" fxRateToBase="1" multiplier="100" '
+           'levelOfDetail="CLOSED_LOT" />')
+    dataset = make_dataset([("main_2025.xml", make_xml(
+        body=PRIOR_SHORT_CLOSE.replace('</Trades>', lot + '</Trades>')))])
+    at = run_app(dataset, nav='prueffaelle')
+    assert_no_exception(at, "Vorjahres-Short aus Closed Lot")
+    report = at.session_state['snapshot']['payload']['merged']
+    values = ui_model.build_final_values(report, ui_model.effective_toggles(
+        ui_model.default_toggles(), ui_model.toggle_availability(report)))
+    assert abs(values['zeile_19'] + 51) < 1e-9, values['zeile_19']
+    text = "\n".join(m.value for m in at.markdown)
+    assert 'Vorjahres-Shorts ohne Vorjahres-XML zugeordnet' in text
+    assert 'Glattstellung ohne Eröffnungs-Verkauf' not in text
+
+    at = run_app(dataset, nav='rechenwege')
+    assert_no_exception(at, "Rechenwege")
+    assert '2024 (laut Closed Lot)' in "\n".join(m.value for m in at.markdown)
+
+
 def test_zufluss_toggle_covers_prior_year_closings():
     """Vorjahres-Short (Prämie 199 EUR) im Steuerjahr zurückgekauft (IBKR-PnL
     148 EUR). An: nur der Rückkauf zählt, Zeile 19 = -51 EUR. Aus: die
@@ -1683,6 +1711,7 @@ if __name__ == '__main__':
         test_transferred_assigned_stock_is_a_review_case,
         test_partnership_trade_is_included_in_topf2_with_notice_and_export,
         test_future_option_assignment_is_transparent_in_ui,
+        test_prior_year_short_without_prior_year_xml,
         test_zufluss_toggle_covers_prior_year_closings,
         test_transaction_tax_daily_aggregate_is_transparent_in_ui,
         test_stock_split_assignment_is_transparent_in_ui,

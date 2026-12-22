@@ -443,6 +443,63 @@ class PreviewTests(unittest.TestCase):
         ctx = tax_preview.build_context({'A': [first, second]}, [none])
         self.assertFalse([w for w in ctx['warnings'] if 'nicht im Export' in w])
 
+    def test_long_from_earlier_year_uses_its_lot_rows(self):
+        # Kauf im Vorjahr ohne dessen XML: Kauftag und Kosten stehen in den
+        # LOT-Zeilen, USD wird zum EZB-Kurs des Kauftags umgerechnet.
+        import calculate_tax_report as ct
+        from datetime import date
+        usd = dict(currency='USD', fxRateToBase='0.80')
+        row = dict(option(5, 90, 'C', 2, 12, 2600, 'ABC'), **usd)
+        def lot(cost, day):
+            return dict(row, levelOfDetail='LOT', position='1',
+                        costBasisMoney=str(cost), openDateTime=f'{day} 10:00:00')
+        days = ('2025-10-14', '2025-11-04')
+        lots = [lot(1200, days[0]), lot(1400, days[1])]
+        ctx = context([row] + lots)
+        group, = ctx['groups']
+        ecb = ct.fetch_ecb_rates(2025)
+        cost_eur = sum(cost * ecb[date.fromisoformat(day)]
+                       for cost, day in zip((1200, 1400), days))
+        self.assertAlmostEqual(group['delta'], 2400 * 0.80 - cost_eur, places=6)
+        self.assertTrue(any('ohne Kauf im Export' in w and 'EZB-Referenzkurs' in w
+                            for w in ctx['warnings']))
+        # Mit dem Tageskurs im Export braucht es keinen Vorbehalt.
+        rated = dict(period([row] + lots), rates=[
+            dict(reportDate=day, fromCurrency='USD', toCurrency='EUR', rate='0.85')
+            for day in days])
+        ctx = tax_preview.build_context({'A': [rated]}, [audit([row])])
+        self.assertAlmostEqual(ctx['groups'][0]['delta'], 2400 * 0.80 - 2600 * 0.85,
+                               places=6)
+        self.assertFalse(any('ohne Kauf im Export' in w for w in ctx['warnings']))
+        # Der Kurs kann auch aus einem Konto außerhalb des Steuerjahres kommen.
+        other = dict(rated, open_options=[])
+        plain = period([row] + lots)
+        ctx = tax_preview.build_context(
+            {'A': [plain]}, [audit([row])], {'A': [plain], 'B': [other]})
+        self.assertAlmostEqual(ctx['groups'][0]['delta'], 2400 * 0.80 - 2600 * 0.85,
+                               places=6)
+        # USD-Basis: USD/EUR des Kauftags aus den ConversionRates.
+        dollar = dict(period([dict(row, fxRateToBase='1'),
+                              *(dict(part, fxRateToBase='1') for part in lots)]),
+                      currency='USD', rates=[
+            dict(reportDate=day, fromCurrency='EUR', toCurrency='USD', rate=str(1 / rate))
+            for day, rate in ((days[0], 0.85), (days[1], 0.85), (END, 0.80))])
+        ctx = tax_preview.build_context({'A': [dollar]}, [audit([row])])
+        self.assertAlmostEqual(ctx['groups'][0]['delta'], 2400 * 0.80 - 2600 * 0.85,
+                               places=6)
+        # Ein belegter Kauf geht vor, unvollständige Lots zählen nicht.
+        report = audit([row])
+        report['audit']['long_option_bases'] = [dict(
+            category='OPT', conid='5', currency='USD', quantity=2, cost=2600,
+            cost_eur=2000, date='2026-01-05')]
+        self.assertAlmostEqual(context([row] + lots, report)['groups'][0]['delta'],
+                               2400 * 0.80 - 2000, places=6)
+        for broken in (lots[:1], [lots[0], dict(lots[1], openDateTime='')],
+                       [lots[0], dict(lots[1], costBasisMoney='1300')]):
+            ctx = context([row] + broken)
+            self.assertEqual(ctx['groups'], [])
+            self.assertIn('Kaufkosten oder Kaufkurs nicht belegt', ctx['issues'][0])
+
     def test_option_short_sales_from_executions(self):
         root = ET.fromstring(sample_xml(box()))
         statement = root.find('.//FlexStatement')
