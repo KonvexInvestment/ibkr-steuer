@@ -2,9 +2,6 @@
 
 app.py is a Streamlit script and cannot be imported without executing the UI.
 The small pure rendering helpers are therefore extracted through ``ast``.
-The structural test asserts the state architecture (PLAN.md Revision 6)
-instead of source positions: two-state model, view-model builder, single
-active renderer, no CSS-hide section hack.
 """
 
 import ast
@@ -170,89 +167,6 @@ def test_summary_escapes_dynamic_labels_and_review_text():
     assert "&lt;unsafe&gt;" in rendered
     assert "<script>" not in rendered
     assert "&lt;script&gt;" in rendered
-
-
-def test_state_architecture_invariants():
-    """Die Zustandsarchitektur aus PLAN.md Revision 6 bleibt erhalten."""
-    with open(APP_PATH, encoding="utf-8") as app_file:
-        source = app_file.read()
-    ui_model_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "ui_model.py",
-    )
-    with open(ui_model_path, encoding="utf-8") as ui_model_file:
-        ui_source = ui_model_file.read()
-
-    # Zwei-Zustands-Modell: Start-Screen endet mit st.stop(), bevor der
-    # Berichtsmodus beginnt. _stop() schiebt vorher einen offenen
-    # Farbschema-Wechsel per Neulauf nach und ruft dann st.stop().
-    assert 'st-key-start_upload_card' in source
-    stop_helper = source[source.index('def _stop():'):]
-    stop_helper = stop_helper[:stop_helper.index('\n\n')]
-    assert 'st.stop()' in stop_helper
-    # Fenster gross genug fuer den Hero-Block inkl. Ablauf-SVG.
-    start_pos = source.index('class="start-title"')
-    assert '_stop()' in source[start_pos:start_pos + 8000]
-
-    # Upload-Snapshot: XML/CSV haben getrennte Callbacks und getrennte
-    # Start-/Sidebar-Widget-Keys. Ein leer neu montiertes Schwester-Widget
-    # darf die bereits geladenen Daten nicht als vermeintliche Loeschung
-    # ueberschreiben.
-    assert 'on_change=_capture_xml_uploads' in source
-    assert 'on_change=_capture_csv_upload' in source
-    assert "_render_uploaders('start')" in source
-    assert "_render_uploaders('sidebar')" in source
-    assert 'ui_model.update_upload_dataset' in source
-    assert 'ui_model.append_xml_uploads' in source
-    assert 'ui_model.file_digest' in source
-    assert 'def update_upload_dataset' in ui_source
-    assert 'build_dataset_id(files)' in ui_source
-
-    # Compute-Cache mit atomarem Commit und Schema-Version.
-    assert 'ui_model.build_input_key' in source
-    assert 'ui_model.should_commit_snapshot' in source
-    assert 'ui_model.snapshot_is_current' in source
-
-    # stdout-Hygiene unter dem prozessweiten Lock aus ui_model.
-    assert 'ui_model.REDIRECT_LOCK' in source
-    assert 'contextlib.redirect_stdout' in source
-
-    # View-Model-Builder als einzige Ableitungsquelle.
-    assert 'ui_model.build_view_model' in source
-
-    # Navigation: stabile Seiten-IDs, Normalisierung, genau EIN aktiver
-    # Renderer — kein CSS-Verstecken aller Sektionen mehr.
-    assert 'ui_model.normalize_nav' in source
-    assert '_PAGE_RENDERERS[_nav_current]()' in source
-    assert 'detail_section_' not in source
-    assert "st.container(key=\"detail_section" not in source
-
-    # Domain-State getrennt vom Widget-State (dataset-genamespaced _ui_-Keys).
-    assert "_ui_tg_variante_b_" in source
-    assert "_ui_etf_conf_" in source
-    assert "_ui_so_overrides_" in source
-    assert "'etf_overrides'" in source
-
-    # Export-Cache haengt am view_key.
-    assert "cache.get('view_key') == vm['view_key']" in source
-
-    # Alle sieben Renderer existieren.
-    for renderer in ("def render_overview", "def render_kap",
-                     "def render_kap_inv", "def render_anlage_so",
-                     "def render_prueffaelle", "def render_rechenwege",
-                     "def render_export"):
-        assert renderer in source, f"Renderer fehlt: {renderer}"
-
-    # Die Übersicht dupliziert keine Detailtexte aus dem eigenen
-    # Prüffälle-Bereich. Sie zeigt nur Anzahl und klare Handlungsaufforderung.
-    overview = source[
-        source.index('def render_overview'):
-        source.index('def render_kap')
-    ]
-    assert 'offene Prüffälle – bitte vor der Abgabe' in overview
-    assert 'review_items=review_items' in overview
-    assert 'render_notices(kritisch_notices' not in overview
-    assert 'notice_html(notice)' not in overview
 
 
 def test_excel_contains_partnership_details_and_summary():

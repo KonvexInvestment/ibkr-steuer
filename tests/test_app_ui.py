@@ -140,13 +140,6 @@ def test_start_screen_without_dataset():
     assert all(button.label != "Beispielbericht ansehen" for button in at.button)
 
 
-def test_stlite_bundle_includes_date_normalizer():
-    with open(INDEX_PATH, encoding='utf-8') as handle:
-        index_html = handle.read()
-    assert '"ibkr_dates.py": { url: "./ibkr_dates.py" }' in index_html
-    assert '"tax_preview.py": { url: "./tax_preview.py" }' in index_html
-
-
 def test_preview_comparison_navigation_and_provisional_exports():
     import io
     from openpyxl import load_workbook

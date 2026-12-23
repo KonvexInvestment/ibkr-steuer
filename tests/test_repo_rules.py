@@ -1,7 +1,8 @@
-"""Texte der Oberfläche, der Exporte und der Fehlermeldungen enthalten keine
-Em-Dashes."""
+"""Regeln für das ganze Repo: keine Em-Dashes in Texten für Nutzer, und die
+Web-Fassung lädt jedes Modul der App."""
 import ast
 import os
+import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EM_DASH = '\u2014'
@@ -64,3 +65,26 @@ def test_em_dash_check_detects_violations():
         f'    raise ValueError(f"Fehler {{x}} {EM_DASH} verboten")\n')
     assert _violations('app.py', tree) == [3, 4]
     assert _violations('calculate_tax_report.py', tree) == [4]
+
+
+def test_web_version_mounts_exactly_the_modules_of_the_app():
+    """Fehlt ein Modul in index.html, bricht nur die Web-Fassung."""
+    with open(os.path.join(ROOT, 'index.html'), encoding='utf-8') as handle:
+        mounts = re.findall(r'"([^"]+)": \{ url: "\./([^"]+)" \}', handle.read())
+    assert mounts and all(
+        name == url and os.path.exists(os.path.join(ROOT, url))
+        for name, url in mounts), mounts
+    needed, queue = set(), ['app']
+    while queue:
+        module = queue.pop()
+        if module in needed or not os.path.exists(
+                os.path.join(ROOT, f'{module}.py')):
+            continue
+        needed.add(module)
+        for node in ast.walk(_parse(f'{module}.py')):
+            if isinstance(node, ast.Import):
+                queue += [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                queue.append(node.module)
+    assert {f'{module}.py' for module in needed} == {
+        name for name, _ in mounts if name.endswith('.py')}
