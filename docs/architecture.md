@@ -202,4 +202,4 @@ Trade rows without a nonempty `tradeID` must retain their multiplicity: identica
 
 ## Other modules and folders
 
-`etf_classification.py` maintains the InvStG fund classification table (Teilfreistellung rates) and documented treaty withholding-tax rates; `ecb_rates.py` and helper scripts provide FX, audit, and comparison utilities.
+`etf_classification.py` maintains the InvStG fund classification table (Teilfreistellung rates) and documented treaty withholding-tax rates; `ecb_rates.py` holds the static ECB reference rates for USD.

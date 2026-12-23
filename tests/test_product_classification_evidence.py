@@ -11,15 +11,12 @@ from etf_classification import (
     CLASSIFICATION_CATALOG_AS_OF,
     ETF_CLASSIFICATION,
     ETF_CLASSIFICATION_REVIEW,
-    IDENTIFIER_PRIMARY_SOURCES,
-    ISIN_CORRECTIONS,
     PRODUCT_CLASSIFICATION_EVIDENCE,
     classification_catalog_to_csv,
     get_classification,
     get_classification_catalog,
     get_foreign_tax_treaty_rate,
     get_routing_classification,
-    is_investment_fund,
     is_valid_isin,
 )
 
@@ -66,14 +63,6 @@ EXPECTED_DERIVATIVE_FUNDS = {
 def test_active_table_contains_only_valid_current_isins():
     assert ETF_CLASSIFICATION_REVIEW == {}
     assert all(is_valid_isin(isin) for isin in ETF_CLASSIFICATION)
-    assert len(ISIN_CORRECTIONS) == 70
-    for old_isin, (ticker, current_isin, source_key) in ISIN_CORRECTIONS.items():
-        assert old_isin not in ETF_CLASSIFICATION
-        assert is_valid_isin(current_isin)
-        assert current_isin in ETF_CLASSIFICATION
-        assert ETF_CLASSIFICATION[current_isin][0] == ticker
-        assert source_key in IDENTIFIER_PRIMARY_SOURCES
-        assert IDENTIFIER_PRIMARY_SOURCES[source_key].startswith("https://")
 
 
 def test_every_resolved_legal_case_has_consistent_primary_evidence():
@@ -104,20 +93,17 @@ def test_closed_end_fund_quota_decisions_are_product_specific():
     for isin in EXPECTED_CEF_OTHER:
         assert get_classification(isin) == "sonstiger_fonds"
         assert ">50" in PRODUCT_CLASSIFICATION_EVIDENCE[isin]["quota_basis"]
-    assert all(is_investment_fund(isin) for isin in EXPECTED_CEF_EQUITY | EXPECTED_CEF_OTHER)
 
 
 def test_trusts_are_funds_but_do_not_get_unproved_dba_dividend_cap():
     for isin in EXPECTED_TRUST_OTHER:
         assert get_classification(isin) == "sonstiger_fonds"
-        assert is_investment_fund(isin)
         assert get_foreign_tax_treaty_rate(isin) is None
 
 
 def test_partnership_and_equity_quota_outcomes_are_final_routes():
     for isin in EXPECTED_PARTNERSHIPS:
         assert get_classification(isin) == "personengesellschaft"
-        assert not is_investment_fund(isin)
     for isin in EXPECTED_COVERED_CALL_EQUITY:
         assert get_classification(isin) == "aktienfonds"
         assert "ELNs" in PRODUCT_CLASSIFICATION_EVIDENCE[isin]["quota_basis"]
@@ -130,7 +116,6 @@ def test_history_only_upload_products_are_final_and_evidenced():
     for isin in EXPECTED_DERIVATIVE_FUNDS | {"US74347G4405"}:
         assert get_classification(isin) == "sonstiger_fonds", isin
     assert "Swap" in PRODUCT_CLASSIFICATION_EVIDENCE["LU0290358497"]["quota_basis"]
-    assert all(is_investment_fund(isin) for isin in EXPECTED_HISTORY_ONLY_PRODUCTS)
     catalog = {
         row["isin"]: row
         for row in get_classification_catalog(EXPECTED_HISTORY_ONLY_PRODUCTS)
@@ -247,7 +232,6 @@ def test_commodity_etcs_without_delivery_claim_are_not_funds():
             for row in get_classification_catalog(EXPECTED_NO_INVSTG_ETCS)}
     for isin in EXPECTED_NO_INVSTG_ETCS:
         assert get_classification(isin) == "no_invstg"
-        assert not is_investment_fund(isin)
         row = rows[isin]
         assert row["evidence_status"] == "product_verified"
         assert row["tax_route"] == "Anlage KAP · Topf 2"

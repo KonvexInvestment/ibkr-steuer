@@ -58,8 +58,8 @@ Die Entscheidungen sind:
   physisch hinterlegte Gold-ETCs mit individuellem Lieferanspruch bleiben
   `anlage_so`.
 
-Die exakten aktiven Kennnummern, 70 ersetzten Altkennnummern und 56
-produktspezifischen Evidenzobjekte stehen in `etf_classification.py`. Alle
+Die exakten aktiven Kennnummern und die produktspezifischen Evidenzobjekte
+stehen in `etf_classification.py`. Alle
 aktiven ISIN-Schlüssel bestehen die ISO-6166-Prüfziffer.
 
 Eine künftig erstmals auftauchende ISIN erhält keine automatische

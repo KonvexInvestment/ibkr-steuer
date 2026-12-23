@@ -12,13 +12,11 @@ from calculate_tax_report import calculate_tax, get_no_invstg_summary
 from etf_classification import (
     ETF_CLASSIFICATION,
     ETF_CLASSIFICATION_REVIEW,
-    ISIN_CORRECTIONS,
     PRODUCT_CLASSIFICATION_EVIDENCE,
     get_classification,
     get_etf_info,
     get_routing_classification,
     get_teilfreistellung,
-    is_investment_fund,
     is_valid_isin,
     requires_classification_review,
 )
@@ -113,7 +111,6 @@ def test_qyld_is_aktienfonds_with_30_percent_tfs():
     assert info["ticker"] == "QYLD"
     assert info["classification"] == "aktienfonds"
     assert get_teilfreistellung(QYLD_ISIN) == 0.30
-    assert is_investment_fund(QYLD_ISIN)
 
 
 def test_qyld_sale_and_distribution_route_to_kap_inv():
@@ -180,7 +177,6 @@ def test_qyld_sale_and_distribution_route_to_kap_inv():
 def test_gld_is_verified_other_fund_without_quarantine():
     assert get_classification(GLD_ISIN) == "sonstiger_fonds"
     assert get_teilfreistellung(GLD_ISIN) == 0.0
-    assert is_investment_fund(GLD_ISIN)
     assert not requires_classification_review(GLD_ISIN)
     info = get_etf_info(GLD_ISIN)
     assert info["ticker"] == "GLD"
@@ -191,11 +187,6 @@ def test_gld_is_verified_other_fund_without_quarantine():
 def test_active_classifications_have_valid_isins_and_audited_special_cases():
     assert all(is_valid_isin(isin) for isin in ETF_CLASSIFICATION)
     assert ETF_CLASSIFICATION_REVIEW == {}
-    assert len(ISIN_CORRECTIONS) == 70
-    assert all(
-        is_valid_isin(current_isin)
-        for _ticker, current_isin, _source in ISIN_CORRECTIONS.values()
-    )
     assert all(
         evidence["classification"] == get_classification(isin)
         for isin, evidence in PRODUCT_CLASSIFICATION_EVIDENCE.items()
@@ -203,7 +194,6 @@ def test_active_classifications_have_valid_isins_and_audited_special_cases():
     for lp_isin in ("US91232N2071", "US9123184098"):  # USO, UNG
         assert not requires_classification_review(lp_isin)
         assert get_routing_classification(lp_isin) == "personengesellschaft"
-        assert not is_investment_fund(lp_isin)
     assert get_classification("US46641Q3323") == "aktienfonds"  # JEPI
     assert get_classification("US46654Q2030") == "aktienfonds"  # JEPQ
     for other_fund in ("US74347W6012", "US74347W3530", "US9129087964"):
@@ -1091,7 +1081,6 @@ def test_wisdomtree_commodity_etcs_are_no_invstg_with_evidence():
         assert is_valid_isin(isin)
         assert get_classification(isin) == "no_invstg"
         assert get_etf_info(isin)["ticker"] == ticker
-        assert not is_investment_fund(isin)
         evidence = PRODUCT_CLASSIFICATION_EVIDENCE[isin]
         assert evidence["classification"] == "no_invstg"
         # Rn. 48 traegt die Einordnung, Rn. 57 grenzt zu § 23 EStG ab.
