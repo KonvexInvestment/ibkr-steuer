@@ -3025,6 +3025,44 @@ def _transferred_assignment_sales(closed_lots, assignments, tax_year,
     return sales
 
 
+def _suspected_prior_assignments(closed_lots, trades, assignments, tax_year,
+                                 account_id=''):
+    """Im Steuerjahr geschlossene Aktien-Lots, vermutlich aus einer Andienung,
+    deren eröffnende Ausführung in keinem Export des Kontos steht.
+
+    IBKR rechnet die Prämie einer angedienten Option in die Kostenbasis ein.
+    Ohne die Eröffnung erkennt der Rechner das nicht, die Prämie bleibt im
+    Ergebnis. Indiz ist die Buchungszeit 16:20:00 (New York): In allen echten
+    Exporten tragen sie nur Andienungen und Ausübungen, nie ein Börsen-Trade.
+    Nur ein Prüffall, keine Korrektur.
+
+    ``assignments``: Put-Andienungen der übrigen hochgeladenen Konten. Diese
+    Lots meldet _transferred_assignment_sales. Reine Funktion.
+    """
+    known = {row.get('transactionID') for row in [*trades, *assignments]
+             if row.get('transactionID')}
+    fills = {(row.get('conid'), row.get('dateTime')) for row in trades}
+    suspected = []
+    for lot in closed_lots:
+        opened = lot.get('openDateTime') or ''
+        closed = parse_date(lot.get('reportDate') or lot.get('dateTime'))
+        if (lot.get('assetCategory') != 'STK' or opened[11:19] != '16:20:00'
+                or not closed or closed.year != tax_year
+                or lot.get('transactionID') in known
+                or (lot.get('conid'), opened) in fills):
+            continue
+        suspected.append({
+            'account_id': account_id,
+            'symbol': lot.get('symbol') or '',
+            'isin': lot.get('isin') or '',
+            'open_date': opened[:10],
+            'close_date': closed.isoformat(),
+            'quantity': lot.get('quantity') or '',
+            'side': 'short' if safe_float(lot.get('cost')) < 0 else 'long',
+        })
+    return suspected
+
+
 def _split_event_summary(events):
     """Kurztext der Split-Ereignisse für Audit und Prüffälle."""
     parts = []
@@ -4587,6 +4625,28 @@ def conversion_rates_to_eur(rows, base_currency, usd_to_eur_rates=None):
     return rates
 
 
+def ecb_opening_rate(currency, day):
+    """EZB-Referenzkurs nach EUR am Tag oder bis zu sieben Tage davor.
+
+    Rückgabe ``(Kurs, Kurstag)``; ``None`` für andere Währungen als USD und
+    für Tage, die die eingebettete Tabelle (ecb_rates.py) nicht abdeckt. Nach
+    ihrem Ende gilt nicht ihr letzter Kurs: Dort gab es spätere Kurse, die
+    Tabelle kennt sie nur nicht.
+    """
+    if currency != 'USD':
+        return None
+    week = [day - timedelta(days=back) for back in range(8)]
+    ecb = {}
+    for year in {candidate.year for candidate in week}:
+        ecb.update(fetch_ecb_rates(year))
+    if not ecb or day > max(ecb):
+        return None
+    for candidate in week:
+        if ecb.get(candidate):
+            return ecb[candidate], candidate.isoformat()
+    return None
+
+
 def opening_day_rate(currency, day, eur_rates):
     """Kurs nach EUR am Eröffnungstag einer Position ohne geladene Eröffnung.
 
@@ -4606,13 +4666,9 @@ def opening_day_rate(currency, day, eur_rates):
         rate = eur_rates.get((currency, candidate.isoformat()))
         if rate and math.isfinite(rate) and rate > 0:
             return rate, 'daily', candidate.isoformat()
-    if currency == 'USD':
-        ecb = {}
-        for year in {candidate.year for candidate in week}:
-            ecb.update(fetch_ecb_rates(year))
-        for candidate in week:
-            if ecb.get(candidate):
-                return ecb[candidate], 'ecb', candidate.isoformat()
+    ecb = ecb_opening_rate(currency, day)
+    if ecb:
+        return ecb[0], 'ecb', ecb[1]
     known = [(abs((parse_date(rate_day) - day).days), rate_day, rate)
              for (rate_currency, rate_day), rate in eur_rates.items()
              if rate_currency == currency and parse_date(rate_day)
@@ -7381,9 +7437,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     _annotate_lot_split_factors(_alias_closed_lots, stock_split_index)
     # Aktien aus der Put-Andienung eines anderen Kontos (nur im Upload mit
     # mehreren Konten bekannt): Prämie steckt noch im Verkauf, Prüffall.
+    other_account_put_assignments = load_csv(
+        os.path.join(ib_tax_dir, 'other_account_put_assignments.csv'))
     transferred_assignment_sales = _transferred_assignment_sales(
-        _alias_closed_lots,
-        load_csv(os.path.join(ib_tax_dir, 'other_account_put_assignments.csv')),
+        _alias_closed_lots, other_account_put_assignments, tax_year, account_id)
+    prior_assignments_suspected = _suspected_prior_assignments(
+        _alias_closed_lots, loaded_trades, other_account_put_assignments,
         tax_year, account_id)
     # C;O-Options-Ausführungen: geschlossene Menge aus ihren Lots.
     _annotate_close_open_lot_quantities(trades, _alias_closed_lots)
@@ -11336,25 +11395,34 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 if category in ('OPT', 'FOP', 'FSFOP') else None)
             fx_open = reconstructed_rate or lookup_fx(currency, open_fx_day)
 
-            if fx_close <= 0 or fx_open <= 0:
-                continue
             # Kein Kurs vom Kauftag oder aus der Woche davor (Kaufjahr-XML
-            # fehlt): lookup_fx liefert den frühesten bzw. letzten früheren
-            # verfügbaren Kurs. Das bleibt die Näherung, wird aber als
-            # Prüffall sichtbar (Notice tageskurs_kaufkurs_ersatz). Sieben
-            # Tage decken Wochenenden und Feiertage ab.
+            # fehlt): Für USD gilt der EZB-Referenzkurs des Kauftags, wie in
+            # opening_day_rate. Sonst bleibt der Kurs aus lookup_fx, also der
+            # früheste bzw. letzte frühere verfügbare, und wird als Prüffall
+            # sichtbar (Notice tageskurs_kaufkurs_ersatz). Sieben Tage decken
+            # Wochenenden und Feiertage ab.
             open_rate_substitute_day = ''
+            open_rate_ecb_day = ''
             _open_series = fx_dates_by_currency.get(currency) or []
             _open_day = open_fx_day[:10]
-            if (_open_series and not reconstructed_rate
+            if (not reconstructed_rate
                     and _open_day not in fx_maps.get(currency, {})):
                 _idx = bisect.bisect_left(_open_series, _open_day)
-                _used_day = _open_series[max(_idx - 1, 0)]
+                _used_day = _open_series[max(_idx - 1, 0)] if _open_series else ''
                 _gap_from = parse_date(_used_day)
                 _gap_to = parse_date(_open_day)
                 if (_idx == 0 or _gap_from is None or _gap_to is None
                         or (_gap_to - _gap_from).days > 7):
-                    open_rate_substitute_day = _used_day
+                    ecb_rate = (ecb_opening_rate(currency, _gap_to)
+                                if _gap_to else None)
+                    if ecb_rate:
+                        fx_open, open_rate_ecb_day = ecb_rate
+                        ecb_rates_used = True
+                    else:
+                        open_rate_substitute_day = _used_day
+
+            if fx_close <= 0 or fx_open <= 0:
+                continue
 
             # For STK lots from put assignments, restore the same exact basis
             # adjustment already applied to the tax trade.  That is normally the
@@ -11415,7 +11483,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     cost_basis_adjustment_raw += transfer_lot_adjustment_raw
                     if abs(cost_raw) < 1e-9:
                         # Ohne Basis wirkt kein Eröffnungskurs.
-                        open_rate_substitute_day = ''
+                        open_rate_substitute_day = open_rate_ecb_day = ''
 
             delta_basis = cost_raw * (fx_close - fx_open)
             lots_processed += 1
@@ -11528,6 +11596,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'fx_close': fx_close,
                 'fx_open_date': open_fx_day,
                 'fx_open_substitute_date': open_rate_substitute_day,
+                'fx_open_ecb_date': open_rate_ecb_day,
                 'fx_close_date': close_dt,
                 'fx_booked': fx_booked if fx_booked > 0 else None,
                 'booking_rate_delta_eur': round(booking_rate_delta, 5),
@@ -12082,6 +12151,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "option_transfers_in": option_transfers_in,
             "option_transfer_assignments": option_transfer_assignments,
             "transferred_assignment_sales": transferred_assignment_sales,
+            "prior_assignments_suspected": prior_assignments_suspected,
             "transfer_premium_correction_eur": transfer_premium_correction_eur,
             "transfer_zufluss_details": transfer_zufluss_details,
             "prior_zufluss_correction_eur": prior_zufluss_correction_eur,
