@@ -2516,7 +2516,6 @@ tageskurs_kapinv_corr_raw = final.get('tageskurs_kapinv_corr_raw', 0)
 fx_results = d.get('fx_results', {}) or {}
 fx_total_gain = d.get('fx_total_gain', 0)
 fx_total_loss = d.get('fx_total_loss', 0)
-fx_mtm = d.get('fx_mtm', {}) or {}
 fx_source = d.get('fx_source', 'none')
 
 so_taxable = anlage_so.get('taxable_gain', 0) + anlage_so.get('taxable_loss', 0)
@@ -3226,7 +3225,6 @@ def _render_kap_fx_section():
         metric_card("FX Netto", fx_total_gain + fx_total_loss, "saldo"),
     ), unsafe_allow_html=True)
 
-    fx_has_neg = d.get('fx_has_negative_balance', False)
     fx_opt_a_meta = d.get('fx_option_a_meta', {}) or {}
     correction_enabled = d.get(
         'fx_margin_correction_enabled',
@@ -3243,9 +3241,6 @@ def _render_kap_fx_section():
         data.get('corrected_net', data.get('net', 0.0))
         for data in fx_results.values()))
     diff_corr_raw = corrected_total - raw_total
-    total_neg_days = max(
-        (data.get('days_negative', 0) for data in fx_results.values()),
-        default=0)
     debt_repayments = fx_opt_a_meta.get('debt_repayments', 0)
     debt_repayment_pnl = fx_opt_a_meta.get('debt_repayment_pnl', 0.0)
     corrected_gain_total = sum(
@@ -3264,22 +3259,13 @@ def _render_kap_fx_section():
     diff_loss = corrected_loss_total - raw_loss_total
 
     if (has_raw_data or has_corrected_data) and (
-            fx_has_neg or debt_repayments or abs(diff_corr_raw) > 0.01
+            debt_repayments or abs(diff_corr_raw) > 0.01
             or abs(diff_gain) > 0.01 or abs(diff_loss) > 0.01):
         comparison_label = ("gegenüber IBKR" if fx_source == 'xml'
                             else "gegenüber dem Rohwert")
         raw_label = ("IBKR-Rohwert vor Saldo-Prüfung" if fx_source == 'xml'
                      else "Rohwert vor Saldo-Prüfung")
         unchanged_label = "IBKR-Wert" if fx_source == 'xml' else "Rohwert"
-        neg_currs = [c for c, dt in fx_results.items()
-                     if dt.get('days_negative', 0) > 0]
-        if len(neg_currs) == 1:
-            curr_label = f"{neg_currs[0]}-Konto"
-        elif neg_currs:
-            curr_label = f"{' / '.join(neg_currs)}-Konten"
-        else:
-            curr_label = "Fremdwährungskonto"
-
         if abs(diff_corr_raw) > 0.005:
             effect_word = "erhöht" if diff_corr_raw > 0 else "reduziert"
             if correction_enabled:
@@ -3330,13 +3316,6 @@ def _render_kap_fx_section():
                     "des gedeckten Teils aus."
                 )
 
-        situation = (
-            f"An {total_neg_days} Tagen im Steuerjahr war der "
-            "Fremdwährungssaldo negativ. "
-            if total_neg_days else
-            f"{debt_repayments} Buchungen haben eine Fremdwährungs-Schuld "
-            "geschlossen. "
-        )
         stance = (
             "Deshalb rechnet das Tool Tilgungen einer Fremdwährungs-Schuld "
             "heraus." if correction_enabled else
@@ -3348,7 +3327,8 @@ def _render_kap_fx_section():
             f"Wert mit Saldo-Prüfung: {fmt_de(corrected_total)} EUR."
         )
         body = (
-            f"{situation}Das ist steuerlich Margin-Schuld, kein "
+            "Ein Fremdwährungssaldo war zeitweise negativ. Das ist steuerlich "
+            "Margin-Schuld, kein "
             "Fremdwährungsguthaben (§20 Abs. 2 S. 1 Nr. 7 i.V.m. Abs. 4 S. 1 "
             f"EStG, BMF Rn. 131). {stance} In Topf 2 übernommen: "
             f"{fmt_de(active_total)} EUR. {compare_line} {correction_text} "
@@ -3356,11 +3336,8 @@ def _render_kap_fx_section():
         )
         st.markdown(notice_html({
             'class': 'transparenz', 'severity': 'normal',
-            'title': (
-                f"FX-Saldo-Korrektur: {curr_label} war zeitweise im Minus"
-                if total_neg_days else
-                "FX-Saldo-Korrektur: Fremdwährungs-Schuld getilgt"
-            ) + ("" if correction_enabled else " (deaktiviert)"),
+            'title': "FX-Saldo-Korrektur: Fremdwährungs-Schuld getilgt"
+                     + ("" if correction_enabled else " (deaktiviert)"),
             'body': body, 'target': None,
         }, show_target=False), unsafe_allow_html=True)
 
@@ -3392,43 +3369,28 @@ def _render_kap_fx_section():
             raw_col = "IBKR vor Prüfung" if fx_source == 'xml' else "Vor Prüfung"
             fx_table = (
                 f"| Währung | Steuerlich verwendet | Nach Saldo-Prüfung | "
-                f"{raw_col} | Korrektur | Minustage | IBKR-MTM |\n"
-                "|---------|----------:|-----------:|---------:|----------:|"
-                "----------:|----:|\n")
+                f"{raw_col} | Korrektur |\n"
+                "|---------|----------:|-----------:|---------:|----------:|\n")
             for curr, data in sorted(fx_results.items()):
-                mtm_val = fx_mtm.get(curr)
-                mtm_str = f"{fmt_de(mtm_val)}" if mtm_val is not None else "-"
                 used_net = data.get('net', 0)
                 corr_net = data.get('corrected_net', used_net)
                 raw_net = data.get('raw_net', corr_net)
                 fx_table += (
                     f"| {curr} | {fmt_de(used_net)} | {fmt_de(corr_net)} | "
-                    f"{fmt_de(raw_net)} | {fmt_de(corr_net - raw_net)} | "
-                    f"{data.get('days_negative', 0)} | {mtm_str} |\n")
+                    f"{fmt_de(raw_net)} | {fmt_de(corr_net - raw_net)} |\n")
         else:
             fx_table = (
-                "| Währung | Gewinn | Verlust | Netto | MTM (Vergleich) |\n"
-                "|---------|--------|---------|-------|----------------|\n")
+                "| Währung | Gewinn | Verlust | Netto |\n"
+                "|---------|--------|---------|-------|\n")
             for curr, data in sorted(fx_results.items()):
-                mtm_val = fx_mtm.get(curr)
-                mtm_str = (f"{fmt_de(mtm_val)} EUR"
-                           if mtm_val is not None else "-")
                 fx_table += (
                     f"| {curr} | {fmt_de(data['gain'])} | "
-                    f"{fmt_de(data['loss'])} | {fmt_de(data['net'])} | "
-                    f"{mtm_str} |\n")
+                    f"{fmt_de(data['loss'])} | {fmt_de(data['net'])} |\n")
         st.markdown(fx_table)
         st.caption(
             "Alle Werte in EUR. 'Steuerlich verwendet' folgt dem gewählten "
-            "Saldo-Modus; 'Korrektur' ist die Differenz zum Rohwert. "
-            "Minustage zeigen Tage mit Fremdwährungsschuld. IBKR-MTM dient "
-            "nur als Plausibilitätsreferenz."
+            "Saldo-Modus; 'Korrektur' ist die Differenz zum Rohwert."
         )
-        fx_tgl = d.get('fx_translation', 0)
-        if fx_tgl != 0:
-            st.markdown(
-                f"**IBKR Referenz (fxTranslationGainLoss):** "
-                f"{fmt_de(fx_tgl)} EUR")
         if fx_source in ('csv', 'xml'):
             src_name = ("IBKR Standard-Bericht" if fx_source == 'csv'
                         else "XML FxTransactions")
@@ -5795,7 +5757,6 @@ def _build_text_report():
         fx_export += "  (In Topf 2 enthalten, BMF Rn. 131)\n"
         # Toggle-Stand dokumentieren, damit der Bericht auch ohne GUI nachvollziehbar bleibt
         _fx_corr_active = d.get('fx_margin_correction_enabled', True)
-        _fx_neg = d.get('fx_has_negative_balance', False)
         _fx_meta = d.get('fx_option_a_meta', {}) or {}
         _fx_debt_n = _fx_meta.get('debt_repayments', 0)
         _fx_debt_pnl = _fx_meta.get('debt_repayment_pnl', 0.0)
@@ -5813,8 +5774,6 @@ def _build_text_report():
                     f"    → {_fx_debt_n} Buchungen aus Schuldtilgung ({fmt_de(_fx_debt_pnl)} EUR) "
                     f"sind mit ihrem Rohwert enthalten.\n"
                 )
-            elif _fx_neg:
-                fx_export += "    → Rohwerte übernommen trotz negativem Fremdwährungssaldo.\n"
         _fx_open_anom = _fx_meta.get('open_rows_with_pnl', []) or []
         if _fx_open_anom:
             fx_export += (

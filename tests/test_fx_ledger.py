@@ -134,10 +134,8 @@ class FxLedger(unittest.TestCase):
     def test_hand_calculation(self):
         data = report(statement())
         self.assertEqual((data['fx_source'], data['fx_unresolved']), ('ledger', []))
-        self.assert_usd(data, 43, -25, net=18, raw_net=6, disposals_count=3,
-                        debt_repayments=1, debt_repayment_pnl=-12,
-                        days_negative=32, starting_balance=1000,
-                        final_balance=100)
+        self.assert_usd(data, 43, -25, net=18, raw_net=6,
+                        debt_repayments=1, debt_repayment_pnl=-12)
         values = final(data)
         self.assertFalse(values['fx_incomplete'])
         # The dividend itself is income of 500 x 0.92 = 460.
@@ -227,10 +225,10 @@ class FxLedger(unittest.TestCase):
         first = statement(BOOKINGS[:2], 1000.0, period=('2026-01-01', '2026-02-28'))
         second = statement(BOOKINGS[2:], 500.0, period=('2026-03-01', '2026-06-30'))
         data = report(first, second, quarterly=True)
-        self.assert_usd(data, 43, -25, days_negative=32)
+        self.assert_usd(data, 43, -25)
         # CLI: a repeated or overlapping export books no day twice.
         data = report(first, statement(), quarterly=True)
-        self.assert_usd(data, 43, -25, days_negative=32)
+        self.assert_usd(data, 43, -25)
 
     def test_equal_bookings_of_one_export_both_count(self):
         twice = [BOOKINGS[0], ('2026-02-10', '2026-02-10', 'BUY', -500),
@@ -300,7 +298,8 @@ class FxLedger(unittest.TestCase):
         # Cents stay silent, the ledger still follows the stated balance.
         small = report(prior(end=1000.5), statement(start=1000.5))
         self.assertNotIn('fx_ledger_gap', notices(small))
-        self.assertAlmostEqual(small['fx_results']['USD']['final_balance'], 100.5)
+        # 0.5 @ 0.90 more: 74.95 + 500.5 x 0.08 + 3
+        self.assertAlmostEqual(small['fx_results']['USD']['net'], 117.99)
 
     def test_without_credit_interest_the_tax_norm_is_open(self):
         big = [(b, t, c, a * 100) for b, t, c, a in BOOKINGS]
@@ -364,13 +363,17 @@ class FxLedger(unittest.TestCase):
                  'periodFrom': '2026-01-01', 'periodTo': '2026-12-31'},
                 {'kind': 'booking', 'currency': 'USD', 'amount': '300',
                  'reportDate': '2026-02-10', 'date': '2026-02-10',
+                 'periodFrom': '2026-01-01', 'periodTo': '2026-12-31'},
+                {'kind': 'booking', 'currency': 'USD', 'amount': '-250',
+                 'reportDate': '2026-03-10', 'date': '2026-03-10',
                  'periodFrom': '2026-01-01', 'periodTo': '2026-12-31'}]
-        rates = {'2026-01-01': 0.9, '2026-02-10': 0.8}
+        rates = {'2026-01-01': 0.9, '2026-02-10': 0.8, '2026-03-10': 0.85}
         ledger = calculate_fx_ledger_results(
             rows, lambda _c, day, _base, forward=False: rates[day], 2026)
         usd = ledger['results']['USD']
         self.assertAlmostEqual(usd['debt_repayment_pnl'], 10)
-        self.assertEqual((usd['net'], usd['final_balance']), (0, 200))
+        # Only 200 of the 300 became a lot, the last 50 are new debt.
+        self.assertAlmostEqual(usd['net'], 10)
 
     def test_two_accounts(self):
         a, b = report(statement()), report(statement(account='U2'))
