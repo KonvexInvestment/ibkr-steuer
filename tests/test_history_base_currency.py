@@ -55,7 +55,8 @@ def _option(trade_id, day, buy_sell, quantity, price, commission, pnl, fx,
         reportDate="{day}" buySell="{buy_sell}" openCloseIndicator="{open_close}"
         quantity="{quantity}" tradePrice="{price}" closePrice="{price}"
         ibCommission="{commission}" fifoPnlRealized="{pnl}"
-        fxRateToBase="{fx}" transactionType="ExchTrade" />"""
+        fxRateToBase="{fx}" transactionType="ExchTrade"
+        underlyingConid="5550" />"""
 
 
 def _rates(days, from_currency, to_currency, rate):

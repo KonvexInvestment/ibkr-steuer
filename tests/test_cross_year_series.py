@@ -37,6 +37,8 @@ def make_sell(date, qty, price, strike="100", expiry="2024-12-20", pc="P",
         "assetCategory": a_cat,
         "transactionType": "ExchTrade",
         "buySell": "SELL",
+        "openCloseIndicator": "O",
+        "conid": f"{underlying} {strike} {expiry} {pc}",
         "putCall": pc,
         "strike": strike,
         "expiry": expiry,
@@ -62,6 +64,8 @@ def make_assignment(date, qty, strike="100", expiry="2024-12-20", pc="P",
         "assetCategory": a_cat,
         "transactionType": "BookTrade",
         "buySell": "BUY",
+        "openCloseIndicator": "C",
+        "conid": f"{underlying} {strike} {expiry} {pc}",
         "putCall": pc,
         "strike": strike,
         "expiry": expiry,
@@ -87,6 +91,8 @@ def make_buy_close(date, qty, price, pnl, strike="100", expiry="2024-12-20",
         "assetCategory": a_cat,
         "transactionType": "ExchTrade",
         "buySell": "BUY",
+        "openCloseIndicator": "C",
+        "conid": f"{underlying} {strike} {expiry} {pc}",
         "putCall": pc,
         "strike": strike,
         "expiry": expiry,
@@ -114,6 +120,8 @@ def make_expiry(date, qty, pnl, strike="100", expiry="2024-12-20", pc="P",
         "assetCategory": a_cat,
         "transactionType": "BookTrade",
         "buySell": "BUY",
+        "openCloseIndicator": "C",
+        "conid": f"{underlying} {strike} {expiry} {pc}",
         "putCall": pc,
         "strike": strike,
         "expiry": expiry,
@@ -1885,8 +1893,8 @@ def test_occ_renamed_series_close_matches_original_sell():
 
     Realfall (Solventum-Spinoff der 3M Company, 01.04.2024): Put
     verkauft unter MMM, nach der Kapitalmassnahme unter MMM1 zurueckgekauft.
-    Ohne Familien-Matching galt der SELL als offen -> Praemie doppelt erfasst
-    (Zufluss-Praemie UND Rueckkauf-PnL) plus falsche unmatched-Warnung.
+    Ohne Zuordnung ueber die conid galt der SELL als offen -> Praemie doppelt
+    erfasst (Zufluss-Praemie UND Rueckkauf-PnL) plus falsche unmatched-Warnung.
     """
     trades = [
         make_sell("2024-01-23", 1, 1.40, strike="80", expiry="2024-07-19",
@@ -1894,6 +1902,7 @@ def test_occ_renamed_series_close_matches_original_sell():
         make_buy_close("2024-04-11", 1, 0.25, 113.40, strike="80",
                        expiry="2024-07-19", underlying="MMM1"),
     ]
+    trades[1]["conid"] = trades[0]["conid"]  # IBKR behält den Kontrakt
     rd = calculate_for_trades(trades, tax_year=2024)
     audit = rd.get("audit", {})
 
@@ -1903,7 +1912,7 @@ def test_occ_renamed_series_close_matches_original_sell():
     assert unmatched == [], f"TC33: unerwartete unmatched-Warnung: {unmatched}"
     assert_close(rd.get("options_gain_eur", 0), 113.40,
                  label="TC33 options_gain (nur Rueckkauf-PnL, keine Doppelzaehlung)")
-    # Transparenz: Familien-Match wird als occ_rename_match getrackt (GUI-Hinweis)
+    # Transparenz: die Zuordnung wird als occ_rename_match getrackt (GUI-Hinweis)
     renames = audit.get("occ_rename_matches", [])
     assert len(renames) == 1, f"TC33: erwartet 1 occ_rename_match, aktuell {renames}"
     assert renames[0]["sell_underlying"] == "MMM"
@@ -1914,11 +1923,11 @@ def test_occ_renamed_series_close_matches_original_sell():
     print("    options_gain nur Rueckkauf-PnL, occ_rename_match getrackt")
 
 
-def test_occ_family_prefers_exact_series():
-    """TC34: Koexistieren Original- und adjusted Serie, gewinnt der exakte Key.
+def test_similar_ticker_is_no_rename():
+    """TC34: Koexistieren MMM und MMM1 als eigene Kontrakte, bleiben sie getrennt.
 
     Der MMM1-Close konsumiert den (juengeren) MMM1-SELL, NICHT den aelteren
-    MMM-SELL — der Familien-Fallback greift nur fuer sonst unmatchte Closes.
+    MMM-SELL: maßgeblich ist die conid, nicht der ähnliche Ticker.
     """
     trades = [
         make_sell("2024-02-01", 1, 2.00, strike="80", expiry="2024-07-19",
@@ -1938,16 +1947,16 @@ def test_occ_family_prefers_exact_series():
           if d.get("underlyingSymbol") == "MMM"]
     assert len(zd) == 1, \
         f"TC34: erwartet MMM als offenen Zufluss, aktuell {audit.get('zufluss_details')}"
-    # Exakter Match ist KEIN Rename-Fall: kein occ_rename_match, kein GUI-Hinweis
+    # Gleiche Serie ist KEIN Rename-Fall: kein occ_rename_match, kein GUI-Hinweis
     assert audit.get("occ_rename_matches", []) == [], \
         f"TC34: exakter Match darf kein occ_rename_match erzeugen: {audit.get('occ_rename_matches')}"
 
-    print("  TC34 Exact-Key-Prioritaet: MMM1-Close konsumiert MMM1-SELL zuerst: OK")
+    print("  TC34 Eigener Kontrakt: MMM1-Close konsumiert nur den MMM1-SELL: OK")
     print("    MMM-SELL bleibt offener Zufluss (200.00 EUR)")
 
 
 def test_fop_digit_suffix_not_grouped():
-    """TC35: FOP-Underlyings mit legitimen Ziffern-Suffixen (ESZ4/ESZ5) bleiben getrennt."""
+    """TC35: FOP auf verschiedene Futures-Monate (ESZ4/ESZ5) bleiben getrennt."""
     trades = [
         make_sell("2024-02-01", 1, 2.00, strike="5000", expiry="2024-06-21",
                   underlying="ESZ4", a_cat="FOP", multiplier="50", commission=0.0),
@@ -1958,7 +1967,7 @@ def test_fop_digit_suffix_not_grouped():
     rd = calculate_for_trades(trades, tax_year=2024)
     audit = rd.get("audit", {})
 
-    # Keine Familien-Zuordnung: ESZ4-SELL bleibt offener Zufluss (2.00 x 50),
+    # Verschiedene Kontrakte: ESZ4-SELL bleibt offener Zufluss (2.00 x 50),
     # der ESZ5-Close bleibt unmatched und wird gewarnt.
     assert_close(audit.get("zufluss_premium_eur", 0), 100.0,
                  label="TC35 zufluss_premium_eur (ESZ4 bleibt offen)")
@@ -1966,7 +1975,7 @@ def test_fop_digit_suffix_not_grouped():
     assert len(unmatched) == 1 and unmatched[0]["underlyingSymbol"] == "ESZ5", \
         f"TC35: erwartet ESZ5-unmatched-Warnung, aktuell {unmatched}"
 
-    print("  TC35 FOP-Ziffern-Suffix wird NICHT als OCC-Familie gruppiert: OK")
+    print("  TC35 FOP auf anderen Futures-Monat bleibt getrennt: OK")
     print("    ESZ4-Zufluss 100.00 EUR bleibt, ESZ5-Close warnt unmatched")
 
 

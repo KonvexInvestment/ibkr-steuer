@@ -3,8 +3,10 @@
 Real exports from a reduced Flex Query lacked symbol, underlyingSymbol and
 conid on every trade. Assignments could then not be linked to the delivered
 stock, and put premiums were taxed twice (as Stillhalterprämie and inside
-the stock or fund result) without any error. Such exports are now rejected
-in every extraction path, before any file is written.
+the stock or fund result) without any error. The same holds for a query
+without Transaction ID, Trade Price, Open/Close Indicator or Underlying
+Conid. Such exports are rejected in every extraction path, before any file is
+written.
 """
 import contextlib
 import io
@@ -16,6 +18,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from extract_ibkr_data import (
+    REQUIRED_OPTION_FIELDS,
+    REQUIRED_TRADE_FIELDS,
     extract_fx_multi_xml,
     extract_quarterly_xmls,
     parse_ibkr_xml,
@@ -24,11 +28,14 @@ from extract_ibkr_data import (
 ACCOUNT = '<AccountInformation accountId="U123" currency="EUR" />'
 STOCK = ('<Trade levelOfDetail="EXECUTION" assetCategory="STK" '
          'currency="USD" fxRateToBase="0.9" symbol="SYN" conid="1" '
+         'transactionID="11" tradePrice="10" '
          'dateTime="2024-03-01 10:00:00" tradeDate="2024-03-01" '
          'buySell="BUY" quantity="10" />')
 OPTION = ('<Trade levelOfDetail="EXECUTION" assetCategory="OPT" '
           'currency="USD" fxRateToBase="0.9" symbol="SYN 240315P00010000" '
-          'conid="2" underlyingSymbol="SYN" putCall="P" strike="10" '
+          'conid="2" underlyingSymbol="SYN" underlyingConid="1" '
+          'putCall="P" strike="10" transactionID="12" tradePrice="0.5" '
+          'openCloseIndicator="O" '
           'dateTime="2024-03-01 10:00:00" tradeDate="2024-03-01" '
           'buySell="SELL" quantity="-1" />')
 
@@ -76,12 +83,21 @@ class RequiredTradeFields(unittest.TestCase):
                 self.assertIn(label, message)
             self.assertEqual(os.listdir(out), [])
 
-    def test_option_rows_need_underlying_symbol(self):
+    def test_option_rows_need_the_option_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = write_xml(tmp, 'x.xml', STOCK + reduced(
-                OPTION, 'underlyingSymbol'))
-            with self.assertRaisesRegex(ValueError, 'Underlying Symbol'):
-                self.extract(path)
+            for field, label in REQUIRED_OPTION_FIELDS.items():
+                path = write_xml(tmp, 'x.xml', STOCK + reduced(OPTION, field))
+                with self.subTest(field), \
+                        self.assertRaisesRegex(ValueError, label):
+                    self.extract(path)
+
+    def test_every_row_needs_identity_and_price(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for field, label in REQUIRED_TRADE_FIELDS.items():
+                path = write_xml(tmp, 'x.xml', reduced(STOCK, field))
+                with self.subTest(field), \
+                        self.assertRaisesRegex(ValueError, label):
+                    self.extract(path)
 
     def test_stock_only_export_needs_no_underlying_symbol(self):
         with tempfile.TemporaryDirectory() as tmp:

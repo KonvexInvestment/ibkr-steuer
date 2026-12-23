@@ -293,10 +293,6 @@ def test_same_year_qdte_restores_roc_and_premium_to_strike_basis():
     assert QDTE_ISIN in build_view_model(report, {})["kap_inv_form"]["blocked_isins"]
     assert build_view_model(report, {})["kap_inv_form"]["status"] == \
         "classification_review_required"
-    audit = report["audit"]["invstg_put_basis_adjustments"]
-    assert len(audit) == 1 and audit[0]["source"] == "same_year_put"
-    assert_close(audit[0]["amount_raw"], ROC_REDUCTION,
-                 label="QDTE audit ROC amount")
 
 
 def test_same_year_classified_fund_reports_taxable_tageskurs():
@@ -333,7 +329,6 @@ def test_regular_stock_keeps_premium_only_correction():
                  label="regular stock Tageskurs basis")
     assert_close(fx_lot["delta_eur"], -262.8144684,
                  label="regular stock Tageskurs correction")
-    assert "invstg_put_basis_adjustments" not in report["audit"]
 
 
 def test_cross_year_qdte_uses_the_same_full_basis():
@@ -353,8 +348,6 @@ def test_cross_year_qdte_uses_the_same_full_basis():
     )
     assert_close(report["fx_correction_details"][0]["cost"], 4000.0,
                  label="cross-year QDTE Tageskurs basis")
-    audit = report["audit"]["invstg_put_basis_adjustments"]
-    assert len(audit) == 1 and audit[0]["source"] == "cross_year_put"
 
 
 def test_cross_year_partnership_puts_keep_premium_only_basis():
@@ -385,7 +378,6 @@ def test_cross_year_partnership_puts_keep_premium_only_basis():
             0.0,
             label=f"cross-year {symbol} no InvStG extra correction",
         )
-        assert not report["audit"].get("invstg_put_basis_adjustments")
         assert_close(fx_lot["cost"], 3753.42,
                      label=f"cross-year {symbol} Tageskurs basis")
         partnership = report["partnership_tax_items"][isin]

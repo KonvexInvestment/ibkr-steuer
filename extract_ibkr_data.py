@@ -259,11 +259,16 @@ def closing_transaction_id(lot, execution):
     return execution.get('transactionID') or ''
 
 
-# Trade fields without which assignments cannot be linked to the delivered
-# stock: premiums would then be taxed twice (as Stillhalterprämie and inside
-# the stock or fund result). Values are the field names in the Flex Query UI.
-REQUIRED_TRADE_FIELDS = {'symbol': 'Symbol', 'conid': 'Conid'}
-REQUIRED_OPTION_FIELDS = {'underlyingSymbol': 'Underlying Symbol'}
+# Trade fields without which option premiums cannot be computed or linked to
+# the delivered stock: they would then be taxed twice (as Stillhalterprämie
+# and inside the stock or fund result). Values are the field names in the Flex
+# Query UI.
+REQUIRED_TRADE_FIELDS = {'symbol': 'Symbol', 'conid': 'Conid',
+                         'transactionID': 'Transaction ID',
+                         'tradePrice': 'Trade Price'}
+REQUIRED_OPTION_FIELDS = {'underlyingSymbol': 'Underlying Symbol',
+                          'underlyingConid': 'Underlying Conid',
+                          'openCloseIndicator': 'Open/Close Indicator'}
 
 
 def validate_trade_fields(root, source_name=''):
@@ -296,8 +301,9 @@ def validate_trade_fields(root, source_name=''):
         raise FlexExportError(
             f"Flex Query unvollständig{name}: In der Sektion Trades fehlen "
             f"die Felder {', '.join(missing)}. Ohne sie lassen sich "
-            "Andienungen nicht der gelieferten Aktie zuordnen, Prämien "
-            "würden doppelt versteuert. Bitte in der Flex Query unter Trades "
+            "Optionsprämien nicht berechnen und Andienungen nicht der "
+            "gelieferten Aktie zuordnen; Prämien würden doppelt oder gar "
+            "nicht versteuert. Bitte in der Flex Query unter Trades "
             "diese Felder aktivieren (am einfachsten alle Felder auswählen) "
             "und neu exportieren."
         )

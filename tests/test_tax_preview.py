@@ -69,7 +69,8 @@ def sample_xml(rows, account='DEMO', start='2026-01-01', end=END, trades=True):
         )}
         ET.SubElement(
             executions, 'Trade', attrs, accountId=account, levelOfDetail='EXECUTION',
-            tradeID=row['conid'], openCloseIndicator='O', transactionType='ExchTrade',
+            tradeID=row['conid'], transactionID=row['conid'],
+            underlyingConid=row['underlyingConid'], openCloseIndicator='O', transactionType='ExchTrade',
             quantity=str(qty), buySell='BUY' if qty > 0 else 'SELL',
             tradePrice=str(float(row['costBasisMoney']) / qty / 100),
             fifoPnlRealized='0', ibCommission='0', tradeDate=start, reportDate=start,

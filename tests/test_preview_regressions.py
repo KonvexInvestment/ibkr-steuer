@@ -74,7 +74,8 @@ def prior_gain(end):
         ('002', '2025-12-04', -100, '200', '10000', 'SELL'),
     ]:
         ET.SubElement(
-            x.find('.//Trades'), 'Trade', attrs, tradeID=tid, tradeDate=day,
+            x.find('.//Trades'), 'Trade', attrs, tradeID=tid,
+            transactionID=tid, tradeDate=day,
             reportDate=day, dateTime=day + ' 10:00:00', buySell=side,
             openCloseIndicator='O' if side == 'BUY' else 'C', quantity=str(qty),
             tradePrice=px, proceeds=str(-qty * int(px)), cost=str(qty * 100),

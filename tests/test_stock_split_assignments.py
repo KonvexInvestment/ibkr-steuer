@@ -41,11 +41,19 @@ def assert_close(actual, expected, tol=0.001, label=""):
         )
 
 
+# conid der angedienten Aktie, bei Splits die alte vor dem Split.
+STOCK_CONIDS = {"TLRY": "111", "XLE": "301", "PART": "401", "XYR": "501",
+                "GSO": "701", "ORD": "801", "SPC": "601", "CHN": "A",
+                "GSX": "801", "OLD": "401"}
+
+
 def _option(symbol, side, date_time, contracts, price, strike, expiry, pc,
-            transaction_type, pnl=0.0, currency="EUR", fx=1.0):
+            transaction_type, pnl=0.0, currency="EUR", fx=1.0,
+            stock_conid=None):
     sign = -1 if side == "SELL" else 1
     return {
         "tradeID": f"{symbol}_{pc}_{transaction_type}_{date_time[:10]}",
+        "transactionID": f"{symbol}_{pc}_{transaction_type}_{date_time[:10]}",
         "assetCategory": "OPT",
         "transactionType": transaction_type,
         "buySell": side,
@@ -54,7 +62,9 @@ def _option(symbol, side, date_time, contracts, price, strike, expiry, pc,
         "strike": str(strike),
         "expiry": expiry,
         "underlyingSymbol": symbol,
+        "underlyingConid": stock_conid or STOCK_CONIDS[symbol],
         "symbol": f"{symbol} {expiry} {strike} {pc}",
+        "conid": f"{symbol} {expiry} {strike} {pc}",
         "quantity": str(sign * contracts),
         "tradePrice": str(price),
         "closePrice": str(price),
@@ -70,13 +80,15 @@ def _option(symbol, side, date_time, contracts, price, strike, expiry, pc,
 
 
 def _put_pair(symbol, sell_date, assign_ts, contracts, price, strike,
-              currency="EUR", fx=1.0):
+              currency="EUR", fx=1.0, stock_conid=None):
     expiry = assign_ts[:10]
     return [
         _option(symbol, "SELL", f"{sell_date} 10:00:00", contracts, price,
-                strike, expiry, "P", "ExchTrade", currency=currency, fx=fx),
+                strike, expiry, "P", "ExchTrade", currency=currency, fx=fx,
+                stock_conid=stock_conid),
         _option(symbol, "BUY", assign_ts, contracts, 0, strike, expiry, "P",
-                "BookTrade", currency=currency, fx=fx),
+                "BookTrade", currency=currency, fx=fx,
+                stock_conid=stock_conid),
     ]
 
 
@@ -86,6 +98,7 @@ def _stock(symbol, conid, tid, side, oc, date_time, qty, price, cost, pnl,
     signed_qty = qty if side == "BUY" else -qty
     return {
         "tradeID": tid,
+        "transactionID": tid,
         "assetCategory": "STK",
         "subCategory": "ETF" if is_fund else "",
         "transactionType": transaction_type,
@@ -590,21 +603,23 @@ def test_history_corporate_actions_reach_the_split_index():
 
     def trade(**fields):
         base = {"levelOfDetail": "EXECUTION", "currency": "EUR",
-                "fxRateToBase": "1", "ibCommission": "0"}
+                "fxRateToBase": "1", "ibCommission": "0",
+                "transactionID": fields["tradeID"]}
         base.update(fields)
         return "<Trade " + " ".join(
             f'{key}="{value}"' for key, value in base.items()) + " />"
 
     option = dict(assetCategory="OPT", putCall="P", strike="60",
                   expiry="2024-06-21", underlyingSymbol="HXY",
-                  symbol="HXY 240621P60", conid="990", multiplier="100")
+                  symbol="HXY 240621P60", conid="990", underlyingConid="901",
+                  multiplier="100")
     history = f"""<Trades>
 {trade(tradeID="h1", transactionType="ExchTrade", buySell="SELL",
-       quantity="-1", tradePrice="1.5", dateTime="2024-05-01 10:00:00",
+       openCloseIndicator="O", quantity="-1", tradePrice="1.5", dateTime="2024-05-01 10:00:00",
        tradeDate="2024-05-01", reportDate="2024-05-01",
        fifoPnlRealized="0", **option)}
 {trade(tradeID="h2", transactionType="BookTrade", buySell="BUY",
-       quantity="1", tradePrice="0", dateTime="2024-06-21 16:20:00",
+       openCloseIndicator="C", quantity="1", tradePrice="0", cost="150", dateTime="2024-06-21 16:20:00",
        tradeDate="2024-06-21", reportDate="2024-06-21",
        fifoPnlRealized="0", **option)}
 {trade(tradeID="h3", assetCategory="STK", symbol="HXY", conid="901",
@@ -630,7 +645,8 @@ def test_history_corporate_actions_reach_the_split_index():
        dateTime="2025-04-10 10:00:00", tradeDate="2025-04-10",
        reportDate="2025-04-10", fifoPnlRealized="1650")}
 <Lot levelOfDetail="CLOSED_LOT" assetCategory="STK" symbol="HXY" conid="902"
-  currency="EUR" fxRateToBase="1" quantity="300" buySell="SELL" cost="5850"
+  transactionID="h3" currency="EUR" fxRateToBase="1" quantity="300"
+  buySell="SELL" cost="5850"
   fifoPnlRealized="1650" openDateTime="2024-06-21 16:20:00"
   dateTime="2025-04-10 10:00:00" tradeDate="2025-04-10"
   reportDate="2025-04-10" />
@@ -1051,7 +1067,7 @@ def test_split_link_ignores_reused_old_ticker():
     wiederverwendete OLD nicht mit NEW verbinden: Zeile 19/20 = 900/700,
     nicht 700/500."""
     trades = _put_pair("OLD", "2025-09-01", "2025-09-12 16:20:00", 1, 2.0,
-                       100)
+                       100, stock_conid="333")
     trades += [
         _stock("OLD", "333", "old_assign", "BUY", "O", "2025-09-12 16:20:00",
                100, 100, 9800, 0, "BookTrade", isin="US0000000333"),

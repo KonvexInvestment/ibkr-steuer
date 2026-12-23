@@ -64,9 +64,11 @@ Whether an option execution opens or closes a position comes from IBKR's `openCl
 
 A buyback or long sale at break-even (result 0) is a close; for `C;O` (closes the existing position and opens the rest in the opposite direction) the closed quantity comes from the execution's CLOSED_LOTs (`closingTransactionID`, `_annotate_close_open_lot_quantities`), otherwise from the execution's own `cost` and `fifoPnlRealized` (`_close_open_closing_quantity`; equal to the lot sum in every real case), so an opened short counts as premium inflow in its sale year.
 
-The old result rule applies only without the field; a `C;O` execution whose split cannot be established counts as a full close, and for sales (where an opened short may be missing) it becomes the critical review notice `option_close_open_unresolved`.
+A `C;O` execution whose split cannot be established counts as a full close, and for sales (where an opened short may be missing) it becomes the critical review notice `option_close_open_unresolved`.
 
-Used by the Zufluss FIFO, the missing-history warning and `_get_open_option_sells` (which now counts opening sales only, also when the field is missing); BookTrade buys still separate expiry (result = premium) from assignment (result 0) by the result, because both carry `C`.
+Opening and closing rows of a series are linked by account and IBKR's option `conid` (`_option_match_identity`), which stays the same when a corporate action renames the series (MMM to MMM1) or changes its strike and contract count.
+
+Used by the Zufluss FIFO, the missing-history warning and `_get_open_option_sells` (opening sales only); BookTrade buys still separate expiry (result = premium) from assignment (result 0) by the result, because both carry `C`.
 
 The Tageskurs correction skips option lots with result 0 only when the closing execution is not an exchange trade, so a break-even buyback keeps its rate difference. Covered by `tests/test_option_open_close_indicator.py`.
 
@@ -190,7 +192,7 @@ Every extraction path writes `account_info.csv`: the tax year always comes from 
 
 A prior-year history file may use the other base (EUR or USD, an account switched its base): its merged trade rows carry `__base_currency__` and are converted with that base (`_source_base_currency` in `calculate_tax_report.py`), so a prior-year premium is removed at the rate of its selling year; its FX ledger rows are not merged, and any other history base raises `FlexExportError`. Regression: `tests/test_history_base_currency.py`. The GUI's multi-account currency check (`classify_xmls` in `app.py`) uses the same `account_info_from_root`, so an account without AccountInformation is compared with its derived currency, not with a default.
 
-Every extraction path (including prior-year history files) also calls `validate_trade_fields`: a Flex Query whose trade rows lack `symbol` or `conid` (or `underlyingSymbol` on option rows) is rejected, because assignments could not be linked to the delivered stock and premiums would be taxed twice. A missing CLOSED_LOT section stays a review notice, critical once put assignments exist.
+Every extraction path (including prior-year history files) also calls `validate_trade_fields`: a Flex Query whose trade rows lack `symbol`, `conid`, `transactionID` or `tradePrice` (on option rows also `underlyingSymbol`, `underlyingConid` or `openCloseIndicator`) is rejected, because premiums could not be computed or assignments not linked to the delivered stock, and premiums would be taxed twice. The tax engine relies on these fields and has no fallback for them. A missing CLOSED_LOT section stays a review notice, critical once put assignments exist.
 
 An export of the tax year without StmtFunds rows has no itemized dividends, interest, withholding tax or transaction taxes: `funds_gap` writes one row per such export to `funds_gaps.csv` (account, period and the base-currency totals of the CashReport `BASE_SUMMARY` row; its `transactionTax` minus the tax already booked in `Trade.taxes`), the core passes it on as `audit['funds_gaps']`, and the UI shows the critical review notice `funds_section_missing`. The totals are evidence only and never enter a form value; a CashReport that proves nothing was booked suppresses the notice. Regression: `tests/test_missing_funds_section.py`.
 

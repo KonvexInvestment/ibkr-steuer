@@ -32,8 +32,8 @@ INDEX_PATH = os.path.join(os.path.dirname(APP_PATH), "index.html")
 
 SYNTHETIC_BODY = """
       <Trades>
-        <Trade accountId="U123" assetCategory="STK" subCategory="COMMON" symbol="AAPL" description="APPLE" conid="1" isin="US0378331005" tradeID="t1" reportDate="2025-03-10" dateTime="2025-03-10 10:00:00" buySell="SELL" openClose="C" quantity="-10" tradePrice="200" closePrice="200" proceeds="2000" cost="-1800" fifoPnlRealized="200" fxRateToBase="0.9" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
-        <Trade accountId="U123" assetCategory="STK" subCategory="ETF" symbol="FAKE" description="FAKE ETF" conid="2" isin="XX0000000001" tradeID="t2" reportDate="2025-04-10" dateTime="2025-04-10 10:00:00" buySell="SELL" openClose="C" quantity="-5" tradePrice="50" closePrice="50" proceeds="250" cost="-200" fifoPnlRealized="50" fxRateToBase="0.9" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
+        <Trade accountId="U123" assetCategory="STK" subCategory="COMMON" symbol="AAPL" description="APPLE" conid="1" isin="US0378331005" tradeID="t1" transactionID="t1" reportDate="2025-03-10" dateTime="2025-03-10 10:00:00" buySell="SELL" openCloseIndicator="C" quantity="-10" tradePrice="200" closePrice="200" proceeds="2000" cost="-1800" fifoPnlRealized="200" fxRateToBase="0.9" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
+        <Trade accountId="U123" assetCategory="STK" subCategory="ETF" symbol="FAKE" description="FAKE ETF" conid="2" isin="XX0000000001" tradeID="t2" transactionID="t2" reportDate="2025-04-10" dateTime="2025-04-10 10:00:00" buySell="SELL" openCloseIndicator="C" quantity="-5" tradePrice="50" closePrice="50" proceeds="250" cost="-200" fifoPnlRealized="50" fxRateToBase="0.9" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
       </Trades>
       <StmtFunds>
         <StatementOfFundsLine accountId="U123" currency="EUR" fxRateToBase="1" assetCategory="STK" symbol="AAPL" isin="US0378331005" reportDate="2025-05-15" date="2025-05-15" activityCode="DIV" activityDescription="AAPL Cash Dividend" amount="100" transactionID="f1" levelOfDetail="BaseCurrency" />
@@ -689,9 +689,10 @@ def test_anonymous_fills_reach_ui_and_exports():
     fill = '''<Trade accountId="U123" assetCategory="STK" subCategory="ETF"
         symbol="VWOB" conid="4" isin="US9219468850" currency="USD"
         dateTime="2025-03-03 10:00:00"
-        buySell="SELL" openClose="C" quantity="-100" closePrice="60.37"
+        buySell="SELL" openCloseIndicator="C" quantity="-100" closePrice="60.37"
         fifoPnlRealized="-129.014815" fxRateToBase="0.91973"
-        transactionType="ExchTrade" multiplier="1" />'''
+        transactionType="ExchTrade" multiplier="1"
+        transactionID="9001" tradePrice="60.37" />'''
     at = run_app(make_dataset([
         ('fills.xml', make_xml(body='<Trades>' + fill * 3 + '</Trades>')),
     ]), nav='kap_inv')
@@ -748,7 +749,7 @@ def make_usd_xml(account, with_account_info):
     als USD erkennbar."""
     body = f"""
       <Trades>
-        <Trade accountId="{account}" assetCategory="STK" subCategory="COMMON" symbol="AAPL" description="APPLE" conid="1" isin="US0378331005" tradeID="t{account}" reportDate="2025-03-10" dateTime="2025-03-10 10:00:00" buySell="SELL" openClose="C" quantity="-10" tradePrice="200" closePrice="200" proceeds="2000" cost="-1800" fifoPnlRealized="200" fxRateToBase="1" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
+        <Trade accountId="{account}" assetCategory="STK" subCategory="COMMON" symbol="AAPL" description="APPLE" conid="1" isin="US0378331005" tradeID="t{account}" transactionID="t{account}" reportDate="2025-03-10" dateTime="2025-03-10 10:00:00" buySell="SELL" openCloseIndicator="C" quantity="-10" tradePrice="200" closePrice="200" proceeds="2000" cost="-1800" fifoPnlRealized="200" fxRateToBase="1" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
       </Trades>
       <StmtFunds>
         <StatementOfFundsLine accountId="{account}" currency="USD" fxRateToBase="1" assetCategory="STK" symbol="AAPL" isin="US0378331005" reportDate="2025-05-15" date="2025-05-15" activityCode="DIV" activityDescription="AAPL Cash Dividend" amount="100" transactionID="f{account}" levelOfDetail="BaseCurrency" />
@@ -790,7 +791,7 @@ def test_base_currency_conflict_is_found_without_account_information():
 
 TRANSFERRED_STOCK_BODY = """
       <Trades>
-        <Trade accountId="U902" assetCategory="STK" subCategory="COMMON" symbol="XSTK" description="X STOCK" conid="555" isin="US0000005550" tradeID="t9" transactionID="e9" reportDate="2025-10-01" tradeDate="2025-10-01" dateTime="2025-10-01 10:00:00" buySell="SELL" openClose="C" openCloseIndicator="C" quantity="-10" tradePrice="100" closePrice="100" proceeds="1000" cost="-900" fifoPnlRealized="100" fxRateToBase="0.85" ibCommission="0" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
+        <Trade accountId="U902" assetCategory="STK" subCategory="COMMON" symbol="XSTK" description="X STOCK" conid="555" isin="US0000005550" tradeID="t9" transactionID="e9" reportDate="2025-10-01" tradeDate="2025-10-01" dateTime="2025-10-01 10:00:00" buySell="SELL" openCloseIndicator="C" quantity="-10" tradePrice="100" closePrice="100" proceeds="1000" cost="-900" fifoPnlRealized="100" fxRateToBase="0.85" ibCommission="0" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
         <Trade accountId="U902" assetCategory="STK" subCategory="COMMON" symbol="XSTK" description="X STOCK" conid="555" isin="US0000005550" tradeID="" transactionID="l9" reportDate="2025-10-01" tradeDate="2025-10-01" dateTime="2025-10-01 10:00:00" openDateTime="2024-07-01 10:00:00" buySell="SELL" quantity="10" cost="900" fifoPnlRealized="100" fxRateToBase="0.85" currency="USD" multiplier="1" levelOfDetail="CLOSED_LOT" />
       </Trades>
       <ConversionRates>
@@ -951,10 +952,10 @@ def test_partnership_trade_is_included_in_topf2_with_notice_and_export():
 
 FUTURE_OPTION_BODY = """
       <Trades>
-        <Trade accountId="U123" assetCategory="FOP" symbol="FUTP P100" description="FUTP JUN25 100 P" conid="5001" underlyingConid="7001" underlyingSymbol="FUTP" tradeID="s1" transactionID="s1" reportDate="2025-06-01" dateTime="2025-06-01 10:00:00" buySell="SELL" openClose="O" openCloseIndicator="O" quantity="-1" tradePrice="2" closePrice="2" proceeds="200" cost="-197.53" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-2.47" currency="EUR" strike="100" expiry="2025-06-20" putCall="P" multiplier="100" levelOfDetail="EXECUTION" transactionType="ExchTrade" />
-        <Trade accountId="U123" assetCategory="FOP" symbol="FUTP P100" description="FUTP JUN25 100 P" conid="5001" underlyingConid="7001" underlyingSymbol="FUTP" tradeID="a1" transactionID="a1" reportDate="2025-06-20" dateTime="2025-06-20 16:20:00" buySell="BUY" openClose="C" openCloseIndicator="C" quantity="1" tradePrice="0" closePrice="0" proceeds="0" cost="197.53" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-2.47" currency="EUR" strike="100" expiry="2025-06-20" putCall="P" multiplier="100" notes="A" levelOfDetail="EXECUTION" transactionType="BookTrade" />
-        <Trade accountId="U123" assetCategory="FUT" symbol="FUTP" description="FUTP SEP25" conid="7001" tradeID="d1" transactionID="d1" reportDate="2025-06-20" dateTime="2025-06-20 16:20:00" buySell="BUY" openClose="O" openCloseIndicator="O" quantity="1" tradePrice="100" closePrice="100" proceeds="-10000" cost="10000" fifoPnlRealized="0" fxRateToBase="1" ibCommission="0" currency="EUR" multiplier="100" notes="A" levelOfDetail="EXECUTION" transactionType="BookTrade" />
-        <Trade accountId="U123" assetCategory="FUT" symbol="FUTP" description="FUTP SEP25" conid="7001" tradeID="c1" transactionID="c1" reportDate="2025-08-01" dateTime="2025-08-01 10:00:00" buySell="SELL" openClose="C" openCloseIndicator="C" quantity="-1" tradePrice="98.5" closePrice="98.5" proceeds="9850" cost="-9804.94" fifoPnlRealized="45.06" fxRateToBase="1" ibCommission="0" currency="EUR" multiplier="100" levelOfDetail="EXECUTION" transactionType="ExchTrade" />
+        <Trade accountId="U123" assetCategory="FOP" symbol="FUTP P100" description="FUTP JUN25 100 P" conid="5001" underlyingConid="7001" underlyingSymbol="FUTP" tradeID="s1" transactionID="s1" reportDate="2025-06-01" dateTime="2025-06-01 10:00:00" buySell="SELL" openCloseIndicator="O" quantity="-1" tradePrice="2" closePrice="2" proceeds="200" cost="-197.53" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-2.47" currency="EUR" strike="100" expiry="2025-06-20" putCall="P" multiplier="100" levelOfDetail="EXECUTION" transactionType="ExchTrade" />
+        <Trade accountId="U123" assetCategory="FOP" symbol="FUTP P100" description="FUTP JUN25 100 P" conid="5001" underlyingConid="7001" underlyingSymbol="FUTP" tradeID="a1" transactionID="a1" reportDate="2025-06-20" dateTime="2025-06-20 16:20:00" buySell="BUY" openCloseIndicator="C" quantity="1" tradePrice="0" closePrice="0" proceeds="0" cost="197.53" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-2.47" currency="EUR" strike="100" expiry="2025-06-20" putCall="P" multiplier="100" notes="A" levelOfDetail="EXECUTION" transactionType="BookTrade" />
+        <Trade accountId="U123" assetCategory="FUT" symbol="FUTP" description="FUTP SEP25" conid="7001" tradeID="d1" transactionID="d1" reportDate="2025-06-20" dateTime="2025-06-20 16:20:00" buySell="BUY" openCloseIndicator="O" quantity="1" tradePrice="100" closePrice="100" proceeds="-10000" cost="10000" fifoPnlRealized="0" fxRateToBase="1" ibCommission="0" currency="EUR" multiplier="100" notes="A" levelOfDetail="EXECUTION" transactionType="BookTrade" />
+        <Trade accountId="U123" assetCategory="FUT" symbol="FUTP" description="FUTP SEP25" conid="7001" tradeID="c1" transactionID="c1" reportDate="2025-08-01" dateTime="2025-08-01 10:00:00" buySell="SELL" openCloseIndicator="C" quantity="-1" tradePrice="98.5" closePrice="98.5" proceeds="9850" cost="-9804.94" fifoPnlRealized="45.06" fxRateToBase="1" ibCommission="0" currency="EUR" multiplier="100" levelOfDetail="EXECUTION" transactionType="ExchTrade" />
         <Trade accountId="U123" assetCategory="FUT" symbol="FUTP" description="FUTP SEP25" conid="7001" tradeID="" transactionID="d1" reportDate="2025-08-01" dateTime="2025-08-01 10:00:00" openDateTime="2025-06-20 16:20:00" buySell="SELL" quantity="1" cost="9804.94" fifoPnlRealized="45.06" fxRateToBase="1" currency="EUR" multiplier="100" levelOfDetail="CLOSED_LOT" />
       </Trades>
 """
@@ -1014,13 +1015,13 @@ def test_future_option_assignment_is_transparent_in_ui():
 
 PRIOR_SHORT_OPEN = """
       <Trades>
-        <Trade accountId="U123" assetCategory="OPT" conid="123" underlyingSymbol="SYN" symbol="SYN 251219P00100000" description="SYN 19DEC25 100 P" strike="100" putCall="P" expiry="2025-12-19" currency="EUR" tradeID="o1" transactionID="o1" reportDate="2024-12-20" tradeDate="2024-12-20" dateTime="2024-12-20 10:00:00" buySell="SELL" openCloseIndicator="O" quantity="-1" tradePrice="2" closePrice="2" proceeds="200" cost="-199" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-1" transactionType="ExchTrade" multiplier="100" levelOfDetail="EXECUTION" />
+        <Trade accountId="U123" assetCategory="OPT" conid="123" underlyingConid="1230" underlyingSymbol="SYN" symbol="SYN 251219P00100000" description="SYN 19DEC25 100 P" strike="100" putCall="P" expiry="2025-12-19" currency="EUR" tradeID="o1" transactionID="o1" reportDate="2024-12-20" tradeDate="2024-12-20" dateTime="2024-12-20 10:00:00" buySell="SELL" openCloseIndicator="O" quantity="-1" tradePrice="2" closePrice="2" proceeds="200" cost="-199" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-1" transactionType="ExchTrade" multiplier="100" levelOfDetail="EXECUTION" />
       </Trades>
 """
 
 PRIOR_SHORT_CLOSE = """
       <Trades>
-        <Trade accountId="U123" assetCategory="OPT" conid="123" underlyingSymbol="SYN" symbol="SYN 251219P00100000" description="SYN 19DEC25 100 P" strike="100" putCall="P" expiry="2025-12-19" currency="EUR" tradeID="c1" transactionID="c1" reportDate="2025-02-10" tradeDate="2025-02-10" dateTime="2025-02-10 10:00:00" buySell="BUY" openCloseIndicator="C" quantity="1" tradePrice="0.5" closePrice="0.5" proceeds="-50" cost="199" fifoPnlRealized="148" fxRateToBase="1" ibCommission="-1" transactionType="ExchTrade" multiplier="100" levelOfDetail="EXECUTION" />
+        <Trade accountId="U123" assetCategory="OPT" conid="123" underlyingConid="1230" underlyingSymbol="SYN" symbol="SYN 251219P00100000" description="SYN 19DEC25 100 P" strike="100" putCall="P" expiry="2025-12-19" currency="EUR" tradeID="c1" transactionID="c1" reportDate="2025-02-10" tradeDate="2025-02-10" dateTime="2025-02-10 10:00:00" buySell="BUY" openCloseIndicator="C" quantity="1" tradePrice="0.5" closePrice="0.5" proceeds="-50" cost="199" fifoPnlRealized="148" fxRateToBase="1" ibCommission="-1" transactionType="ExchTrade" multiplier="100" levelOfDetail="EXECUTION" />
       </Trades>
 """
 
@@ -1241,6 +1242,7 @@ def test_guidance_copy_and_rechenwege_grouping():
     kap_body = SYNTHETIC_BODY.replace(
         'assetCategory="STK" subCategory="COMMON" symbol="AAPL"',
         'assetCategory="OPT" subCategory="" underlyingSymbol="AAPL" '
+        'underlyingConid="10" '
         'symbol="AAPL  250620C00200000"',
         1,
     )
@@ -1283,15 +1285,16 @@ def _split_history_bodies(split_text):
 
     option = dict(assetCategory="OPT", putCall="P", strike="60",
                   expiry="2024-06-21", underlyingSymbol="HXY",
-                  symbol="HXY 240621P60", conid="990", multiplier="100")
+                  symbol="HXY 240621P60", conid="990", underlyingConid="901",
+                  multiplier="100")
     history = f"""<Trades>
 {trade(tradeID="h1", transactionID="h1", transactionType="ExchTrade",
-       buySell="SELL", quantity="-1", tradePrice="1.5",
+       buySell="SELL", openCloseIndicator="O", quantity="-1", tradePrice="1.5",
        dateTime="2024-05-01 10:00:00", tradeDate="2024-05-01",
        reportDate="2024-05-01", fifoPnlRealized="0", **option)}
 {trade(tradeID="h2", transactionID="h2", transactionType="BookTrade",
-       buySell="BUY", quantity="1", tradePrice="0",
-       dateTime="2024-06-21 16:20:00", tradeDate="2024-06-21",
+       buySell="BUY", openCloseIndicator="C", quantity="1", tradePrice="0",
+       cost="150", dateTime="2024-06-21 16:20:00", tradeDate="2024-06-21",
        reportDate="2024-06-21", fifoPnlRealized="0", **option)}
 {trade(tradeID="h3", transactionID="h3", assetCategory="STK", symbol="HXY",
        conid="901", transactionType="BookTrade", buySell="BUY",
@@ -1317,7 +1320,8 @@ def _split_history_bodies(split_text):
        tradeDate="2025-04-10", reportDate="2025-04-10",
        fifoPnlRealized="1650")}
 <Lot accountId="U123" levelOfDetail="CLOSED_LOT" assetCategory="STK" symbol="HXY"
-  conid="902" currency="EUR" fxRateToBase="1" quantity="300" buySell="SELL"
+  conid="902" transactionID="h3" currency="EUR" fxRateToBase="1"
+  quantity="300" buySell="SELL"
   cost="5850" fifoPnlRealized="1650" openDateTime="2024-06-21 16:20:00"
   dateTime="2025-04-10 10:00:00" tradeDate="2025-04-10"
   reportDate="2025-04-10" />

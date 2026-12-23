@@ -541,15 +541,6 @@ class PriorOpeningsFromLots(unittest.TestCase):
         self.assertAlmostEqual(report['audit']['prior_zufluss_correction_eur'],
                                PREMIUM * TRUE_OPEN_RATE, places=6)
 
-    def test_history_without_transaction_ids_counts_as_loaded(self):
-        # Älteres Feldset im Vorjahr: gleiche Sekunde, gleiche Kontraktdaten.
-        reduced = PRIOR_YEAR.replace('transactionID="S1"', 'transactionID=""')
-        report = compute(statement(buyback() + buyback_lot()), reduced)
-        self.assertEqual(report['audit']['prior_openings_from_lots'], [])
-        self.assertEqual(report['audit']['zufluss_unmatched'], [])
-        self.assertAlmostEqual(report['audit']['prior_zufluss_correction_eur'],
-                               PREMIUM * TRUE_OPEN_RATE, places=6)
-
     def test_reconstruction_adds_no_daily_rate(self):
         # Eine 2023 gekaufte Aktie (Jahr ohne EZB-Kurse) behält ihren
         # Ersatzkurs samt Prüffall; der EZB-Kurs der Option geht nicht in die

@@ -131,6 +131,7 @@ def test_transaction_tax_inside_trades_is_not_missing():
     wiederholen die Steuer der Ausführung und zählen nicht."""
     trades = ''.join(
         f'<Trade levelOfDetail="{level}" symbol="AAA" conid="1" tradeID="{i}" '
+        f'transactionID="{i}" tradePrice="10" '
         'assetCategory="STK" currency="USD" fxRateToBase="0.5" taxes="-8" />'
         for i, level in enumerate(('EXECUTION', 'ORDER')))
     with tempfile.TemporaryDirectory() as tmp:

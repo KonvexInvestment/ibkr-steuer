@@ -660,7 +660,6 @@ def test_confirmed_fund_in_final_and_form():
 
 def full_trigger_report():
     return make_report(
-        has_trade_price=False,
         xml_has_fx_data=False,
         fx_source='none',
         partnership_tax_items={'XP': {'ticker': 'USO'}},
@@ -802,7 +801,7 @@ NOTICE_REGISTRY = {
     'classification_review', 'etf_unknown_classification',
     'kap_inv_form_warning', 'kap_inv_paid_distributions',
     'kap_inv_sale_preliminary', 'dba_wht_review', 'fx_open_rows_with_pnl',
-    'missing_trade_price', 'missing_fx_transactions', 'fx_from_csv',
+    'missing_fx_transactions', 'fx_from_csv',
     'fx_rate_parse_failures', 'so_unknown_holding_period',
     'multi_statement_file', 'accounts_skipped', 'duplicate_uploads_dropped',
     'csv_disabled_multi_account', 'plausibility_mismatch',

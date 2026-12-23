@@ -4234,17 +4234,12 @@ def _render_transparency_details():
     if occ_rename_matches:
         split_count = sum(
             m.get('match_type') == 'split' for m in occ_rename_matches)
-        adjustment_count = sum(
-            m.get('match_type') == 'contract_adjustment'
-            for m in occ_rename_matches)
-        rename_count = len(occ_rename_matches) - split_count - adjustment_count
+        adjustment_count = len(occ_rename_matches) - split_count
         action_parts = []
         if split_count:
             action_parts.append(f"{split_count} Split-Zuordnung(en)")
         if adjustment_count:
             action_parts.append(f"{adjustment_count} Kontraktanpassung(en)")
-        if rename_count:
-            action_parts.append(f"{rename_count} Serien-Umbenennung(en)")
         with st.expander(
                 f"Kapitalmaßnahmen · {' und '.join(action_parts)}",
                 expanded=False):

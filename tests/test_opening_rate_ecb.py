@@ -163,9 +163,6 @@ class SuspectedPriorAssignment(unittest.TestCase):
         main = statement(sold_stock('2025-10-20', time='16:20:00'))
         prior = statement(bought, year=2025, rates={'2025-10-20': 0.87})
         self.assertIsNone(self.suspected(main, prior))
-        # Ohne Transaktionsnummer zählen Wertpapier und Zeitstempel.
-        self.assertIsNone(self.suspected(main, prior.replace(
-            'transactionID="K1"', 'transactionID=""')))
 
     def test_merge_keeps_both_accounts(self):
         reports = [compute(statement(sold_stock('2025-10-20', time='16:20:00')))

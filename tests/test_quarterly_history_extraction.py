@@ -78,7 +78,9 @@ def test_quarterly_tax_year_with_history_keeps_tax_year_sections():
                symbol="SYN 100 P" conid="900" underlyingSymbol="SYN"
                dateTime="2024-12-20 10:00:00"
                tradeDate="2024-12-20" reportDate="2024-12-20"
-               closePrice="1.00" fifoPnlRealized="0" />
+               closePrice="1.00" fifoPnlRealized="0"
+               transactionID="HIST_OPT_SELL" tradePrice="1.00"
+               underlyingConid="9000" openCloseIndicator="O" />
       </Trades>
       <StmtFunds>
         <StatementOfFunds transactionID="HIST_DIV" levelOfDetail="Detail"
@@ -117,7 +119,8 @@ def test_quarterly_tax_year_with_history_keeps_tax_year_sections():
                transactionType="ExchTrade" buySell="BUY" quantity="10"
                symbol="DIV" conid="1" dateTime="2025-04-10 10:00:00"
                tradeDate="2025-04-10" reportDate="2025-04-10"
-               closePrice="90" fifoPnlRealized="0" />
+               closePrice="90" fifoPnlRealized="0"
+               transactionID="BUY_Q2" tradePrice="90" />
         <Trade levelOfDetail="CLOSED_LOT" assetCategory="STK" currency="USD"
                symbol="DIV" openDateTime="2025-04-10 10:00:00"
                dateTime="2025-06-15 10:00:00" reportDate="2025-06-15"
@@ -131,7 +134,8 @@ def test_quarterly_tax_year_with_history_keeps_tax_year_sections():
                transactionType="ExchTrade" buySell="SELL" quantity="-10"
                symbol="DIV" conid="1" dateTime="2025-11-20 10:00:00"
                tradeDate="2025-11-20" reportDate="2025-11-20"
-               closePrice="100" fifoPnlRealized="100" />
+               closePrice="100" fifoPnlRealized="100"
+               transactionID="SELL_Q4" tradePrice="100" />
       </Trades>
       <StmtFunds>
         <StatementOfFunds transactionID="INT_Q4" levelOfDetail="Detail"
@@ -313,7 +317,8 @@ def test_quarterly_merge_preserves_fill_and_lot_multiplicity():
     trade = '''<Trade levelOfDetail="EXECUTION" assetCategory="STK"
         symbol="TEST" conid="2" isin="US0000000001" currency="USD" buySell="SELL"
         dateTime="2025-02-03 10:00:00" quantity="-2" closePrice="100"
-        fifoPnlRealized="10" ibCommission="-1" />'''
+        fifoPnlRealized="10" ibCommission="-1"
+        transactionID="9001" tradePrice="100" />'''
     lot = '''<Lot levelOfDetail="CLOSED_LOT" assetCategory="STK"
         symbol="TEST" openDateTime="2025-01-02 10:00:00"
         dateTime="2025-02-03 10:00:00" quantity="2"
@@ -424,13 +429,15 @@ def test_history_trade_merge_preserves_multiplicity_across_repeated_exports():
 
     fill = '''<Trade dateTime="2024-05-06 10:00:00" assetCategory="STK"
         symbol="TEST" conid="3" isin="US0000000001" buySell="SELL" quantity="-100"
-        closePrice="60" fifoPnlRealized="-129" ibCommission="-1" />'''
+        closePrice="60" fifoPnlRealized="-129" ibCommission="-1"
+        transactionID="9001" tradePrice="60" />'''
     variant = fill.replace('ibCommission="-1"', 'ibCommission="-2"')
     identified = fill.replace('<Trade ', '<Trade tradeID="KNOWN" ')
     with tempfile.TemporaryDirectory() as tmp:
         main = write_xml(tmp, 'main.xml', '2025-01-01', '2025-12-31',
                          '<Trades><Trade tradeID="CURRENT" symbol="CUR" '
-                         'conid="5" dateTime="2025-02-03 10:00:00" /></Trades>')
+                         'conid="5" transactionID="CURRENT" tradePrice="1" '
+                         'dateTime="2025-02-03 10:00:00" /></Trades>')
         shorter = write_xml(tmp, 'shorter.xml', '2024-01-01', '2024-06-30',
                             '<Trades>' + fill * 2 + identified + '</Trades>')
         full = write_xml(tmp, 'full.xml', '2024-01-01', '2024-12-31',
@@ -463,9 +470,10 @@ def test_anonymous_trade_totals_match_single_quarterly_and_history_paths():
     fill = '''<Trade accountId="U123" assetCategory="STK" subCategory="ETF"
         symbol="VWOB" conid="4" isin="US9219468850" currency="USD"
         dateTime="2025-03-03 10:00:00"
-        buySell="SELL" openClose="C" quantity="-100" closePrice="60.37"
+        buySell="SELL" openCloseIndicator="C" quantity="-100" closePrice="60.37"
         fifoPnlRealized="-129.014815" fxRateToBase="0.91973"
-        transactionType="ExchTrade" multiplier="1" />'''
+        transactionType="ExchTrade" multiplier="1"
+        transactionID="9001" tradePrice="60.37" />'''
     with tempfile.TemporaryDirectory() as tmp:
         annual = write_xml(tmp, 'annual.xml', '2025-01-01', '2025-12-31',
                            '<Trades>' + fill * 3 + '</Trades>')
@@ -509,17 +517,19 @@ def test_anonymous_history_fills_keep_full_prior_year_premium():
     from run_tests import compute_user_facing
 
     opening = '''<Trade accountId="U123" assetCategory="OPT" conid="123"
+        underlyingConid="1230"
         underlyingSymbol="SYN" symbol="SYN 100 P" strike="100" putCall="P"
         expiry="2025-12-19" currency="EUR" dateTime="2024-12-20 10:00:00"
-        buySell="SELL" openClose="O" quantity="-1" tradePrice="2"
+        buySell="SELL" openCloseIndicator="O" quantity="-1" tradePrice="2"
         closePrice="2" fifoPnlRealized="0" fxRateToBase="1"
-        ibCommission="-1" transactionType="ExchTrade" multiplier="100" />'''
+        ibCommission="-1" transactionType="ExchTrade" multiplier="100"
+        transactionID="9001" />'''
     closing = opening.replace('2024-12-20', '2025-01-10').replace(
-        'buySell="SELL" openClose="O" quantity="-1"',
-        'buySell="BUY" openClose="C" quantity="3"').replace(
+        'buySell="SELL" openCloseIndicator="O" quantity="-1"',
+        'buySell="BUY" openCloseIndicator="C" quantity="3"').replace(
         'tradePrice="2"', 'tradePrice="1"').replace(
         'fifoPnlRealized="0"', 'fifoPnlRealized="297"').replace(
-        'ibCommission="-1"', 'ibCommission="0"')
+        'ibCommission="-1"', 'ibCommission="0"').replace('9001', '9002')
     with tempfile.TemporaryDirectory() as tmp:
         history = write_xml(tmp, 'history.xml', '2024-01-01', '2024-12-31',
                             '<Trades>' + opening * 3 + '</Trades>')
@@ -663,7 +673,7 @@ def test_closed_lots_carry_their_closing_execution():
     einer Ausführung eines anderen Instruments, bleibt das Feld leer."""
     def trade(tx, qty, conid="2"):
         return (f'<Trade levelOfDetail="EXECUTION" assetCategory="STK" '
-                f'symbol="TEST" conid="{conid}" currency="USD" '
+                f'symbol="TEST" conid="{conid}" tradePrice="1" currency="USD" '
                 f'buySell="SELL" dateTime="2025-02-03 10:00:00" '
                 f'quantity="{qty}" transactionID="{tx}" tradeID="{tx}" '
                 f'fifoPnlRealized="0" />')

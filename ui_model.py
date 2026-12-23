@@ -1808,17 +1808,6 @@ def collect_notices(report, context=None):
             'prueffaelle', len(open_rows), open_rows,
         ))
 
-    if not report.get('has_trade_price', True):
-        notices.append(_notice(
-            'missing_trade_price', 'prueffall', 'normal',
-            'Flex Query ohne tradePrice',
-            "Die Flex Query enthält kein tradePrice-Feld; Stillhalterprämien "
-            "werden mit dem Tagesschlusskurs statt dem Ausführungspreis "
-            "berechnet. In IBKR eine erweiterte Query mit Execution-Details "
-            "exportieren.",
-            'prueffaelle',
-        ))
-
     xml_has_fx = report.get('xml_has_fx_data', True)
     fx_source = report.get('fx_source', 'none')
     if (not xml_has_fx and fx_source not in ('csv', 'ledger')
