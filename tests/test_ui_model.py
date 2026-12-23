@@ -485,7 +485,7 @@ def test_zufluss_off_notice_names_put_basis_and_open_prior_shorts():
             {'date': '2025-03-03', 'premium_eur': 80.0, 'quantity': 1}])
     body = {n['id']: n for n in ui_model.collect_notices(
         report, {'zufluss_on': False})}['zufluss_off']['body']
-    assert ('Bei 2 Verkaufsposition(en) aus Put-Andienungen früherer Jahre'
+    assert ('Bei 2 geschlossenen Position(en) aus Andienungen früherer Jahre'
             in body)
     # Kein Betrag und kein Topf: correction_eur trifft auch Fonds und steht
     # vor Tageskurs-Korrektur.

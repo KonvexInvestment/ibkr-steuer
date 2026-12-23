@@ -110,15 +110,15 @@ class OpeningRateFromEcb(unittest.TestCase):
         self.check(report, ECB_2025_10_20, '2025-10-20')
         self.assertAlmostEqual(final(report)['zeile_19'],
                                600 * CLOSE - 500 * ECB_2025_10_20)
-        # Der Satz zu Put-Andienungen gilt nur für Aktien und Fonds.
-        self.assertNotIn('Put-Andienung', notice(report, EZB)['body'])
+        # Der Satz zu Andienungen gilt nur für Aktien und Fonds.
+        self.assertNotIn('Andienung', notice(report, EZB)['body'])
 
     def test_notice(self):
         report = compute(statement(sold_stock('2025-10-20')))
         item = notice(report, EZB)
         self.assertEqual((item['class'], item['count']), ('transparenz', 1))
         self.assertEqual(item['data'][0]['ezb_kurs_vom'], '2025-10-20')
-        for text in ('20.10.2025', 'EZB-Referenzkurs', 'Put-Andienung'):
+        for text in ('20.10.2025', 'EZB-Referenzkurs', 'aus einer Andienung'):
             self.assertIn(text, item['body'])
         self.assertIsNone(notice(report, EZB, tageskurs_on=False))
         self.assertIsNone(notice(report, ANDIENUNG))
@@ -155,8 +155,7 @@ class SuspectedPriorAssignment(unittest.TestCase):
                 item = self.suspected(xml)
                 self.assertEqual((item['class'], item['count']), ('prueffall', 1))
                 self.assertIn('(XYZ)', item['body'])
-                self.assertIn('Puts rechnet der Rechner', item['body'])
-                self.assertNotIn('Short', item['body'])
+                self.assertIn('Lösung: zusätzlich den Export', item['body'])
         self.assertIsNone(self.suspected(statement(sold_stock('2025-10-20'))))
 
     def test_loaded_opening_is_quiet(self):
@@ -168,15 +167,6 @@ class SuspectedPriorAssignment(unittest.TestCase):
         # Ohne Transaktionsnummer zählen Wertpapier und Zeitstempel.
         self.assertIsNone(self.suspected(main, prior.replace(
             'transactionID="K1"', 'transactionID=""')))
-
-    def test_short_gets_no_wrong_promise(self):
-        body = (trade(STOCK, 'K2', CLOSED, 'BUY', 100, 45, 500, CLOSE, 'C',
-                      cost=5000, commission=0)
-                + lot(STOCK, 'K1', 'K2', '2025-10-20', CLOSED, 'BUY', -100, -5000,
-                      500, CLOSE, openDateTime='2025-10-20 16:20:00'))
-        text = self.suspected(statement(body))['body']
-        self.assertIn('1 davon sind Short-Positionen', text)
-        self.assertNotIn('Puts rechnet der Rechner', text)
 
     def test_merge_keeps_both_accounts(self):
         reports = [compute(statement(sold_stock('2025-10-20', time='16:20:00')))
