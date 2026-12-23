@@ -270,10 +270,3 @@ def test_merge_keeps_the_gap_of_each_account():
     for part in ('U2', 'U3', '20,00 EUR', '30,00 EUR'):
         assert part in notice['body']
     assert 'U1,' not in notice['body']
-
-
-if __name__ == '__main__':
-    for name, test in list(globals().items()):
-        if name.startswith('test_') and callable(test):
-            test()
-            print(f'OK: {name}')

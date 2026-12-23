@@ -302,19 +302,3 @@ def test_transparency_catalog_shows_manual_assignments_only_for_unknowns():
     vxx_plain = get_classification_catalog(
         [vxx], manual_classifications={vxx: "no_invstg"})[0]
     assert vxx_plain["evidence_status"] == "standard_classification"
-
-
-if __name__ == "__main__":
-    test_active_table_contains_only_valid_current_isins()
-    test_every_resolved_legal_case_has_consistent_primary_evidence()
-    test_closed_end_fund_quota_decisions_are_product_specific()
-    test_trusts_are_funds_but_do_not_get_unproved_dba_dividend_cap()
-    test_partnership_and_equity_quota_outcomes_are_final_routes()
-    test_history_only_upload_products_are_final_and_evidenced()
-    test_transparency_catalog_covers_every_active_classification_once()
-    test_transparency_catalog_distinguishes_product_evidence_from_rules()
-    test_transparency_catalog_keeps_requested_unknowns_unclassified()
-    test_transparency_catalog_csv_contains_all_rows_and_sources()
-    test_commodity_etcs_without_delivery_claim_are_not_funds()
-    test_transparency_catalog_shows_manual_assignments_only_for_unknowns()
-    print("OK: ISIN corrections, evidence, and transparency catalog")

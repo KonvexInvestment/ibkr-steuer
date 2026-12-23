@@ -786,34 +786,3 @@ def test_kap_inv_wht_refunds_keep_their_sign():
     review = refund_only["wht_review_items"]
     assert len(review) == 1
     assert review[0]["status"] == "unmatched_refund"
-
-
-if __name__ == "__main__":
-    test_creditable_tax_uses_caps_instead_of_proportional_tfs_reduction()
-    test_kap_inv_wht_anrechenbar_uses_event_cap()
-    test_kap_inv_wht_reporting_falls_back_for_legacy_data()
-    test_dba_beta_is_opt_in_and_legacy_mode_is_default()
-    test_line_41_invstg_toggle_replaces_fund_tax_without_double_counting()
-    test_multi_account_sums_finished_credits_without_global_recap()
-    test_verified_us_funds_have_treaty_rate()
-    test_paid_short_distributions_are_excluded_from_form_lines()
-    test_reversed_distributions_are_not_treated_as_paid()
-    test_reversal_without_distribution_in_tax_year_is_a_review_case()
-    test_prior_year_refund_is_kept_out_of_line_41()
-    test_prior_year_corrections_of_stocks_leave_current_year_tax_intact()
-    test_year_boundary_withholding_stays_with_its_dividend()
-    test_action_id_links_misdated_second_correction_to_prior_year()
-    test_orphan_net_refund_belongs_to_an_earlier_year_with_full_year_export()
-    test_orphan_net_refund_without_full_year_coverage_is_unresolved()
-    test_quarter_export_refund_is_not_moved_to_a_prior_year()
-    test_orphan_withholding_without_distribution_stays_in_the_year()
-    test_year_end_distribution_booked_in_january_needs_coverage()
-    test_year_boundary_is_resolved_by_action_id()
-    test_german_tax_with_prior_year_date_is_not_moved()
-    test_booking_and_entitlement_dates_stay_visible_in_review()
-    test_review_rows_carry_product_identity()
-    test_status_labels_are_user_facing_with_safe_fallback()
-    test_mode_comparison_sums_per_account_and_never_recalculates_merged()
-    test_withholding_tax_reporting_normalizes_zero()
-    test_kap_inv_wht_refunds_keep_their_sign()
-    print("OK: KAP-INV WHT reporting")

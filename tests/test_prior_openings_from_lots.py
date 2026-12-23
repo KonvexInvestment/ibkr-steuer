@@ -596,7 +596,3 @@ class OpeningDayRate(unittest.TestCase):
                          ('ecb', '2024-12-31'))
         self.assertIsNone(rate('JPY', date(2025, 1, 1), self.RATES))
         self.assertIsNone(rate('', date(2025, 1, 1), self.RATES))
-
-
-if __name__ == '__main__':
-    unittest.main()

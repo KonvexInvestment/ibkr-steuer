@@ -393,7 +393,3 @@ class PreviewRegressions(unittest.TestCase):
         for row in second.iter('StatementOfFundsLine'):
             row.set('accountId', 'SECOND')
         self.assertEqual(balance(app(first, second)), 237.37)
-
-
-if __name__ == '__main__':
-    unittest.main(verbosity=2)

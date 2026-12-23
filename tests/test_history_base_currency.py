@@ -336,7 +336,3 @@ class HistoryBaseCurrency(unittest.TestCase):
             [bought], 'USD', {date(2025, 12, 12): 0.9}, {})
         self.assertEqual(len(bases), 1)
         self.assertAlmostEqual(bases[0]['cost_eur'], 500 * 0.85)
-
-
-if __name__ == '__main__':
-    unittest.main()

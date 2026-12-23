@@ -1365,38 +1365,3 @@ def test_so_leap_day_fifo_matches_closed_lot():
         assert closed["taxable_gain"] == 100 - expected_free, day
         assert fifo["tax_free_gain"] == closed["tax_free_gain"], day
         assert fifo["taxable_gain"] == closed["taxable_gain"], day
-
-
-if __name__ == "__main__":
-    test_qyld_is_aktienfonds_with_30_percent_tfs()
-    test_qyld_sale_and_distribution_route_to_kap_inv()
-    test_gld_is_verified_other_fund_without_quarantine()
-    test_active_classifications_have_valid_isins_and_audited_special_cases()
-    test_ibit_routes_to_kap_inv_without_old_no_invstg_fallback()
-    test_limited_partnership_routes_to_topf2_with_notice()
-    test_limited_partnership_tageskurs_delta_enters_topf2()
-    test_limited_partnership_prior_year_only_carried_holding_and_buy_only()
-    test_limited_partnership_break_even_cross_year_assignment_sale()
-    test_limited_partnership_break_even_booktrade_and_same_day_binding()
-    test_limited_partnership_partial_year_wht_marked_uncredited()
-    test_limited_partnership_cli_output_prints_k1_notice()
-    test_limited_partnership_pnl_summary_fallback_routes_to_topf2()
-    test_limited_partnership_prior_year_withholding_excluded_from_line_41()
-    test_limited_partnership_same_year_put_assignment_routes_to_topf2()
-    test_unknown_product_has_no_automatic_tax_or_wht_fallback()
-    test_no_invstg_summary_is_reconciled_by_isin()
-    test_no_invstg_sale_and_distribution_route_to_topf2_summary()
-    test_no_invstg_withholding_tax_refunds_keep_their_sign()
-    test_no_invstg_summary_excludes_anlage_so_overrides()
-    test_wisdomtree_commodity_etcs_are_no_invstg_with_evidence()
-    test_catalogued_commodity_etcs_route_to_topf2_not_stocks()
-    test_manual_no_invstg_override_routes_unknown_product_to_topf2()
-    test_manual_no_invstg_override_never_beats_catalogue_or_anlage_so()
-    test_no_invstg_summary_includes_manual_overrides_with_export_names()
-    test_invstg_toggle_off_keeps_commodity_etc_out_of_stock_lines()
-    test_manual_no_invstg_override_on_pnl_summary_only_product_stays_selectable()
-    test_manual_no_invstg_override_applies_without_etf_marker_on_rows()
-    test_manual_no_invstg_names_ignore_option_rows_on_same_isin()
-    test_manual_so_fifo_fallback_counts_buys_without_etf_marker()
-    test_so_leap_day_fifo_matches_closed_lot()
-    print("OK: QYLD classification and no-InvStG reporting")

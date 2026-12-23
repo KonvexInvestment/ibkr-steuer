@@ -9,8 +9,6 @@ Korrekturen: die Praemie blieb in der Aktien-Kostenbasis eingebettet UND wurde
 separat als Stillhalterertrag versteuert (Doppelbesteuerung; Real-Fall
 Issue #83: CON 18MAR22 75.0 P, Praemie 108 EUR, Verlust -269,13 statt
 korrekt -377,13 EUR).
-
-Aufruf: python tests/test_underlying_symbol_matching.py
 """
 import os
 import sys
@@ -464,26 +462,3 @@ def test_same_year_option_rename_uses_option_conid_fifo():
     assert_close(rd["options_gain_eur"], 108.0, label="options_gain_eur")
     assert_close(rd["stocks_loss_eur"], -370.0, label="stocks_loss_eur")
     print("  OK  Same-Year-Rename nutzt Options-conid fuer den FIFO-Match")
-
-
-if __name__ == "__main__":
-    print("Symbol-Matching Option↔Aktie (Issue #83, CON/CONd)")
-    test_alias_map_via_conid()
-    test_alias_map_via_isin_fallback()
-    test_alias_map_without_identifiers_stays_empty()
-    test_alias_map_class_shares_stay_separate()
-    test_alias_map_rename_prefers_most_frequent_stk_symbol()
-    test_reused_stock_symbol_does_not_bridge_distinct_conids()
-    test_alias_map_ignores_futures_options()
-    test_alias_map_option_only_group_skipped()
-    test_propagate_alias_isins()
-    test_put_lot_matcher_uses_alias_map()
-    test_cross_year_con_cond_correction_applies()
-    test_cross_year_without_identifiers_keeps_old_behaviour()
-    test_same_year_con_cond_premium_not_double_taxed()
-    test_same_year_multiword_stock_symbol_is_not_truncated()
-    test_alias_cross_currency_premium_is_not_applied()
-    test_propagate_alias_isins_prefers_canonical()
-    test_cross_year_option_rename_matches_original_sell()
-    test_same_year_option_rename_uses_option_conid_fifo()
-    print("Alle Tests bestanden.")

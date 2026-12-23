@@ -182,7 +182,3 @@ class SuspectedPriorAssignment(unittest.TestCase):
         self.assertEqual(find([row], [], [{'transactionID': 'K1'}], 2026), [])
         self.assertEqual(find([row], [], [], 2025), [])
         self.assertEqual(find([dict(row, assetCategory='OPT')], [], [], 2026), [])
-
-
-if __name__ == '__main__':
-    unittest.main()

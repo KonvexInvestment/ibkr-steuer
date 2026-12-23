@@ -327,22 +327,3 @@ def test_close_open_without_derivable_split_is_review_case():
     notices = ui_model.collect_notices(rd, {})
     assert any(n["id"] == "option_close_open_unresolved" for n in notices)
     print("  OK  C;O ohne belegbare Aufteilung: Prüffall statt stiller Annahme")
-
-
-if __name__ == "__main__":
-    print("Options-Eröffnung/-Schließung nach openCloseIndicator")
-    test_close_open_split_follows_ibkr_amounts()
-    test_lots_are_primary_source_of_the_split()
-    test_opened_quantity_is_exact_for_assignment_lookup()
-    test_indicator_wins_over_result()
-    test_breakeven_buyback_creates_no_premium()
-    test_breakeven_long_sale_is_no_short_opening()
-    test_close_open_sell_adds_opened_short_to_zufluss()
-    test_close_open_short_is_corrected_in_closing_year()
-    test_breakeven_buyback_of_prior_year_short_is_corrected()
-    test_close_open_buy_closes_only_closing_part()
-    test_breakeven_buyback_without_opening_sell_warns()
-    test_open_sells_for_assignment_ignore_long_sales()
-    test_breakeven_buyback_keeps_tageskurs_correction()
-    test_close_open_without_derivable_split_is_review_case()
-    print("Alle Tests bestanden.")

@@ -1343,18 +1343,3 @@ def test_unknown_fund_notice_points_to_manual_no_invstg_assignment():
     body = notices['etf_unknown_classification']['body']
     assert 'Kein Investmentfonds' in body
     assert 'Prüffälle' in body
-
-
-if __name__ == '__main__':
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith('test_') and callable(fn):
-            try:
-                fn()
-                print(f"  {name}: OK")
-            except AssertionError as exc:
-                failures += 1
-                print(f"  {name}: FAIL - {exc}")
-    if failures:
-        raise SystemExit(1)
-    print("OK: ui_model Schicht (Keys, Guard, Builder, Notices, Nav)")

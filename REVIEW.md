@@ -10,6 +10,6 @@ Failure in this repo means a wrong amount in someone's tax return, above all one
 - When premiums, assignments or FIFO matching change, check that each premium appears exactly once, also across the turn of the year and with an option transferred between accounts.
 - When a report field is added, check its merge rule and whether the user needs a notice.
 - New real account data in the diff (account numbers, names, real amounts, exports) is always important, because this repository is public.
-- Skip what CI already checks: failing tests, test registration, em dashes in UI texts.
+- Skip what CI already checks: failing tests, em dashes in UI texts.
 - Style and naming are nits. Report three at most.
 - When you review a pull request again, look only at what changed since the last review.

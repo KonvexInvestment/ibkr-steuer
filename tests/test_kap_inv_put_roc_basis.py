@@ -397,18 +397,3 @@ def test_cross_year_partnership_puts_keep_premium_only_basis():
             partnership["observed_trade_pnl_eur"],
             label=f"cross-year {symbol} included in Topf 2",
         )
-
-
-if __name__ == "__main__":
-    test_same_year_qdte_restores_roc_and_premium_to_strike_basis()
-    print("  OK  Same-Year QDTE: 4,000 USD basis, roher Tageskurs -280.08, "
-          "steuerpflichtig blockiert bis Bestaetigung")
-    test_same_year_classified_fund_reports_taxable_tageskurs()
-    print("  OK  Klassifizierter Fonds: -280.08 EUR Tageskurs steuerwirksam")
-    test_regular_stock_keeps_premium_only_correction()
-    print("  OK  Regular stock control: premium-only behavior unchanged")
-    test_cross_year_qdte_uses_the_same_full_basis()
-    print("  OK  Cross-Year QDTE: same full-basis correction")
-    test_cross_year_partnership_puts_keep_premium_only_basis()
-    print("  OK  Cross-Year USO/UNG: premium-only, no InvStG basis restore")
-    print("OK: Issue #88 KAP-INV put/ROC basis")

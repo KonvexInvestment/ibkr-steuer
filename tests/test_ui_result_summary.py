@@ -325,11 +325,3 @@ def test_excel_contains_partnership_details_and_summary():
         assert abs(matching[0][2] - expected_total) < 1e-9
         assert f'davon Verlust (Z. 22) {expected_loss} EUR' in matching[0][3]
         assert 'QSt beobachtet (nicht in Z. 41) 3,00 EUR' in matching[0][3]
-
-
-if __name__ == "__main__":
-    test_summary_keeps_every_form_value_and_status()
-    test_summary_escapes_dynamic_labels_and_review_text()
-    test_state_architecture_invariants()
-    test_excel_contains_partnership_details_and_summary()
-    print("OK: Formularzentrierte Übersicht enthält alle Steuerzeilen")

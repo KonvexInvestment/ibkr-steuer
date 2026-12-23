@@ -1462,7 +1462,7 @@ def _set_native_theme_options(options):
 
 def native_theme_snapshot():
     """Die theme.*-Optionen gelten prozessweit; jeder AppTest stellt Wert und
-    Herkunft danach wieder her (siehe __main__)."""
+    Herkunft danach wieder her (siehe setup_function)."""
     return {name: (st_config.get_option(f"theme.{name}"),
                    st_config.get_where_defined(f"theme.{name}"))
             for name in THEME_OPTION_NAMES}
@@ -1476,12 +1476,12 @@ def restore_native_theme(snapshot):
 _THEME_BEFORE_TEST = []
 
 
-def setup_function(_function=None):
-    """Auch fuer pytest und Einzelaufrufe: theme.*-Optionen sichern."""
+def setup_function():
+    """Ruft der Testlaeufer vor jedem Test auf: theme.*-Optionen sichern."""
     _THEME_BEFORE_TEST.append(native_theme_snapshot())
 
 
-def teardown_function(_function=None):
+def teardown_function():
     if _THEME_BEFORE_TEST:
         restore_native_theme(_THEME_BEFORE_TEST.pop())
 
@@ -1737,66 +1737,3 @@ def _palette_contrast_failures(design):
     if _contrast(pal['on-accent'], pal['accent']) < 4.5:
         failures.append(('on-accent', pal['accent'], round(_contrast(pal['on-accent'], pal['accent']), 2)))
     return failures
-
-
-if __name__ == '__main__':
-    tests = [
-        test_manual_no_invstg_assignment_moves_unknown_etp_to_topf2,
-        test_start_screen_without_dataset,
-        test_stlite_bundle_includes_date_normalizer,
-        test_preview_comparison_navigation_and_provisional_exports,
-        test_preview_history_account_separation_and_missing_fx,
-        test_preview_year_end_checkboxes_and_further_groups_share_one_selection,
-        test_preview_fx_gap_keeps_short_warning,
-        test_preview_usd_without_bundled_ecb_rates,
-        test_preview_only_after_fund_confirmation,
-        test_preview_invalid_periods_and_untrusted_values,
-        test_all_pages_render_and_nav_normalizes,
-        test_compact_dates_and_optional_csv_preserve_expected_values,
-        test_widget_persistence_fund_confirmation_survives_navigation,
-        test_compute_cache_hits_on_navigation_and_recomputes_on_compute_toggle,
-        test_dataset_switch_resets_domain_state_and_nav,
-        test_failed_compute_commits_no_snapshot,
-        test_incompatible_fx_currency_keeps_marked_partial_snapshot,
-        test_fx_partial_single_account_has_no_zero_fx_result,
-        test_own_fx_result_next_to_an_ibkr_result,
-        test_fx_currency_guidance_escapes_xml_content,
-        test_quarterly_fx_fills_reach_final_values,
-        test_mixed_valid_and_non_flex_xml_is_a_hard_error,
-        test_incomplete_flex_query_is_a_plain_error_without_snapshot,
-        test_anonymous_fills_reach_ui_and_exports,
-        test_multi_statement_xml_is_a_hard_error,
-        test_overlapping_periods_are_a_hard_error,
-        test_base_currency_check_derives_missing_account_information,
-        test_base_currency_conflict_is_found_without_account_information,
-        test_transferred_stock_uses_purchase_day_rate_of_other_account,
-        test_unknown_premium_is_not_shown_as_zero,
-        test_transferred_assigned_stock_is_a_review_case,
-        test_partnership_trade_is_included_in_topf2_with_notice_and_export,
-        test_future_option_assignment_is_transparent_in_ui,
-        test_prior_year_short_without_prior_year_xml,
-        test_zufluss_toggle_covers_prior_year_closings,
-        test_transaction_tax_daily_aggregate_is_transparent_in_ui,
-        test_stock_split_assignment_is_transparent_in_ui,
-        test_guidance_copy_and_rechenwege_grouping,
-        test_dark_design_matches_streamlit_config_and_stlite_bundle,
-        test_design_switch_on_start_screen,
-        test_design_switch_keeps_report_state_and_restores_dark,
-        test_unknown_design_value_falls_back_to_dark,
-        test_design_followup_reruns_are_capped,
-        test_palettes_meet_wcag_aa_contrast,
-    ]
-    failures = 0
-    for fn in tests:
-        setup_function(fn)
-        try:
-            fn()
-            print(f"  {fn.__name__}: OK")
-        except AssertionError as exc:
-            failures += 1
-            print(f"  {fn.__name__}: FAIL - {exc}")
-        finally:
-            teardown_function(fn)
-    if failures:
-        raise SystemExit(1)
-    print("OK: AppTest-Verhalten (Seam, Nav, Persistenz, Cache, Reset)")

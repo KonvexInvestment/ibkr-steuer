@@ -228,18 +228,3 @@ def test_merge_keeps_stock_split_fields():
         assert merged_coverage[key] == 2 * value, (key, merged_coverage)
     assert merged['audit']['stock_split_adjustments'] == (
         audit['stock_split_adjustments'] * 2)
-
-
-if __name__ == '__main__':
-    test_merge_keeps_every_report_data_field()
-    print('OK: Merge verliert keine report_data-Felder')
-    test_merge_sums_topf2_by_category()
-    print('OK: topf2_by_category wird summiert')
-    test_merge_keeps_partnership_notice_and_included_amounts()
-    print('OK: Partnership-Blocker wird gemergt')
-    test_merge_sums_transaction_tax_audit()
-    print('OK: TTAX-Audit wird gemergt')
-    test_merge_keeps_closed_lot_coverage_fields()
-    print('OK: Lot-Abdeckung wird kontoweise summiert')
-    test_merge_keeps_stock_split_fields()
-    print('OK: Split-Korrekturen und Kapitalmaßnahmen-Abdeckung werden gemergt')

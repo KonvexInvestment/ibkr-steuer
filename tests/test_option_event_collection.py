@@ -442,32 +442,3 @@ def test_unmatched_respects_exact_and_family_open_keys():
     assert _detect_zufluss_unmatched([close], 2025, {family_original}) == []
     assert len(_detect_zufluss_unmatched([close], 2025, set())) == 1
     print("  OK  unmatched: Exact- und Familien-Match unterdruecken Warnung")
-
-
-if __name__ == '__main__':
-    print("Options-Event-Sammlung (reine Kerne)")
-    test_valid_call_and_put_assignments_detected()
-    test_non_assignments_excluded()
-    test_date_fallback_chain_and_original_order()
-    test_small_pnl_tolerance()
-    test_occ_family_key_groups_renamed_opt_series_only()
-    test_series_events_classification()
-    test_series_events_separate_underlyings_same_strike()
-    test_fifo_open_current_year_sell_is_zufluss()
-    test_fifo_prior_year_sell_closed_in_tax_year()
-    test_fifo_assignment_consumes_without_callback()
-    test_fifo_prior_year_closed_short_stays_done()
-    test_fifo_same_year_partial_close()
-    test_fifo_split_uses_conid_and_cost_basis()
-    test_fifo_split_partial_close_leaves_proportional_open_premium()
-    test_fifo_cross_year_split_corrects_full_prior_premium()
-    test_assignment_fifo_reuses_split_allocation()
-    test_assignment_fifo_partial_assignments_share_original_lot()
-    test_fifo_same_terms_different_conid_stay_separate()
-    test_fifo_changed_terms_without_cost_evidence_do_not_match()
-    test_fifo_exact_conid_uses_contract_quantity()
-    test_fifo_occ_rename_family_fallback()
-    test_fifo_exact_key_priority_over_family()
-    test_unmatched_close_without_history_is_warned_once()
-    test_unmatched_respects_exact_and_family_open_keys()
-    print("Alle Tests bestanden.")

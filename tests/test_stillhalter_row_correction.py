@@ -136,16 +136,3 @@ def test_split_bucket_routing():
     assert _split_stillhalter_correction(10.0, 5.0, None, False)[0] == 'stk'
     assert _split_stillhalter_correction(10.0, 5.0, 'anlage_so', False)[0] == 'stk'
     print("  OK  Split: Bucket-Routing (anlage_so/etf/no_invstg/stk)")
-
-
-if __name__ == '__main__':
-    print("Stillhalter-Row-Korrektur (gemeinsamer Apply-Kern)")
-    test_eur_base_long_position()
-    test_eur_base_short_position_negative_cost()
-    test_usd_base_uses_trade_date_rate()
-    test_adjustment_raw_accumulates_over_multiple_corrections()
-    test_only_row_is_mutated()
-    test_split_gain_first_then_loss()
-    test_split_negative_original_all_loss()
-    test_split_bucket_routing()
-    print("Alle Tests bestanden.")

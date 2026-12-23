@@ -192,10 +192,3 @@ def test_kap_inv_form_excludes_paid_distributions_per_isin():
     assert len(paid) == 1
     assert round(paid[0]["paid_distribution_eur"], 2) == -93.71
     assert legacy["status"] == "paid_distribution_review_required"
-
-
-if __name__ == "__main__":
-    test_kap_inv_tageskurs_delta_applies_tfs_per_isin()
-    test_kap_inv_form_aggregates_by_fund_type_and_blocks_unknowns()
-    test_kap_inv_form_excludes_paid_distributions_per_isin()
-    print("OK: KAP-INV Tageskurs TFS")

@@ -17,8 +17,7 @@ pip install streamlit openpyxl      # openpyxl is only needed for the Excel expo
 
 streamlit run app.py
 python run_tests.py                 # everything; without test_data/ only the synthetic tests
-python tests/test_dedupe.py         # a single test file
-python -m unittest tests/test_german_dividend_tax.py    # this one uses unittest
+python run_tests.py test_dedupe     # single test files; running one directly does nothing
 python extract_ibkr_data.py <flex_query_export>.xml /tmp/ibkr_extract
 python calculate_tax_report.py /tmp/ibkr_extract
 ```
@@ -41,7 +40,7 @@ python calculate_tax_report.py /tmp/ibkr_extract
 
 ## Tests
 
-Tax logic changes need a regression test, preferably a small synthetic fixture in `tests/`. Register new files in `SYNTHETIC_TESTS` in `run_tests.py`; `tests/test_repo_rules.py` fails otherwise. UI flows are covered by `tests/test_app_ui.py` (Streamlit AppTest).
+Tax logic changes need a regression test, preferably a small synthetic fixture in `tests/`. `run_tests.py` picks up every `tests/test_*.py`, both `test_*` functions and `unittest` classes, and runs them in one process: a test must undo what it changes globally. UI flows are covered by `tests/test_app_ui.py` (Streamlit AppTest).
 
 Synthetic fixtures only prove that a branch works, not that IBKR exports look like that. When a change adds or reroutes a category or booking code, check the assumption against a real Flex Query export and say in the pull request which parts are synthetic only.
 

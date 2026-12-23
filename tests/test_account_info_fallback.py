@@ -141,7 +141,3 @@ class AccountInfoFallback(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), \
                     self.assertRaisesRegex(ValueError, 'Basiswährungen'):
                 extract_quarterly_xmls([q1, q2], out)
-
-
-if __name__ == '__main__':
-    unittest.main()

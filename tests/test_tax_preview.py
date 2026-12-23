@@ -584,7 +584,3 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(rows[0]['expiry'], EXPIRY)
         self.assertEqual(rows[0]['reportDate'], END)
         self.assertEqual(context(rows)['groups'][0]['pattern'], 'Box Spread')
-
-
-if __name__ == '__main__':
-    unittest.main()

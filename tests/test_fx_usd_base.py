@@ -180,7 +180,3 @@ class UsdBaseFx(unittest.TestCase):
         self.assertIn('functionalCurrency=USD, Währungen HKD', note)
         self.assertIn('Konto U1: Kontobasiswährung USD', note)
         self.assertEqual(note.count('Warum IBKRs Werte nicht passen:'), 1)
-
-
-if __name__ == '__main__':
-    unittest.main()

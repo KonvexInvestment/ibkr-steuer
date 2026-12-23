@@ -97,15 +97,3 @@ def test_inputs_not_mutated():
     _dedupe_funds(frows)
     assert frows == fsnapshot
     print("  OK  Purity: Eingaben unveraendert")
-
-
-if __name__ == '__main__':
-    print("Trade-/Funds-Dedupe (reine Kerne)")
-    test_trades_dedupe_by_trade_id()
-    test_trades_partial_fills_with_same_attributes_survive()
-    test_trades_without_trade_id_preserve_every_fill()
-    test_trades_missing_and_blank_ids_are_not_identities()
-    test_funds_dedupe_key_includes_activity_description()
-    test_funds_without_transaction_id_use_full_row()
-    test_inputs_not_mutated()
-    print("Alle Tests bestanden.")

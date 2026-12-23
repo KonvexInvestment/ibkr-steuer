@@ -8,8 +8,6 @@ den FIFO-Startpunkt auf die juengeren Sells.
 
 Mixed-Year-Konsum: Wenn eine Steuerjahr-Andienung Sells aus mehreren Jahren
 konsumiert, muss nur der Vorjahresanteil als cross-year gelten.
-
-Aufruf: python tests/test_cross_year_series.py
 """
 import os
 import sys
@@ -3168,64 +3166,3 @@ def test_future_assignment_fee_stays_in_future_basis():
     assert not rd["audit"]["stillhalter_corrections_dropped"]
 
     print("  TC57 Andienungsgebuehr bleibt Anschaffungsnebenkosten des Futures: OK")
-
-
-if __name__ == "__main__":
-    test_cross_year_put_series()
-    test_cross_year_call_series()
-    test_steueryahr_only_no_op()
-    test_mixed_year_assignment_splits_cross_year_premium()
-    test_issue_56_prior_year_correction_uses_underlying()
-    test_issue_56_current_year_zufluss_uses_underlying()
-    test_put_assignment_does_not_double_correct_strike_basis()
-    test_put_assignment_corrects_reduced_cost_basis()
-    test_same_day_put_assignment_does_not_double_correct_strike_basis()
-    test_prior_year_put_lot_sold_before_tax_year_does_not_touch_current_sale()
-    test_prior_year_put_lot_sold_in_tax_year_is_still_corrected()
-    test_same_year_put_requires_matching_closed_lot()
-    test_zufluss_fifo_current_close_consumes_prior_sell_first()
-    test_zufluss_fifo_prior_close_consumes_prior_sell_before_tax_year()
-    test_cross_year_put_topf1_consistent_across_fx_rates()
-    test_cross_year_put_correction_only_hits_sell_rows()
-    test_cross_year_put_correction_handles_spaced_underlying_symbol()
-    test_cross_year_worthless_expiry_gets_prior_zufluss_correction()
-    test_same_year_worthless_expiry_no_correction()
-    test_call_assignment_correction_only_hits_assignment_day_sale()
-    test_put_and_call_premium_stack_on_same_stock_row()
-    test_unapplied_correction_is_tracked_and_warned()
-    test_call_assignment_short_cover_correction_on_buy_row()
-    test_two_same_day_call_assignments_use_separate_cover_lots()
-    test_two_same_day_put_assignments_use_separate_lots()
-    test_call_short_cover_without_closed_lots_falls_back_to_trades()
-    test_call_cover_with_partial_closed_lots()
-    test_call_assignment_mixed_long_and_short_without_lots()
-    test_call_assignment_open_short_is_not_an_error()
-    test_call_correction_targets_assignment_row_not_unrelated_same_day_trade()
-    test_worthless_expiry_without_history_warns_unmatched()
-    test_prior_put_assignment_without_original_sell_warns_unmatched()
-    test_unrelated_prior_put_without_sell_does_not_warn_current_report()
-    test_cross_year_assignment_matches_prior_sell_across_date_formats()
-    test_put_correction_prefers_matching_lot_cost_row()
-    test_occ_renamed_series_close_matches_original_sell()
-    test_occ_family_prefers_exact_series()
-    test_fop_digit_suffix_not_grouped()
-    test_option_split_matches_by_conid_and_cost_basis()
-    test_split_call_assignment_reclassifies_premium_and_stock_pnl()
-    test_cross_year_split_put_assignment_uses_new_contract_quantity()
-    test_put_ratio_assignment_corrects_closed_short_slice()
-    test_same_day_independent_stock_short_keeps_strike_basis()
-    test_long_put_exercise_evidence_is_quantity_capped()
-    test_long_put_exercise_override_requires_embedded_premium()
-    test_correction_stage3_respects_target_direction()
-    test_future_option_assignments_correct_only_embedded_future_pnl()
-    test_future_assignment_requires_exact_open_timestamp()
-    test_cross_year_future_assignment_corrects_only_current_close()
-    test_future_assignment_without_closed_lot_warns_and_stays_unchanged()
-    test_cross_year_future_assignment_without_sell_history_warns()
-    test_historical_direct_future_close_not_reported_in_current_audit()
-    test_future_assignment_rejects_conflicting_lot_transaction_id()
-    test_deferred_fsfop_call_corrects_future_cover()
-    test_partial_future_assignment_warns_only_for_realized_remainder()
-    test_cross_year_future_assignment_missing_delivery_warns_from_lot()
-    test_future_assignment_fee_stays_in_future_basis()
-    print("\nOK: alle 57 TCs gruen")

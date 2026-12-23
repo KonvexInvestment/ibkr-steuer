@@ -98,12 +98,10 @@ Die synthetischen Regressionstests in `tests/` laufen ohne weitere Daten und dec
 
 ```bash
 python run_tests.py
-python tests/test_cross_year_series.py
-python tests/test_asset_category_routing.py
-python tests/test_fx_negative_balance.py
+python run_tests.py test_cross_year_series test_asset_category_routing
 ```
 
-`python run_tests.py` ruft alle in seiner `SYNTHETIC_TESTS`-Liste registrierten Testdateien aus `tests/` auf. Liegt lokal ein `test_data/`-Verzeichnis mit echten Kontodaten, laufen vorher zusätzlich Audit-Szenarien gegen echte IBKR-Exporte. Das Verzeichnis gehört nicht ins Repository; ohne es meldet der Runner, dass die Audit-Szenarien fehlen, und führt nur die synthetischen Tests aus. Dieselben Tests laufen bei jedem Pull Request in GitHub Actions.
+`python run_tests.py` führt alle Dateien `tests/test_*.py` aus. Liegt lokal ein `test_data/`-Verzeichnis mit echten Kontodaten, laufen vorher zusätzlich Audit-Szenarien gegen echte IBKR-Exporte. Das Verzeichnis gehört nicht ins Repository; ohne es meldet der Runner, dass die Audit-Szenarien fehlen, und führt nur die synthetischen Tests aus. Dieselben Tests laufen bei jedem Pull Request in GitHub Actions.
 
 ## Steuerliche Grundlagen
 

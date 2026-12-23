@@ -596,7 +596,3 @@ class Preview(unittest.TestCase):
         latest_a = dict(latest, open_options=[])
         ctx = tax_preview.build_context({'UA': [latest_a], 'UB': [latest]}, [a, b])
         self.assertFalse(any('von UA übertragen' in w for w in ctx['warnings']))
-
-
-if __name__ == '__main__':
-    unittest.main(verbosity=2)

@@ -11,8 +11,6 @@ und Basis nach dem Split (Forward Split) korrigiert.
 Echte Splits zwischen Andienung und Verkauf kommen in den lokalen Exporten
 nicht vor; die Fixtures folgen dem Muster der CorporateActions-Sektion
 (Typ FS/RS/FI, levelOfDetail DETAIL, actionID verbindet alte und neue conid).
-
-Aufruf: python tests/test_stock_split_assignments.py
 """
 import contextlib
 import csv
@@ -1165,34 +1163,3 @@ def test_anlage_so_cross_year_lookup_follows_lot_open_day():
     assert_close(sale["fifoPnlRealized"], 500, label="Trade-Zeile")
     print("  OK  Anlage SO, Vorjahres-Andienung: Lookup über den "
           "Eröffnungstag des gematchten Lots (700 → 500)")
-
-
-if __name__ == "__main__":
-    test_split_index_reads_ratio_from_text_and_tolerates_cash_in_lieu()
-    test_split_index_flags_contradicting_quantities_and_missing_ratio()
-    test_split_factor_follows_chain_and_respects_time_window()
-    test_split_chain_without_action_id_links_rows_by_security_identity()
-    test_split_chain_without_action_id_corrects_with_full_factor()
-    test_partial_year_exports_keep_split_chain_without_transaction_ids()
-    test_reverse_split_same_year_put_restores_full_premium()
-    test_forward_split_fund_restores_strike_not_post_split_gap()
-    test_forward_split_without_conid_change_and_partial_sale()
-    test_cross_year_put_assignment_with_split_before_sale()
-    test_split_without_ratio_is_review_case_not_silent_correction()
-    test_reverse_split_without_corporate_actions_is_review_case()
-    test_cross_year_reverse_split_without_corporate_actions_is_review_case()
-    test_above_strike_review_skips_short_lots_and_basis_at_strike()
-    test_anlage_so_lot_premium_uses_assignment_shares_after_split()
-    test_anlage_so_cross_year_partial_sale_uses_full_assignment()
-    test_split_with_new_symbol_links_assignment_and_sale()
-    test_anlage_so_cross_year_lookup_uses_assignment_day_not_booking_day()
-    test_split_identity_accepts_symbols_with_spaces()
-    test_split_link_ignores_reused_old_ticker()
-    test_split_chain_with_symbol_change_then_new_conid_stays_linked()
-    test_anlage_so_cross_year_lookup_follows_lot_open_day()
-    test_cross_year_corrections_follow_lots_not_input_order()
-    test_tageskurs_restore_follows_lots_not_file_order()
-    test_history_corporate_actions_reach_the_split_index()
-    test_call_cover_with_unknown_ratio_is_review_not_open_short()
-    test_call_short_cover_after_split_with_and_without_lots()
-    print("OK: Issue #98 Aktiensplit zwischen Andienung und Verkauf")

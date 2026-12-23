@@ -119,7 +119,3 @@ class RequiredTradeFields(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), \
                     self.assertRaisesRegex(ValueError, 'history.xml'):
                 extract_fx_multi_xml([main, history], out)
-
-
-if __name__ == '__main__':
-    unittest.main()

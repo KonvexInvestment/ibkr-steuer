@@ -381,7 +381,3 @@ class FxLedger(unittest.TestCase):
         self.assertAlmostEqual(merged['fx_results']['USD']['net'], 36)
         text = notices(merged)['fx_ledger_computed']['body']
         self.assertIn('USD (Konto U1) +18,00 EUR; USD (Konto U2) +18,00 EUR', text)
-
-
-if __name__ == '__main__':
-    unittest.main()

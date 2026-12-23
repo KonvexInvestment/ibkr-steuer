@@ -15,8 +15,6 @@ eines nachgebauten Saldos das Vorzeichen der IBKR-Buchung auswertet:
 - Zufluss mit realisiertem Ergebnis = Short-Close = Tilgung, nicht steuerbar
 - Abfluss = Long-Close, ungekuerzt steuerbar (IBKR trennt den gedeckten Teil selbst)
 - Margin-Tage stammen aus IBKRs balance-Spalte, mit Kumulations-Fallback
-
-Aufruf: python tests/test_fx_negative_balance.py
 """
 import os
 import sys
@@ -961,52 +959,3 @@ def tc34_partial_year_stops_at_statement_end():
     days = _negative_days_from_balance_timeline(
         [('2025-06-29', 't', -100, 0, -100)], '', 0, TAX_YEAR, end)
     assert days == {'2025-06-29', '2025-06-30'}
-
-
-def run_all():
-    tests = [tc1_margin_tilgung, tc2_dauerhaft_margin_via_aktienkauf,
-             tc3_voll_im_plus, tc4_negative_starting_balance,
-             tc5_dint_auf_schuld, tc6_stale_lot_bug,
-             tc7_engine_unit_init_negative, tc8_engine_unit_zufluss_tilgt_teilweise,
-             tc9_positive_sb_ohne_rate, tc10_same_sign_match,
-             tc11_multi_currency_consumed_scoping, tc12_sort_key_mixed_txid,
-             tc13_missing_rate_event_tracks_balance,
-             tc14_unknown_starting_lot_preserves_fifo_order,
-             tc15_blank_activity_code_consumes_without_pnl,
-             tc16_option_b_skips_csv_when_starting_balance_negative,
-             tc17_negative_days_are_calendar_days,
-             tc18_option_a_without_cash_timeline,
-             tc19_option_a_keeps_negative_currency_without_pnl,
-             tc20_option_a_opt_out_uses_xml_raw_value,
-             tc21_option_b_opt_out_uses_csv_raw_despite_negative_balance,
-             tc22_option_c_opt_out_uses_fifo_raw_path,
-             tc23_debt_repayment_unit,
-             tc24_inflow_realization_is_not_taxable,
-             tc25_partially_covered_outflow_is_not_scaled,
-             tc26_opt_out_keeps_debt_repayment,
-             tc27_margin_days_use_ibkr_balance_column,
-             tc28_missing_balance_column_falls_back_to_cumulation,
-             tc29_opening_row_with_pnl_is_reported,
-             tc30_incompatible_fx_currency_stops_computation,
-             tc31_fx_currency_gate_only_checks_tax_year,
-             tc32_usd_base_fx_section_stays_open,
-             tc33_usd_fx_section_is_excluded_but_other_income_survives,
-             tc34_partial_year_stops_at_statement_end]
-    failed = 0
-    for tc in tests:
-        try:
-            tc()
-        except AssertionError as e:
-            failed += 1
-            print(f"FAIL {tc.__name__}: {e}")
-        except Exception as e:
-            failed += 1
-            print(f"ERROR {tc.__name__}: {type(e).__name__}: {e}")
-    if failed:
-        print(f"\n{failed}/{len(tests)} Tests fehlgeschlagen.")
-        sys.exit(1)
-    print(f"\nAlle {len(tests)} FX-Margin-Tests grün.")
-
-
-if __name__ == "__main__":
-    run_all()
