@@ -9,6 +9,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from calculate_tax_report import calculate_tax, get_no_invstg_summary
+from ui_model import build_view_model
 from etf_classification import (
     ETF_CLASSIFICATION,
     ETF_CLASSIFICATION_REVIEW,
@@ -167,11 +168,11 @@ def test_qyld_sale_and_distribution_route_to_kap_inv():
     assert round(kap_inv["etf_wht_anrechenbar_eur"], 2) == 5.25
     assert round(rd["zeile_41_withholding_tax_eur"], 2) == 5.25
     assert round(kap_inv["etf_net_taxable_eur"], 2) == 105.00
-    form_lines = {line["line"]: line for line in rd["kap_inv_form"]["lines"]}
+    form_lines = {line["line"]: line for line in build_view_model(rd, [], {})["kap_inv_form"]["lines"]}
     assert round(form_lines[4]["amount_raw_eur"], 2) == 50.00
     assert round(form_lines[4]["taxable_control_eur"], 2) == 35.00
     assert round(form_lines[14]["amount_raw_eur"], 2) == 100.00
-    assert rd["kap_inv_form"]["status"] == "advance_lump_sum_review_required"
+    assert build_view_model(rd, [], {})["kap_inv_form"]["status"] == "advance_lump_sum_review_required"
 
 
 def test_gld_is_verified_other_fund_without_quarantine():
@@ -890,8 +891,8 @@ def test_unknown_product_has_no_automatic_tax_or_wht_fallback():
     assert round(item["wht_anrechenbar"], 2) == 0.00
     assert round(rd["kap_inv"]["etf_net_taxable_eur"], 2) == 0.00
     assert round(rd["zeile_41_withholding_tax_eur"], 2) == 0.00
-    assert UNKNOWN_ISIN in rd["kap_inv_form"]["blocked_isins"]
-    assert rd["kap_inv_form"]["lines"] == []
+    assert UNKNOWN_ISIN in build_view_model(rd, [], {})["kap_inv_form"]["blocked_isins"]
+    assert build_view_model(rd, [], {})["kap_inv_form"]["lines"] == []
     assert round(rd["fx_correction_by_topf"]["KAP-INV"], 2) == 100.00
     assert round(rd["fx_correction_kap_inv_taxable"], 2) == 0.00
     assert round(
@@ -1149,7 +1150,7 @@ def test_manual_no_invstg_override_routes_unknown_product_to_topf2():
     assert rd["no_invstg_overrides_applied"] == [UNKNOWN_ISIN]
     assert UNKNOWN_ISIN not in rd["kap_inv"]["etf_by_isin"]
     assert rd["kap_inv"]["etf_unknown_isins"] == []
-    assert rd["kap_inv_form"]["blocked_isins"] == []
+    assert build_view_model(rd, [], {})["kap_inv_form"] == {}  # kein Fonds
     # Gewinn 100 + Ausschuettung 20 in Topf 2, nichts in den Aktienzeilen.
     assert round(rd["zeile_19_netto_eur"], 2) == 120.00
     assert round(rd["zeile_20_stock_gains_eur"], 2) == 0.00

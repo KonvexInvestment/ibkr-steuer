@@ -493,7 +493,8 @@ def test_anonymous_trade_totals_match_single_quarterly_and_history_paths():
             fund = report['kap_inv']['etf_by_isin']['US9219468850']
             assert abs(fund['loss'] - expected_loss) < 1e-9, (mode, fund)
             assert len(report['trade_details']) == 3, mode
-            detail, = report['kap_inv_form']['details']
+            from ui_model import build_view_model
+            detail, = build_view_model(report, [], {})['kap_inv_form']['details']
             assert detail['sale_line'] == 26
             assert abs(detail['sale_raw_eur'] - expected_loss) < 1e-9
             final = compute_user_facing(report)

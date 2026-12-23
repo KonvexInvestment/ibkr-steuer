@@ -14,6 +14,7 @@ from calculate_tax_report import (
     calculate_tax,
     get_kap_inv_tageskurs_delta_for_reporting,
 )
+from ui_model import build_view_model
 
 
 STRIKE = 40.0
@@ -290,8 +291,8 @@ def test_same_year_qdte_restores_roc_and_premium_to_strike_basis():
                  label="QDTE KAP-INV Tageskurs roh")
     assert_close(by_isin["taxable_delta"], 0.0,
                  label="QDTE KAP-INV Tageskurs steuerpflichtig blockiert")
-    assert QDTE_ISIN in report["kap_inv_form"]["blocked_isins"]
-    assert report["kap_inv_form"]["status"] == \
+    assert QDTE_ISIN in build_view_model(report, [], {})["kap_inv_form"]["blocked_isins"]
+    assert build_view_model(report, [], {})["kap_inv_form"]["status"] == \
         "classification_review_required"
     audit = report["audit"]["invstg_put_basis_adjustments"]
     assert len(audit) == 1 and audit[0]["source"] == "same_year_put"
@@ -315,7 +316,7 @@ def test_same_year_classified_fund_reports_taxable_tageskurs():
         label="classified fund combined KAP-INV loss",
     )
     assert CLASSIFIED_FUND_ISIN not in \
-        report["kap_inv_form"]["blocked_isins"]
+        build_view_model(report, [], {})["kap_inv_form"]["blocked_isins"]
 
 
 def test_regular_stock_keeps_premium_only_correction():

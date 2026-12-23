@@ -13,8 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import extract_ibkr_data as extract
 import ui_model
-from calculate_tax_report import calculate_tax
-from test_merge_completeness import load_merge_report_data
+from calculate_tax_report import calculate_tax, merge_report_data
 
 ZERO_CASH = {
     'dividends': '0', 'paymentInLieu': '0', 'brokerInterest': '0',
@@ -256,14 +255,13 @@ def test_fx_notice_says_that_the_fx_result_is_missing():
 
 
 def test_merge_keeps_the_gap_of_each_account():
-    merge = load_merge_report_data()
     with tempfile.TemporaryDirectory() as tmp:
         clean = report_for(write_xml(tmp, 'a.xml', FUNDS, account='U1'), tmp=tmp)
         gap_a = report_for(write_xml(tmp, 'b.xml', cash_report(dividends='20'),
                                      account='U2'), tmp=tmp)
         gap_b = report_for(write_xml(tmp, 'c.xml', cash_report(dividends='30'),
                                      account='U3'), tmp=tmp)
-    merged = merge([copy.deepcopy(r) for r in (clean, gap_a, gap_b)])
+    merged = merge_report_data([copy.deepcopy(r) for r in (clean, gap_a, gap_b)])
     assert [g['account_id'] for g in merged['audit']['funds_gaps']] == ['U2', 'U3']
     notice = notice_of(merged)
     assert notice['count'] == 2

@@ -267,12 +267,69 @@ def get_kap_line_41_for_reporting(report_data, invstg_enabled=True):
     )
 
 
-def merge_kap_inv_wht_for_reporting(kap_inv_reports):
-    """Sum finished per-account fund credits without a new global cap."""
-    return sum(
-        get_kap_inv_wht_for_reporting(kap_inv)
-        for kap_inv in (kap_inv_reports or ())
-    )
+# Mehrere Konten: Zahlen addieren, Listen aneinanderhängen, Wörterbücher
+# feldweise, Texte und Kennzeichen müssen gleich sein. Nur Felder, für die das
+# nicht passt, stehen hier (Schlüssel = Feldname auf jeder Ebene des Reports).
+_MERGE_RULES = {
+    'tax_year': 'same', 'tfs_rate': 'same',
+    'fx_source': lambda pair: pair[0] if pair[0] == pair[1] else 'mixed',
+    'has_trade_price': all, 'xml_has_fx_data': all, 'fx_has_prior_data': all,
+    'fx_has_negative_balance': any, 'has_negative_balance': any,
+    'csv_raw_only': any, 'ecb_rates_used': any,
+    'days_negative': max, 'usd_to_eur_rates_count': max,
+    # Gemeinsame Einträge nur einmal.
+    'account_ids': 'union', 'all_traded_etf_isins': 'union',
+    'etf_unknown_isins': 'union', 'anlage_so_overrides_applied': 'union',
+    'no_invstg_overrides_applied': 'union', 'underlying_symbol_aliases': 'union',
+    'required_documents': 'union', 'sources': 'union', 'symbols': 'union',
+    'descriptions': 'union',
+    # Listen mit einem Eintrag je Schlüssel.
+    'unhandled_activity_codes': 'code', 'unrouted_asset_categories': 'category',
+    'classification_review_items': 'isin',
+}
+
+
+def _merge_values(name, a, b, path):
+    rule = _MERGE_RULES.get(name)
+    if callable(rule):
+        return rule((a, b))
+    if type(a) is not type(b) and {type(a), type(b)} != {int, float}:
+        raise TypeError(f'Mehrkonten-Merge {path}: '
+                        f'{type(a).__name__} und {type(b).__name__}')
+    if isinstance(a, dict):
+        merged = {**a, **b}
+        for key in a.keys() & b.keys():
+            merged[key] = _merge_values(
+                name if rule == 'union' else key, a[key], b[key], f'{path}.{key}')
+        return merged
+    if isinstance(a, list):
+        if rule == 'union':
+            return list(dict.fromkeys(a + b))
+        if rule:
+            left, right = ({item[rule]: item for item in items} for items in (a, b))
+            return list(_merge_values('', left, right, path).values())
+        return a + b
+    if isinstance(a, (int, float)) and not isinstance(a, bool) and rule != 'same':
+        return a + b
+    if a != b:
+        raise ValueError(f'Mehrkonten-Merge {path}: {a!r} und {b!r}')
+    return a
+
+
+def merge_report_data(reports):
+    """Ein Report über alle Konten; die Einzelreports bleiben unverändert.
+
+    Neue Felder brauchen keine Regel, solange Addieren und Aneinanderhängen
+    passen. Widersprüchliche Texte brechen ab, statt den Wert des ersten
+    Kontos zu zeigen.
+    """
+    merged = reports[0]
+    for report in reports[1:]:
+        merged = _merge_values('', merged, report, 'report')
+    if len(reports) > 1:
+        merged['trade_details'].sort(
+            key=lambda row: row.get('dateTime') or row.get('reportDate') or 'zzzz')
+    return merged
 
 
 def calculate_creditable_foreign_tax(gross_distribution, tax_withheld,
@@ -12249,13 +12306,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # Foreign tax on fund distributions is entered on Anlage KAP line 41,
     # not on KAP-INV. Keep the legacy non-fund field separate for reconciliation.
     zeile_41_withholding_tax_eur = withholding_tax_eur + etf_wht_anrechenbar
-    kap_inv_form = build_kap_inv_form(
-        etf_by_isin,
-        fx_correction_kap_inv_by_isin,
-        etf_unknown_isins,
-        include_tageskurs=True,
-    )
-    kap_inv_form['kap_line_41_creditable_tax_eur'] = etf_wht_anrechenbar
 
     report_data = {
         "zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur": domestic_taxed_dividends_eur,
@@ -12333,7 +12383,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "etf_unknown_isins": etf_unknown_isins,
             "etf_stillhalter_premium_eur": etf_stillhalter_premium_eur,
         },
-        "kap_inv_form": kap_inv_form,
         # Anlage SO (§23 EStG — physische Gold-ETCs)
         "anlage_so": anlage_so_result,
         # Alle ETF-ISINs, die im Report auftauchen (für GUI-Override-Auswahl)

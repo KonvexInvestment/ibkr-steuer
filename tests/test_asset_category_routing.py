@@ -32,6 +32,7 @@ from calculate_tax_report import (  # noqa: E402
     register_unhandled_activity_code,
     register_unrouted_category,
 )
+from ui_model import build_view_model  # noqa: E402
 
 
 def _write_csv(path, rows):
@@ -298,8 +299,8 @@ def test_pnl_summary_unknown_etf_routes_to_kap_inv():
     _assert_close(fund["gain"], 125.0, "KAP-INV-Gewinn roh")
     _assert_close(fund["loss"], -25.0, "KAP-INV-Verlust roh")
     assert isin in report["kap_inv"]["etf_unknown_isins"]
-    assert isin in report["kap_inv_form"]["blocked_isins"]
-    assert report["kap_inv_form"]["status"] == "classification_review_required"
+    assert isin in build_view_model(report, [], {})["kap_inv_form"]["blocked_isins"]
+    assert build_view_model(report, [], {})["kap_inv_form"]["status"] == "classification_review_required"
     print("  OK  pnl_summary: unbekannter ETF bleibt KAP-INV-Prueffall")
 
 

@@ -29,8 +29,8 @@ sys.path.insert(0, str(ROOT / 'tests'))
 import extract_ibkr_data
 import ui_model
 from calculate_tax_report import (
-    calculate_fx_ledger_results, calculate_tax, fx_ledger_rate_lookup)
-from test_merge_completeness import load_merge_report_data
+    calculate_fx_ledger_results, calculate_tax, fx_ledger_rate_lookup,
+    merge_report_data)
 
 RATES = {'2026-01-01': 0.90, '2026-01-09': 0.80, '2026-02-10': 0.85,
          '2026-03-10': 0.88, '2026-04-10': 0.92, '2026-05-11': 0.95,
@@ -373,9 +373,8 @@ class FxLedger(unittest.TestCase):
         self.assertEqual((usd['net'], usd['final_balance']), (0, 200))
 
     def test_two_accounts(self):
-        merge = load_merge_report_data()
         a, b = report(statement()), report(statement(account='U2'))
-        merged = merge([copy.deepcopy(a), copy.deepcopy(b)])
+        merged = merge_report_data([copy.deepcopy(a), copy.deepcopy(b)])
         self.assertEqual([e['account_id'] for e in merged['audit']['fx_ledger']],
                          ['U1', 'U2'])
         self.assertAlmostEqual(merged['fx_results']['USD']['net'], 36)

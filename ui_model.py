@@ -2276,7 +2276,6 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
             ov['unconfirmed_unknown_isins'],
             include_tageskurs=toggles['tageskurs'],
         )
-        kap_inv_form['kap_line_41_creditable_tax_eur'] = final['etf_wht']
     no_invstg_summary = calculate_tax_report.get_no_invstg_summary(
         d, include_tageskurs=toggles['tageskurs'],
     )

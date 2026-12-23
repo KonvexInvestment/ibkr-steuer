@@ -21,8 +21,9 @@ from calculate_tax_report import (
     get_kap_inv_wht_for_reporting,
     get_withholding_tax_for_reporting,
     get_wht_event_status_label,
-    merge_kap_inv_wht_for_reporting,
+    merge_report_data,
 )
+from ui_model import build_view_model
 
 
 def calculate_for_funds(funds, dba_beta=False, coverage_from="2025-01-01"):
@@ -174,17 +175,18 @@ def test_line_41_invstg_toggle_replaces_fund_tax_without_double_counting():
 
 
 def test_multi_account_sums_finished_credits_without_global_recap():
-    account_one = calculate_creditable_foreign_tax(1000, 300, 0, 0.30, 0.15)
-    account_two = calculate_creditable_foreign_tax(1000, 0, 0, 0.30, 0.15)
-    merged = merge_kap_inv_wht_for_reporting([
-        {"etf_wht_anrechenbar_eur": account_one["creditable_tax_eur"]},
-        {"etf_wht_anrechenbar_eur": account_two["creditable_tax_eur"]},
-    ])
-    assert merged == 150.0
-    globally_recalculated = calculate_creditable_foreign_tax(
-        2000, 300, 0, 0.30, 0.15
-    )["creditable_tax_eur"]
-    assert globally_recalculated == 300.0
+    common = {
+        "fxRateToBase": "1", "currency": "EUR", "subCategory": "ETF",
+        "isin": "US78462F1030", "symbol": "SPY",
+        "date": "2025-06-30", "reportDate": "2025-06-30",
+    }
+    dividend = {**common, "activityCode": "DIV", "amount": "1000"}
+    tax = {**common, "activityCode": "FRTAX", "amount": "-300"}
+    merged = merge_report_data([
+        calculate_for_funds([dividend, tax], dba_beta=True),
+        calculate_for_funds([dividend], dba_beta=True)])
+    # Über beide Konten gerechnet wären 300 EUR anrechenbar (15 % von 2.000).
+    assert merged["kap_inv"]["etf_wht_anrechenbar_eur"] == 150.0
 
 
 def test_verified_us_funds_have_treaty_rate():
@@ -243,7 +245,7 @@ def test_paid_short_distributions_are_excluded_from_form_lines():
     assert round(spy["div"], 2) == 50.00
     assert round(spy["div_received"], 2) == 100.00
     assert round(spy["div_paid"], 2) == -50.00
-    form = rd["kap_inv_form"]
+    form = build_view_model(rd, [], {})["kap_inv_form"]
     lines = {line["line"]: line for line in form["lines"]}
     # Zeile 4 zeigt nur die ZUGEFLOSSENE Ausschuettung, kein Netting
     assert round(lines[4]["amount_raw_eur"], 2) == 100.00
@@ -284,7 +286,7 @@ def test_reversed_distributions_are_not_treated_as_paid():
     assert round(spy["div"], 2) == 101.00
     assert round(spy["div_received"], 2) == 101.00
     assert round(spy.get("div_paid", 0.0), 2) == 0.00
-    form = rd["kap_inv_form"]
+    form = build_view_model(rd, [], {})["kap_inv_form"]
     lines = {line["line"]: line for line in form["lines"]}
     assert round(lines[4]["amount_raw_eur"], 2) == 101.00
     assert not form["negative_distribution_details"]
@@ -311,7 +313,7 @@ def test_reversal_without_distribution_in_tax_year_is_a_review_case():
         {**common, "activityCode": "DIV", "amount": "90",
          "activityDescription": desc},
     ])
-    form = rd["kap_inv_form"]
+    form = build_view_model(rd, [], {})["kap_inv_form"]
     lines = {line["line"]: line for line in form["lines"]}
     assert round(lines.get(4, {}).get("amount_raw_eur", 0.0), 2) == 0.00
     details = form["reversal_without_distribution_details"]
