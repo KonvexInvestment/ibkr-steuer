@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 34  # Fehlende USD-Eröffnungskurse aus EZB-Referenzkursen.
+SCHEMA_VERSION = 35  # Prämie aus Vorjahres-Call-Andienungen in Aktien-Shorts.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 14  # Hinweis und Excel-Notiz zu EZB-Eröffnungskursen.
+VIEW_SCHEMA_VERSION = 15  # Vorjahres-Andienungen: Texte für Puts und Calls.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -804,9 +804,9 @@ def _zufluss_off_notice(report, ctx):
     Aus lässt Vorjahres-Prämien angedienter und glattgestellter Shorts im
     Steuerjahr. Das ist eine Vergleichsrechnung für eine Vorjahreserklärung
     ohne diese Prämien, kein Wahlrecht; sonst wären sie doppelt erfasst.
-    Nicht erfasst ist die Strike-Basis aus Put-Andienungen früherer Jahre
-    (cross_year_put_corrections): Sie wirkt zeilenweise auf den Verkauf
-    (Topf 1 oder KAP-INV) und bleibt deshalb unabhängig vom Schalter; der
+    Nicht erfasst ist die Strike-Basis aus Andienungen früherer Jahre
+    (cross_year_put_corrections, Puts und Calls): Sie wirkt zeilenweise auf
+    die Schließung (Topf 1 oder KAP-INV) und bleibt deshalb unabhängig vom Schalter; der
     Hinweis nennt ihre Anzahl.
     """
     if ctx.get('zufluss_on', True):
@@ -844,10 +844,10 @@ def _zufluss_off_notice(report, ctx):
         # Nur die Anzahl: correction_eur steht zum Kurs des Aktienverkaufs,
         # vor Tageskurs-Korrektur, und trifft auch Fondsanteile (KAP-INV).
         body += (
-            f" Nicht enthalten: Bei {len(put_lots)} Verkaufsposition(en) aus "
-            "Put-Andienungen früherer Jahre (Aktien oder Fondsanteile) bleibt "
-            "die Anschaffung auf Strike-Basis korrigiert. Wurde diese Prämie "
-            "auch im Andienungsjahr nicht angesetzt, fehlt sie in dieser "
+            f" Nicht enthalten: Bei {len(put_lots)} geschlossenen Position(en) "
+            "aus Andienungen früherer Jahre (Aktien oder Fondsanteile) bleibt "
+            "die Kostenbasis auf Strike korrigiert. Wurde diese Prämie "
+            "auch im Verkaufsjahr nicht angesetzt, fehlt sie in dieser "
             "Rechnung.")
     still_open = _prior_year_open_shorts(report)
     if still_open:
@@ -918,7 +918,7 @@ def _prior_openings_notice(openings, ctx):
                  "umgerechnet, soweit der Export keinen Kurs enthält.")
     body += (
         " Mit dem Vorjahres-XML wird die Rechnung genauer: Nur damit erkennt "
-        "der Rechner auch Aktien und Fondsanteile aus Put-Andienungen früherer "
+        "der Rechner auch Aktien und Fondsanteile aus Andienungen früherer "
         "Jahre, deren Prämie sonst noch im Verkaufsergebnis steckt.")
     return _notice(
         'prior_openings_from_lots', 'prueffall', 'normal',
@@ -1563,9 +1563,8 @@ def collect_notices(report, context=None):
         if any(lot.get('assetCategory') == 'STK' for lot in ecb_lots):
             body += (
                 " Nur mit dem XML des Eröffnungsjahres erkennt der Rechner "
-                "auch Aktien und Fondsanteile, die damals per Put-Andienung "
-                "gekommen sind und deren Prämie sonst noch im "
-                "Verkaufsergebnis steckt.")
+                "auch Aktien und Fondsanteile, die aus einer Andienung "
+                "stammen und deren Prämie sonst noch im Ergebnis steckt.")
         notices.append(_notice(
             'tageskurs_kaufkurs_ezb', 'transparenz', 'normal',
             'Eröffnungskurs aus EZB-Referenzkursen', body,
@@ -1580,7 +1579,6 @@ def collect_notices(report, context=None):
     if suspected:
         symbols = ", ".join(sorted({lot.get('symbol') or lot.get('isin') or '?'
                                     for lot in suspected}))
-        shorts = sum(1 for lot in suspected if lot.get('side') == 'short')
         body = (
             f"Bei {len(suspected)} geschlossenen Aktien- oder "
             f"Fondsposition(en) ({symbols}) fehlt die Eröffnung in den "
@@ -1589,18 +1587,10 @@ def collect_notices(report, context=None):
             "Position aus der Andienung einer verkauften Option, hat IBKR "
             "deren Prämie in die Kostenbasis eingerechnet. Sie steckt dann "
             "noch im Ergebnis dieser Position, obwohl sie ins Jahr des "
-            "Optionsverkaufs gehört (BMF Rn. 25, 33).")
-        if shorts < len(suspected):
-            body += (
-                " Lösung: zusätzlich den Export hochladen, der die Eröffnung "
-                "enthält, meist das XML des Vorjahres; wurde die Option noch "
-                "früher verkauft, auch das XML jenes Jahres. Bei angedienten "
-                "Puts rechnet der Rechner die Prämie dann heraus.")
-        if shorts:
-            body += (
-                f" {shorts} davon sind Short-Positionen, vermutlich aus "
-                "angedienten Calls. Ihre Prämie rechnet der Rechner auch mit "
-                "dem Vorjahres-XML nicht heraus; bitte von Hand prüfen.")
+            "Optionsverkaufs gehört (BMF Rn. 25, 26, 33). Lösung: zusätzlich "
+            "den Export hochladen, der die Eröffnung enthält, meist das XML "
+            "des Vorjahres; wurde ein Put noch früher verkauft, auch das XML "
+            "jenes Jahres. Der Rechner rechnet die Prämie dann heraus.")
         notices.append(_notice(
             'prior_assignment_suspected', 'prueffall', 'normal',
             'Aktien vermutlich aus einer früheren Andienung', body,

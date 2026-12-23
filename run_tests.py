@@ -59,6 +59,7 @@ SYNTHETIC_TESTS = [
     ("Cross-Year-Series-Tests", "tests/test_cross_year_series.py"),
     ("Vorjahres-Shorts-aus-Closed-Lots", "tests/test_prior_openings_from_lots.py"),
     ("EZB-Eroeffnungskurse", "tests/test_opening_rate_ecb.py"),
+    ("Vorjahres-Call-Shorts", "tests/test_cross_year_call_short.py"),
     ("Aktiensplit-bei-Andienungen", "tests/test_stock_split_assignments.py"),
     ("Quarterly-History-Extraction", "tests/test_quarterly_history_extraction.py"),
     ("Vorjahr-mit-anderer-Basiswaehrung", "tests/test_history_base_currency.py"),

@@ -2881,7 +2881,7 @@ with _toggle_slot:
             "angesetzt wurden, kein Wahlrecht bei der Zuordnung; eine dort "
             "fehlende Prämie gehört in die Berichtigung jenes Jahres. Prämien "
             "von Shorts, die im Steuerjahr verkauft wurden, zählen immer im "
-            "Steuerjahr. Aktien und Fondsanteile aus Put-Andienungen früherer "
+            "Steuerjahr. Aktien und Fondsanteile aus Andienungen früherer "
             "Jahre bleiben in "
             "beiden Stellungen auf Strike-Basis korrigiert.",
             "ordnet Optionsprämien dem Verkaufsjahr zu und verhindert eine "
@@ -3624,38 +3624,41 @@ def render_kap():
         )
         cross_put_explanation = (
             f"Die Kostenbasis-Korrektur ({fmt_de(cross_put_total)} EUR) "
-            "stellt den Einstandskurs auf den Put-Ausübungspreis. Sie "
-            "umfasst die bereits im Assignment-Jahr versteuerte Prämie und "
+            "stellt die Kostenbasis auf den Ausübungspreis. Sie "
+            "umfasst die Prämie, die im Jahr des Optionsverkaufs zählt, und "
             "eine zusätzliche, für KAP-INV nicht übernommene ausländische "
             "Basisreduktion (z. B. ROC)."
             if has_invstg_basis_extra else
-            f"Die Prämie ({fmt_de(cross_put_total)} EUR) wurde bereits im "
-            "Assignment-Jahr versteuert und wird hier vom Aktien-PnL "
-            "abgezogen (Einstandskurs = Strike, nicht Strike minus "
-            "Prämie)."
+            "Die Prämie zählt im Jahr des Optionsverkaufs und ist hier "
+            f"herausgerechnet (Kostenbasis = Strike): {fmt_de(cross_put_total)} "
+            "EUR zum Kurs der Schließung, vor Tageskurs-Korrektur."
         )
         st.markdown(notice_html({
             'class': 'transparenz', 'severity': 'normal',
-            'title': 'Put-Assignment-Korrektur (BMF Rn. 33)',
+            'title': 'Korrektur für Andienungen früherer Jahre (BMF Rn. 26, 33)',
             'body': (
-                f"{len(cross_put_corrections)} Aktienverkäufe stammen aus "
-                f"Put-Assignments früherer Jahre. {cross_put_explanation}"
+                f"{len(cross_put_corrections)} geschlossene Aktienpositionen "
+                "stammen aus Andienungen früherer Jahre (Verkauf angedienter "
+                "Aktien oder Eindeckung eines Shorts aus einem angedienten "
+                f"Call). {cross_put_explanation}"
             ),
             'target': None,
         }, show_target=False), unsafe_allow_html=True)
         with st.expander(
-                f"Details: {len(cross_put_corrections)} Cross-Year "
-                "Put-Korrekturen"):
-            put_table = ("| Symbol | Shares | Strike | Korrektur | Aus Jahr |\n"
-                         "|--------|--------|--------|-----------|----------|\n")
+                f"Details: {len(cross_put_corrections)} Korrekturen für "
+                "Andienungen früherer Jahre"):
+            put_table = ("| Symbol | Option | Shares | Strike | Korrektur | Aus Jahr |\n"
+                         "|--------|--------|--------|--------|-----------|----------|\n")
             for c in cross_put_corrections:
                 put_table += (
-                    f"| {c['symbol']} | {c['shares']} | {c['strike']} | "
+                    f"| {c['symbol']} | "
+                    f"{'Call' if c.get('putCall') == 'C' else 'Put'} | "
+                    f"{c['shares']} | {c['strike']} | "
                     f"{fmt_de(c['correction_eur'])} EUR | "
                     f"{c['assignment_year']} |\n"
                 )
             put_table += (
-                f"| **Gesamt** | | | **{fmt_de(cross_put_total)} EUR** | |\n"
+                f"| **Gesamt** | | | | **{fmt_de(cross_put_total)} EUR** | |\n"
             )
             st.markdown(put_table)
 
@@ -5735,7 +5738,7 @@ Jede Teilfüllung wird einzeln umgerechnet. Ein gewichteter Durchschnittskurs w�
 
 **Optionsüberträge zwischen Konten:** Wird eine Option per Depotübertrag von einem Konto in ein anderes verschoben (Sektion `<Transfers>` der Flex Query), führt IBKR die Kostenbasis fort. Bei einem übertragenen Short ist die Prämie beim abgebenden Konto im Verkaufsjahr zugeflossen; ein Rückkauf oder Verfall im empfangenden Konto enthält sie im IBKR-Ergebnis noch einmal. Das Tool zieht die fortgeführte Kostenbasis deshalb wie bei einer Future-Option-Andienung direkt vom Ergebnis der schließenden Ausführung ab und rechnet die Prämie auch aus der Tageskurs-Korrektur heraus. Im empfangenden Konto zählt so nur der Rückkaufpreis zum Kurs des Rückkauftags, als Verlust in Zeile 22. Die Kostenbasis stammt aus der Closed-Lot-Zeile der Schließung, die IBKR mit Eröffnungstag und Kosten des abgebenden Kontos fortführt, ersatzweise aus den Kostenangaben des Übertrags; belegt keine der beiden sie, bricht die Berechnung ab. Passt keine Closed-Lot-Zeile zum Übertrag, zieht das Tool die Kostenbasis laut Übertrag ab, rechnet die Prämie aber nicht aus der Tageskurs-Korrektur dieser Glattstellung heraus; das erscheint als Prüffall. Eine Andienung eines übertragenen Shorts wird nicht korrigiert, sondern als Prüffall gemeldet. Dasselbe gilt für Aktien und Fondsanteile, die im abgebenden Konto aus einer Put-Andienung stammen, übertragen und dann im empfangenden Konto verkauft wurden: Ihre fortgeführte Kostenbasis ist um die Prämie gemindert, die beim abgebenden Konto als Stillhalterprämie zählt, und das Veräußerungsergebnis enthält sie noch einmal. Der Prüffall nennt die Prämie (Strike minus Kostenbasis), soweit sie sich eindeutig bestimmen lässt; erkannt wird das nur, wenn der Export des abgebenden Kontos mit der Andienung hochgeladen ist. Ist das abgebende Konto nicht hochgeladen und wurde der Short im Steuerjahr eröffnet, fehlen dessen Prämien in der Berechnung; auch das erscheint als Prüffall. Das Tool geht davon aus, dass beide Konten derselben steuerpflichtigen Person gehören. Übertragene Long-Optionen gehen mit ihren ursprünglichen Kaufkosten in den Vergleich der Steuervorschau.
 
-**Cross-Year Put-Korrektur:** Wenn Aktien aus Put-Assignments früherer Jahre im Steuerjahr verkauft werden, wird IBKR's PnL korrigiert. Die Prämie war bereits im Assignment-Jahr versteuert und darf die Anschaffungskosten nicht mindern. Das Matching läuft über FIFO-Lots; Schreibweisen desselben Basiswerts (Handelsplatz-Suffix, Ticker-Wechsel im Jahresverlauf) werden dabei über die Kontraktnummer oder ISIN zusammengeführt. Die Korrektur geht vorrangig an den Verkauf, an dessen Tag IBKR das Lot aus der Andienung geschlossen hat, und nur für Reste ohne passendes Schlussdatum nach FIFO an weitere Verkäufe.
+**Andienungen früherer Jahre:** Wenn Aktien aus Put-Assignments früherer Jahre im Steuerjahr verkauft werden, wird IBKR's PnL korrigiert. Die Prämie zählt im Jahr des Optionsverkaufs und darf die Anschaffungskosten nicht mindern (BMF Rn. 33). Dasselbe gilt, wenn ein Call ohne Aktienbestand angedient wurde und der dabei entstandene Short erst im Steuerjahr eingedeckt wird: IBKR rechnet die Prämie in den Eröffnungserlös ein, sie zählt beim Veräußerungsgewinn aber nicht mit (BMF Rn. 26). Beim Call genügt das XML des Andienungsjahres: Das Tool liest die Prämie aus IBKRs Kostenbasis des Shorts ab. Beim Put muss auch der Optionsverkauf geladen sein. Das Matching läuft über FIFO-Lots; Schreibweisen desselben Basiswerts (Handelsplatz-Suffix, Ticker-Wechsel im Jahresverlauf) werden dabei über die Kontraktnummer oder ISIN zusammengeführt. Die Korrektur geht vorrangig an den Verkauf, an dessen Tag IBKR das Lot aus der Andienung geschlossen hat, und nur für Reste ohne passendes Schlussdatum nach FIFO an weitere Verkäufe.
 
 **Aktiensplit zwischen Andienung und Verkauf:** Nach einem Split führt IBKR das Aktien-Lot in Stückzahlen nach dem Split weiter, die Andienung steht in Stückzahlen davor. Das Tool liest das Verhältnis aus der Sektion `<CorporateActions>` (Text „SPLIT x FOR y“, auch aus Vorjahres-XMLs; aufeinanderfolgende Splits werden verkettet) und rechnet die Prämienkorrektur auf die Stückzahl der Verkaufszeile um, sodass die Prämie genau einmal aus dem Aktienergebnis herausgerechnet wird. Ist das Verhältnis nicht belegt, widersprechen die gemeldeten Mengen dem Verhältnis oder lassen sich alte und neue Wertpapiernummer nicht verbinden, wird nichts korrigiert, sondern ein Prüffall gemeldet. Ein Prüffall entsteht auch, wenn ein zeitlich passendes Aktien-Lot einer Put-Andienung eine Kostenbasis deutlich über dem Strike hat (etwa Reverse Split ohne Kapitalmaßnahmen-Daten oder Zukauf am selben Tag). Fehlt die Sektion `<CorporateActions>` im Export, erscheint bei Aktien-Andienungen ein Hinweis, die Flex Query um diese Sektion zu ergänzen.
 
@@ -6406,8 +6409,8 @@ def _build_text_report():
             put_lots = audit.get('cross_year_put_corrections', []) or []
             if put_lots:
                 sh_export += (
-                    f"    → Nicht enthalten: {len(put_lots)} Verkaufsposition(en) "
-                    "aus Put-Andienungen früherer Jahre bleiben auf\n"
+                    f"    → Nicht enthalten: {len(put_lots)} geschlossene Position(en) "
+                    "aus Andienungen früherer Jahre bleiben auf\n"
                     "      Strike-Basis korrigiert (Aktien oder Fondsanteile).\n")
 
     ttax_export = ""

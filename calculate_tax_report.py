@@ -3347,6 +3347,83 @@ def _call_assignment_short_lot_matches(closed_lots, det, underlying, shares, con
     return matches
 
 
+def _prior_call_short_premiums(trades, closed_lots, tax_year):
+    """Optionsprämien in Aktien-Shorts aus Call-Andienungen früherer Jahre.
+
+    Wird ein Call ohne Aktienbestand angedient, entsteht ein Short, den IBKR
+    mit Strike plus Nettoprämie führt. Deckt man ihn erst in einem späteren
+    Jahr ein, steckt die Prämie im Ergebnis der Eindeckung, obwohl sie schon
+    als Stillhalterprämie zählt und beim Veräußerungsgewinn außer Ansatz
+    bleibt (BMF 14.05.2025 Rn. 26). Eindeckungen im Andienungsjahr laufen über
+    _resolve_call_assignment_targets.
+
+    Beleg ist allein IBKRs Buchung: Die transactionID des Lots nennt den
+    Aktien-SELL der Andienung (BookTrade, Preis = Strike, Zeitstempel der
+    Option). Kostenbasis des Lots minus Erlös dieser Buchung ist die
+    Nettoprämie; an allen echten Lots aus Call-Andienungen stimmt sie mit den
+    Optionsverkäufen überein. Deren XML ist deshalb nicht nötig. Exporte ohne
+    Transaktionsnummern gehen über Wertpapier und Zeitstempel.
+
+    Rückgabe ``(Prämien, Prüffälle)``: je Lot des Steuerjahres ``lot``,
+    ``call`` (Andienungszeile), ``year`` und ``premium_raw``. Prüffall ist ein
+    solches Lot, wenn seine Basis die Prämie nicht erkennen lässt, etwa nach
+    einem Split ohne belegtes Verhältnis, oder ohne Transaktionsnummer mehrere
+    Andienungen infrage kommen. Reine Funktion.
+    """
+    calls, openings = defaultdict(list), defaultdict(list)
+    for row in trades:
+        if row.get('transactionType') != 'BookTrade':
+            continue
+        if (row.get('assetCategory') == 'OPT' and row.get('putCall') == 'C'
+                and row.get('buySell') == 'BUY'
+                and abs(safe_float(row.get('fifoPnlRealized'))) < 0.01):
+            calls[row.get('dateTime'), safe_float(row.get('strike'))].append(row)
+        elif row.get('assetCategory') == 'STK' and row.get('buySell') == 'SELL':
+            openings[row.get('transactionID') or None].append(row)
+            openings[row.get('conid'), row.get('dateTime')].append(row)
+    premiums, review = [], []
+    for lot in closed_lots:
+        candidates = openings.get(lot.get('transactionID') or (
+            lot.get('conid'), lot.get('openDateTime')), [])
+        closed = parse_date(lot.get('reportDate') or lot.get('dateTime'))
+        if (not candidates or lot.get('assetCategory') != 'STK'
+                or safe_float(lot.get('cost')) >= 0
+                or not closed or closed.year != tax_year):
+            continue
+        opening = candidates[0]
+        price = safe_float(opening.get('tradePrice'))
+        call = next((c for c in calls[opening.get('dateTime'), price]
+                     if (c.get('underlyingConid') or opening.get('conid'))
+                     == opening.get('conid')), None)
+        assigned = call and parse_date(call.get('reportDate') or call.get('dateTime'))
+        if not assigned or assigned.year >= tax_year:
+            continue
+        quantity = abs(safe_float(lot.get('quantity')))
+        factor = lot.get('_split_factor', 1.0)
+        premium = 0.0
+        if factor and len(candidates) == 1:
+            received = price + safe_float(opening.get('ibCommission')) / abs(
+                safe_float(opening.get('quantity')))
+            premium = -safe_float(lot.get('cost')) - received * quantity / factor
+        if premium > 0.005:
+            premiums.append({'lot': lot, 'call': call, 'year': assigned.year,
+                             'premium_raw': premium})
+        elif 'Ex' not in (opening.get('notes') or '').split(';'):
+            review.append(_uncorrected_call_short(lot, call))
+    return premiums, review
+
+
+def _uncorrected_call_short(lot, call):
+    """Prüffall: Prämie steckt vermutlich noch im Ergebnis der Eindeckung."""
+    return {
+        'underlying': lot.get('symbol') or call.get('underlyingSymbol') or '',
+        'assignment_date': (call.get('dateTime') or '')[:10],
+        'leftover_shares': abs(safe_float(lot.get('quantity'))),
+        'leftover_raw': 0.0,
+        'reason': 'prior_call_short_uncorrected',
+    }
+
+
 def _call_short_cover_candidates_from_trades(trades, underlying, after_dates, shares, consumed=None,
                                              alias_map=None, option_currency=None,
                                              raw_underlying=None, split_index=None,
@@ -3806,7 +3883,7 @@ def _put_assignment_match_basis_corrections(
 
 
 def _apply_stillhalter_row_correction(row, total_correction_raw, base_currency,
-                                      usd_to_eur_rates):
+                                      usd_to_eur_rates, call_short=False):
     """Wendet eine Stillhalter-Prämien-Korrektur auf eine Stock-Trade-Row an.
 
     Gemeinsamer Kern des Same-Year- und des Cross-Year-Apply-Loops: stellt die
@@ -3814,12 +3891,14 @@ def _apply_stillhalter_row_correction(row, total_correction_raw, base_currency,
     zieht die Prämie aus fifoPnlRealized, rechnet pnl_eur zum Row-FX neu
     (EUR-Base direkt, USD-Base mit Tageskurs des Trade-Datums) und markiert die
     Row als stillhalter_adjusted. Mutiert ausschließlich die übergebene Row.
+    ``call_short``: Bei der Eindeckung eines Shorts aus einer Call-Andienung
+    hat die Prämie die Kostenbasis erhöht, nicht gemindert.
 
     Returns correction_eur = pnl_eur vor der Korrektur minus pnl_eur danach.
     """
     original_pnl_eur = row['pnl_eur']
     # IBKR reduced absolute cost by premium → restore it
-    if row['cost'] >= 0:
+    if (row['cost'] >= 0) != call_short:
         row['cost'] += total_correction_raw
     else:
         row['cost'] -= total_correction_raw
@@ -5709,6 +5788,10 @@ def _future_assignment_review(assignment, reason, amount_raw=0.0,
 # (Aktien) und dem FUT-Resolver. Single Source fuer GUI (Rechenwege) und
 # Textbericht; unbekannte Codes fallen auf den Rohcode zurueck.
 STILLHALTER_REVIEW_REASON_LABELS = {
+    'prior_call_short_uncorrected': (
+        'Short aus einer Call-Andienung eines Vorjahres: Die Prämie lässt '
+        'sich nicht aus dem Ergebnis der Eindeckung herausrechnen, bitte von '
+        'Hand prüfen'),
     'long_put_exercise_pnl_mismatch': (
         'Long-Put-Ausübung erkannt, aber der Cover-PnL des Aktien-Shorts '
         'trägt die Prämie nicht; Korrektur verweigert'),
@@ -7444,6 +7527,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     prior_assignments_suspected = _suspected_prior_assignments(
         _alias_closed_lots, loaded_trades, other_account_put_assignments,
         tax_year, account_id)
+    # Shorts aus Vorjahres-Call-Andienungen: Prämie steckt in der Eindeckung.
+    prior_call_shorts, prior_call_short_review = _prior_call_short_premiums(
+        loaded_trades, _alias_closed_lots, tax_year)
     # C;O-Options-Ausführungen: geschlossene Menge aus ihren Lots.
     _annotate_close_open_lot_quantities(trades, _alias_closed_lots)
     # Transparenz: jede Andienungskorrektur, die über einen Split umgerechnet
@@ -8398,6 +8484,16 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Eigener Konsum-State für diese Schleife (gleiche det-Reihenfolge und
         # Lot-Sortierung wie oben → identische Zuordnung wie das Routing).
         _correction_lot_claims = {}
+        # Eindeckungen von Vorjahres-Shorts sind belegt vergeben; ein neuer
+        # Call-Short ohne eigenes Lot darf sie nicht beanspruchen.
+        _prior_cover_shares = defaultdict(float)
+        for item in prior_call_shorts:
+            _prior_cover_shares[item['lot'].get('closingTransactionID')] += abs(
+                safe_float(item['lot'].get('quantity')))
+        for t in trades:
+            if t.get('transactionID') and t['transactionID'] in _prior_cover_shares:
+                _correction_lot_claims[id(t), 'C'] = \
+                    _prior_cover_shares[t['transactionID']]
         _long_put_short_claims = {}
         # Lots, die zeitlich zur Put-Andienung passen, deren Basis die Prämie
         # aber nicht erkennbar enthält (vorher stilles `continue`).
@@ -9558,7 +9654,50 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 _so_premium_lookup[so_key]['shares'] += assignment_shares
                 _so_premium_lookup[so_key]['premium_eur'] += premium_eur
 
-    # Apply corrections to STK sells in tax_year
+    # Shorts aus Vorjahres-Calls: dieselben Einträge, Ziel ist die Eindeckung
+    # (BUY) statt des Verkaufs.
+    call_short_lot_raw = defaultdict(list)
+    for item in prior_call_shorts:
+        lot, call = item['lot'], item['call']
+        if _effective_classification((lot.get('isin') or '').strip()) == 'anlage_so':
+            # Der Anlage-SO-Teil kennt nur Prämien aus Puts.
+            prior_call_short_review.append(_uncorrected_call_short(lot, call))
+            continue
+        shares = abs(safe_float(lot.get('quantity')))
+        per_share = item['premium_raw'] / shares
+        symbol = _canon_symbol(_stock_symbol_for_matching(
+            lot, underlying_alias_map), underlying_alias_map)
+        factor = lot.get('_split_factor', 1.0)
+        _record_split_adjustment(
+            stock_split_adjustments,
+            dict(call, assignment_date=(call.get('dateTime') or '')[:10]), symbol,
+            {'split_factor': factor, 'shares': shares / factor,
+             'split_events': lot.get('_split_events'), 'symbol': lot.get('symbol')},
+            per_share * factor, 'cross_year')
+        call_short_lot_raw[_transfer_lot_key(lot)].append(item['premium_raw'])
+        put_assignment_lots.setdefault(symbol, deque()).append({
+            'putCall': 'C',
+            'date': parse_date(call.get('reportDate') or call.get('dateTime')),
+            'shares_remaining': shares,
+            # Der Optionsverkauf kann vor der geladenen Historie liegen.
+            'premium_per_share_eur': None,
+            'premium_per_share_raw': per_share,
+            'correction_per_share_raw': per_share,
+            'invstg_basis_extra_per_share_raw': 0.0,
+            'strike': call.get('strike'),
+            'year': item['year'],
+            'currency': lot.get('currency', ''),
+            'raw_underlying': call.get('underlyingSymbol', ''),
+            'close_date': (lot.get('reportDate') or lot.get('dateTime') or '')[:10],
+            'closing_transaction_id': lot.get('closingTransactionID') or '',
+        })
+    for review_item in prior_call_short_review:
+        print(f"  (!) WARNUNG: {review_item['underlying']}: Short aus der "
+              f"Call-Andienung vom {review_item['assignment_date']} eingedeckt, "
+              f"Prämie nicht herausgerechnet; bitte prüfen.")
+    stillhalter_corrections_dropped.extend(prior_call_short_review)
+
+    # Apply corrections to STK sells (Puts) and short covers (Calls) in tax_year
     if put_assignment_lots:
         # Sort lots FIFO per symbol
         for sym in put_assignment_lots:
@@ -9576,7 +9715,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 continue
             if t.get('assetCategory') != 'STK':
                 continue
-            if t.get('buySell') not in ('SELL',):
+            if t.get('buySell') not in ('SELL', 'BUY'):
                 continue
             pnl_str = t.get('fifoPnlRealized')
             if not pnl_str or (
@@ -9611,6 +9750,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         break
                     if lot['shares_remaining'] <= 0:
                         continue
+                    if t.get('buySell') != (
+                            'BUY' if lot.get('putCall') == 'C' else 'SELL'):
+                        continue
                     lot_tx = (lot.get('closing_transaction_id') or '').strip()
                     if match_mode == 'tx_id':
                         if not lot_tx or lot_tx != sell['transaction_id']:
@@ -9642,6 +9784,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         'raw_underlying': lot.get('raw_underlying', ''),
                         'assignment_year': lot['year'],
                         'strike': lot['strike'],
+                        'putCall': lot.get('putCall', 'P'),
                         # Zielzeile: nur dieser Verkauf erhält die Korrektur.
                         'row_oid': id(t),
                     })
@@ -9684,10 +9827,11 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             for row in debug_rows:
                 if row.get('source') != 'trades' or row.get('assetCategory') != 'STK':
                     continue
-                # Die Korrekturen stammen ausschliesslich aus STK-SELL-Trades
-                # (s. trades-Loop oben) — nur SELL-Rows duerfen sie konsumieren,
-                # sonst greift z.B. ein Short-Cover-BUY desselben Symbols sie ab.
-                if row.get('buySell') != 'SELL':
+                # Puts korrigieren nur SELL-Rows, Calls nur die Eindeckung
+                # (BUY) ihres Shorts, sonst greift eine Row der Gegenseite
+                # desselben Symbols die Korrektur ab.
+                row_side = {'SELL': 'P', 'BUY': 'C'}.get(row.get('buySell'))
+                if row_side is None:
                     continue
                 # Key-Ableitung identisch zum trades-Loop (sym) und put_assignment_lots:
                 # underlyingSymbol NICHT splitten, sonst verfehlt 'BRK B' den
@@ -9706,7 +9850,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 remaining = qty
                 _row_corr_refs = []  # [(cross_year_put_corrections-Eintrag, chunk_raw)]
                 for corr in _xy_pending[row_symbol]:
-                    if corr['remaining_shares'] <= 0:
+                    if (corr['remaining_shares'] <= 0
+                            or corr['corr_ref']['putCall'] != row_side):
                         continue
                     if (corr.get('row_oid') is not None
                             and row.get('_trade_oid') is not None
@@ -9734,7 +9879,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     # Pool-Anpassung aus dem tatsächlichen Row-Delta ableiten
                     # (gain/loss-Split-Logik identisch zum Same-Year-Block).
                     correction_eur = _apply_stillhalter_row_correction(
-                        row, total_correction_raw, base_currency, usd_to_eur_rates)
+                        row, total_correction_raw, base_currency, usd_to_eur_rates,
+                        call_short=row_side == 'C')
                     if total_invstg_basis_extra_raw > 0:
                         row['invstg_basis_adjustment_raw'] = (
                             safe_float(
@@ -9818,7 +9964,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # diesen Wert fuer die Cross-Year-Put-Box und den Plausibilitaetscheck-
             # Add-Back; beide muessen exakt der Pool-/Trade-Details-Korrektur entsprechen.
             cross_year_put_total = sum(c['correction_eur'] for c in cross_year_put_corrections)
-            print(f"Cross-Year Put-Korrektur: {len(cross_year_put_corrections)} Positionen, "
+            print(f"Cross-Year Andienungskorrektur: {len(cross_year_put_corrections)} Positionen, "
                   f"{cross_year_put_total:,.2f} EUR von PnL abgezogen (Prämie bereits in Vorjahr versteuert).")
 
     # Zuflussprinzip: cross-year premium aggregation
@@ -11470,6 +11616,13 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         remaining -= consumed
                         if remaining <= 0:
                             break
+
+            # Short aus einer Vorjahres-Call-Andienung: Eröffnungserlös ohne
+            # die Prämie (_prior_call_short_premiums), cost_raw ist negativ.
+            if category == 'STK' and call_short_lot_raw.get(_transfer_lot_key(lot)):
+                premium_raw = call_short_lot_raw[_transfer_lot_key(lot)].pop(0)
+                cost_raw += premium_raw
+                cost_basis_adjustment_raw += premium_raw
 
             # Übertragener Short (_transfer_close_adjustments): die Prämie
             # ist schon aus dem Ergebnis der Schließung entfernt; ohne sie
