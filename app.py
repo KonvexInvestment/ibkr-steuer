@@ -3631,7 +3631,7 @@ def render_kap():
             if has_invstg_basis_extra else
             "Die Prämie zählt im Jahr des Optionsverkaufs und ist hier "
             f"herausgerechnet (Kostenbasis = Strike): {fmt_de(cross_put_total)} "
-            "EUR zum Kurs der Schließung, vor Tageskurs-Korrektur."
+            "EUR zum Buchungskurs der Schließung, vor Tageskurs-Korrektur."
         )
         st.markdown(notice_html({
             'class': 'transparenz', 'severity': 'normal',
@@ -5732,6 +5732,8 @@ Jede Teilfüllung wird einzeln umgerechnet. Ein gewichteter Durchschnittskurs w�
 - `stocks_gain -= Prämie` (aus Topf 1 entfernen)
 - `options_gain += Prämie` (in Topf 2 als §20 Abs. 1 Nr. 11)
 
+**Put-Andienung gegen einen offenen Aktien-Short:** Deckt eine Put-Andienung einen Short, bucht IBKR den Rückkauf zu Strike minus Prämie. Das Tool rechnet die Prämie aus dem Ergebnis der Eindeckung heraus, sodass zum Strike zurückgekauft wird (BMF Rn. 33, für die Eindeckung eines Leerverkaufs Rn. 196). Den Betrag liest es aus dem geschlossenen Lot ab, das über die Transaktionsnummer auf die Andienung verweist. Ist der Optionsverkauf weder als Trade noch über ein geschlossenes Options-Lot belegt, bleibt die Prämie im Ergebnis der Eindeckung, weil sie dann in Topf 2 fehlt; fehlt er ganz, erscheint dazu ein Prüffall.
+
 **Future-Optionen (FOP/FSFOP):** Die Gegenkorrektur läuft nicht über Aktien-Lots, sondern über den gelieferten Future: FUT-BookTrade mit identischem Zeitstempel, `conid`, Menge und Multiplikator, Lieferpreis = Strike. Beim späteren Close wird das CLOSED_LOT gegen die Strike-Basis geprüft; nur bei exakter Übereinstimmung (Toleranz 0,05 in Kontraktwährung) wird der Future-PnL um die Netto-Prämie bereinigt und die Kostenbasis auf Strike plus Andienungsgebühr gesetzt. Jede Abweichung wird als Prüffall gemeldet, nicht korrigiert.
 
 **Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Der Original-SELL kommt aus den Vorjahres-XMLs (beim Start oder über "Daten ändern" in der Sidebar hochladen). Fehlt er dort, belegt ihn die Closed-Lot-Zeile der Schließung: Sie nennt Eröffnungstag, Menge und Nettoprämie. Das gilt für Andienung, Rückkauf und Verfall. Nur der Wechselkurs des Verkaufstags kann dann fehlen; angesetzt wird der Tageskurs des Exports, für USD ersatzweise der EZB-Referenzkurs, sonst der zeitlich nächste verfügbare Kurs. Die Tageskurs-Korrektur rechnet mit demselben Kurs, sodass er sich in Zeile 19 aufhebt, solange Tageskurs-Methode und Zuflussprinzip eingeschaltet sind. Ein Prüffall nennt Anzahl und Summe dieser Prämien, weil das Tool nicht prüfen kann, ob sie in der Erklärung des Verkaufsjahres stehen. Belegt weder ein XML noch ein Closed Lot den Original-Verkauf einer Andienung im Steuerjahr, erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde. Wird ein Short aus einem Vorjahr im Steuerjahr glattgestellt, verfällt er oder wird er bar ausgeglichen, enthält IBKRs Ergebnis die Prämie noch einmal; das Tool zieht sie zum Kurs des Verkaufstags ab, sodass im Steuerjahr nur der Rückkaufpreis oder der Barausgleich zählt. Ohne Tageskurs-Methode bleibt bei Fremdwährungsoptionen zusätzlich die Kursdifferenz der Prämie zwischen Verkaufstag und dem Kurs, mit dem IBKR die Schließung bucht, im Ergebnis. Beides steuert der Schalter „Zuflussprinzip“ in der Sidebar. Ausgeschaltet bleiben die Vorjahres-Prämien angedienter und glattgestellter Shorts im Steuerjahr. Das ist eine Vergleichsrechnung für den Fall, dass diese Prämien in der Erklärung des Verkaufsjahres nicht angesetzt wurden, und kein Wahlrecht bei der Zuordnung: Nach BMF Rn. 25 und 33 ist die Prämie bei Vereinnahmung zu erfassen, also im Verkaufsjahr (§ 11 Abs. 1 EStG). Fehlen sie dort, kann eine Pflicht bestehen, jene Erklärung zu berichtigen (§ 153 Abs. 1 AO); wurden sie dort angesetzt, wären sie ausgeschaltet doppelt erfasst. Prämien von Shorts, die im Steuerjahr verkauft wurden, zählen in beiden Stellungen im Steuerjahr; übertragene Shorts werden unabhängig vom Schalter korrigiert. Ebenfalls unabhängig vom Schalter bleibt die Strike-Basis von Aktien und Fondsanteilen aus Put-Andienungen früherer Jahre: Ausgeschaltet fehlt eine Prämie, die auch im Andienungsjahr nicht angesetzt wurde; der Hinweis „Zuflussprinzip ausgeschaltet“ nennt die Anzahl der betroffenen Verkäufe.
@@ -6240,7 +6242,8 @@ def _build_excel(trade_details, trades_by_topf, export_context):
                 elif source == 'trades' and r.get('transfer_adjusted'):
                     anmerkung = 'Korrigiert: Prämie des übertragenen Shorts beim abgebenden Konto zugeflossen'
                 elif source == 'trades' and r.get('stillhalter_adjusted'):
-                    anmerkung = 'Korrigiert: Prämie separiert (s. Stillhalterprämie Topf 2)'
+                    anmerkung = ('Korrigiert: Prämie separiert (zählt in Topf 2 '
+                                 'im Jahr des Optionsverkaufs)')
                     if r.get('invstg_basis_adjustment_raw'):
                         anmerkung += '; KAP-INV-AK auf Ausübungspreis normalisiert'
                 bs = r.get('buySell', ''); oc = r.get('openClose', '')

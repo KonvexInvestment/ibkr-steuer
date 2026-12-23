@@ -207,6 +207,25 @@ class CallShortCoveredInFollowingYear(unittest.TestCase):
         opened, = report['audit']['stillhalter_open_short']
         self.assertEqual((opened['shares'], opened['assignment_date']), (100, day))
 
+    def test_cover_of_a_market_short_belongs_to_the_market_short(self):
+        # 2025: Markt-Short zu 55, danach Short aus der Andienung. Gedeckt wird
+        # 2025 nur der Markt-Short, der andere 2026. Die Prämie geht genau
+        # einmal ab, und zwar 2026.
+        market = (trade(STOCK, 'M1', SOLD, 'SELL', -100, 55, 0, FX_SOLD, 'O',
+                        cost=-5500, commission=0)
+                  + trade(STOCK, 'M2', '2025-11-03', 'BUY', 100, 52, 300, 0.87, 'C',
+                          cost=5500, commission=0)
+                  + lot(STOCK, 'M1', 'M2', SOLD, '2025-11-03', 'BUY', -100, -5500,
+                        300, 0.87))
+        early = statement(call_sale() + assignment() + market, year=2025,
+                          rates=dict(PRIOR_RATES, **{'2025-11-03': 0.87}))
+        first = compute(early)
+        self.assertAlmostEqual(final(first)['topf_1'],
+                               5500 * FX_SOLD - 5200 * 0.87, places=6)
+        self.assertEqual(len(first['audit']['stillhalter_open_short']), 1)
+        second = compute(statement(cover(), rates=RATES), early)
+        self.assertAlmostEqual(final(second)['topf_1'], 460, places=6)
+
     def test_unproven_premium_is_a_review_case(self):
         # Lot stammt aus der Andienung, seine Basis liegt aber unter dem Strike
         # (zum Beispiel Split 2:1 ohne Kapitalmaßnahmen im Export).

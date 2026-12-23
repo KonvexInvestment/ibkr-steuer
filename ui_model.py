@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 35  # Prämie aus Vorjahres-Call-Andienungen in Aktien-Shorts.
+SCHEMA_VERSION = 36  # Put-Prämie bei Andienung gegen einen offenen Aktien-Short.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 15  # Vorjahres-Andienungen: Texte für Puts und Calls.
+VIEW_SCHEMA_VERSION = 16  # Texte zu Andienungen, Excel-Anmerkung zur Prämie.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
