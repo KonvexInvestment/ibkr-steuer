@@ -205,15 +205,3 @@ def test_own_fx_result_is_not_compared_with_ibkrs_dollar_result():
     assert result['all_match']
     assert 'FX (Devisen) Netto' not in [row['label'] for row in result['rows']]
     print("  OK  Selbst ermitteltes FX-Ergebnis ohne Vergleich mit IBKRs Dollar-Wert")
-
-
-if __name__ == '__main__':
-    print("Plausibilitaetscheck: Stillhalter-Addbacks")
-    test_future_assignment_correction_is_added_back()
-    test_same_numbers_without_correction_entry_would_mismatch()
-    test_report_without_future_corrections_is_unchanged()
-    test_stock_correction_addback_still_applies()
-    test_prior_year_withholding_is_added_back()
-    test_partnership_topf2_and_stillhalter_addback_matches_ibkr()
-    test_own_fx_result_is_not_compared_with_ibkrs_dollar_result()
-    print("OK: Plausibilitaetscheck rechnet Aktien- und Future-Korrekturen zurueck")

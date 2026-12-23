@@ -11,8 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from calculate_tax_report import (
     build_kap_inv_form,
     calculate_tax,
-    get_kap_inv_tageskurs_delta_for_reporting,
 )
+from ui_model import build_view_model
 
 
 def calculate_for_trades(trades, closed_lots, conversion_rates):
@@ -94,20 +94,20 @@ def test_kap_inv_tageskurs_delta_applies_tfs_per_isin():
     )
 
     raw_kap_inv_delta = rd["fx_correction_by_topf"]["KAP-INV"]
-    taxable_kap_inv_delta = get_kap_inv_tageskurs_delta_for_reporting(rd)
+    taxable_kap_inv_delta = rd['fx_correction_kap_inv_taxable']
     by_isin = rd["fx_correction_kap_inv_by_isin"]
 
     assert round(raw_kap_inv_delta, 2) == 200.00
     assert round(by_isin["US78462F1030"]["taxable_delta"], 2) == 70.00
     assert round(by_isin["US4642874576"]["taxable_delta"], 2) == 100.00
     assert round(taxable_kap_inv_delta, 2) == 170.00
-    form_lines = {line["line"]: line for line in rd["kap_inv_form"]["lines"]}
+    form_lines = {line["line"]: line for line in build_view_model(rd, {})["kap_inv_form"]["lines"]}
     assert round(form_lines[14]["amount_raw_eur"], 2) == 190.00
     assert round(form_lines[14]["taxable_control_eur"], 2) == 133.00
     assert round(form_lines[26]["amount_raw_eur"], 2) == 190.00
     assert round(form_lines[26]["taxable_control_eur"], 2) == 190.00
     form_details = {
-        detail["isin"]: detail for detail in rd["kap_inv_form"]["details"]
+        detail["isin"]: detail for detail in build_view_model(rd, {})["kap_inv_form"]["details"]
     }
     assert round(form_details["US78462F1030"]["sale_raw_eur"], 2) == 190.00
     assert round(form_details["US78462F1030"]["tageskurs_raw_eur"], 2) == 100.00
@@ -192,10 +192,3 @@ def test_kap_inv_form_excludes_paid_distributions_per_isin():
     assert len(paid) == 1
     assert round(paid[0]["paid_distribution_eur"], 2) == -93.71
     assert legacy["status"] == "paid_distribution_review_required"
-
-
-if __name__ == "__main__":
-    test_kap_inv_tageskurs_delta_applies_tfs_per_isin()
-    test_kap_inv_form_aggregates_by_fund_type_and_blocks_unknowns()
-    test_kap_inv_form_excludes_paid_distributions_per_isin()
-    print("OK: KAP-INV Tageskurs TFS")

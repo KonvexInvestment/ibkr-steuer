@@ -110,15 +110,3 @@ def test_internal_csv_loader_rejects_unknown_date_format():
         else:
             raise AssertionError('Unbekanntes Datumsformat darf nicht still ausfallen')
     print("  OK  load_csv: unbekanntes Datumsformat bricht sichtbar ab")
-
-
-if __name__ == '__main__':
-    print("FX-Rate-Parse-Ausfaelle (Fehler als Werte)")
-    test_parse_date_contract()
-    test_valid_rows_build_rates_without_failures()
-    test_compact_rows_build_rates_without_failures()
-    test_unparsable_fx_is_counted_not_swallowed()
-    test_unparsable_date_is_counted_and_never_stored_as_none_key()
-    test_deliberate_skips_are_not_failures()
-    test_internal_csv_loader_rejects_unknown_date_format()
-    print("Alle Tests bestanden.")

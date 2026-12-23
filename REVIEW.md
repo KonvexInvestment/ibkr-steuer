@@ -8,8 +8,8 @@ Failure in this repo means a wrong amount in someone's tax return, above all one
 - For tax questions name the rule (EStG, InvStG, BMF letter with margin number). If you are not sure, write it as a question.
 - When `ui_model.build_final_values` or a toggle changes, check that GUI, Excel, TXT export and `run_tests.py` still show the same values, for one account and for several.
 - When premiums, assignments or FIFO matching change, check that each premium appears exactly once, also across the turn of the year and with an option transferred between accounts.
-- When a report field is added, check its merge rule and whether the user needs a notice.
+- When a report field is added, check that adding, appending or "must be equal" is right for several accounts (otherwise an entry in `_MERGE_RULES`) and whether the user needs a notice.
 - New real account data in the diff (account numbers, names, real amounts, exports) is always important, because this repository is public.
-- Skip what CI already checks: failing tests, test registration, em dashes in UI texts.
+- Skip what CI already checks: failing tests, em dashes in UI texts.
 - Style and naming are nits. Report three at most.
 - When you review a pull request again, look only at what changed since the last review.

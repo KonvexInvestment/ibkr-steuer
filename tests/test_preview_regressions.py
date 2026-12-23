@@ -74,7 +74,8 @@ def prior_gain(end):
         ('002', '2025-12-04', -100, '200', '10000', 'SELL'),
     ]:
         ET.SubElement(
-            x.find('.//Trades'), 'Trade', attrs, tradeID=tid, tradeDate=day,
+            x.find('.//Trades'), 'Trade', attrs, tradeID=tid,
+            transactionID=tid, tradeDate=day,
             reportDate=day, dateTime=day + ' 10:00:00', buySell=side,
             openCloseIndicator='O' if side == 'BUY' else 'C', quantity=str(qty),
             tradePrice=px, proceeds=str(-qty * int(px)), cost=str(qty * 100),
@@ -213,7 +214,8 @@ class PreviewRegressions(unittest.TestCase):
         x = sample(box())
         del x.find('.//Trade').attrib['tradePrice']
         at = app(x, nav='overview')
-        self.assertIn('ohne Ausführungspreis', all_markdown(at))
+        self.assertIn('fehlt bei 1 von', all_markdown(at))
+        self.assertIn('Trade Price', all_markdown(at))
         self.assertNotIn('snapshot', at.session_state)
 
     def test_missing_opening_fx(self):
@@ -393,7 +395,3 @@ class PreviewRegressions(unittest.TestCase):
         for row in second.iter('StatementOfFundsLine'):
             row.set('accountId', 'SECOND')
         self.assertEqual(balance(app(first, second)), 237.37)
-
-
-if __name__ == '__main__':
-    unittest.main(verbosity=2)

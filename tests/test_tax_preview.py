@@ -12,6 +12,7 @@ import calculate_tax_report as core
 import extract_ibkr_data as extract
 import tax_preview
 import ui_model
+from tests.test_ui_model import make_report
 
 
 END = '2026-11-30'
@@ -68,7 +69,8 @@ def sample_xml(rows, account='DEMO', start='2026-01-01', end=END, trades=True):
         )}
         ET.SubElement(
             executions, 'Trade', attrs, accountId=account, levelOfDetail='EXECUTION',
-            tradeID=row['conid'], openCloseIndicator='O', transactionType='ExchTrade',
+            tradeID=row['conid'], transactionID=row['conid'],
+            underlyingConid=row['underlyingConid'], openCloseIndicator='O', transactionType='ExchTrade',
             quantity=str(qty), buySell='BUY' if qty > 0 else 'SELL',
             tradePrice=str(float(row['costBasisMoney']) / qty / 100),
             fifoPnlRealized='0', ibCommission='0', tradeDate=start, reportDate=start,
@@ -95,7 +97,10 @@ def context(rows, report=None):
 
 
 def final(amount):
-    return ui_model.build_final_values({'topf_2_sonstiges_netto': amount}, {})
+    return ui_model.build_final_values(dict(
+        make_report(), stocks_gain_eur=0, stocks_loss_eur=0, dividends_eur=amount,
+        interest_eur=0, options_gain_eur=0, options_loss_eur=0,
+        withholding_tax_eur=0), {})
 
 
 class PreviewTests(unittest.TestCase):
@@ -584,7 +589,3 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(rows[0]['expiry'], EXPIRY)
         self.assertEqual(rows[0]['reportDate'], END)
         self.assertEqual(context(rows)['groups'][0]['pattern'], 'Box Spread')
-
-
-if __name__ == '__main__':
-    unittest.main()

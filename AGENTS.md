@@ -17,9 +17,8 @@ pip install streamlit openpyxl      # openpyxl is only needed for the Excel expo
 
 streamlit run app.py
 python run_tests.py                 # everything; without test_data/ only the synthetic tests
-python tests/test_dedupe.py         # a single test file
-python -m unittest tests/test_german_dividend_tax.py    # this one uses unittest
-python extract_ibkr_data.py <flex_query_export>.xml /tmp/ibkr_extract
+python run_tests.py test_dedupe     # single test files; running one directly does nothing
+python extract_ibkr_data.py <flex_query_export>.xml [<prior_year>.xml ...] /tmp/ibkr_extract
 python calculate_tax_report.py /tmp/ibkr_extract
 ```
 
@@ -27,21 +26,21 @@ python calculate_tax_report.py /tmp/ibkr_extract
 
 ## Rules
 
-- **One arithmetic for displayed values.** Changes to toggles or final values belong in `ui_model.build_final_values`; the GUI, the exports and `run_tests.py` read its result. A second calculation in `app.py` drifts as soon as a toggle is switched.
-- **Zeile 41 and fund values only through the reporting helpers** (`get_kap_line_41_for_reporting`, `get_kap_inv_wht_for_reporting`, `get_kap_inv_tageskurs_delta_for_reporting`), because the raw fields ignore the InvStG toggle and `etf_wht_eur` still contains the part that cannot be credited.
+- **One arithmetic for displayed values.** Changes to toggles or final values belong in `ui_model.build_final_values`; the GUI, the exports and `run_tests.py` read its result, including Zeile 41 and all fund values. It adjusts six components and derives every form line from them. A second calculation in `app.py` drifts as soon as a toggle is switched, and the raw report ignores the InvStG toggle (`etf_wht_eur` still contains the part that cannot be credited).
+- **Tests of the view model start from a complete report** (`make_report` in `tests/test_ui_model.py`, built by `calculate_tax`). `ui_model.py` reads fields directly; a default for a missing field would hide the gap from the user.
 - **Doubt becomes a review item.** A category, booking code or assignment that cannot be proven is shown to the user (`stillhalter_corrections_dropped`, `register_unhandled_activity_code`, `register_unrouted_category`, notices in `ui_model.collect_notices`), never dropped or booked into the nearest pool. Users cannot check what they do not see.
 - **Missing evidence that would change booked amounts stops the calculation** (`FlexExportError`, `UploadValidationError`, `IncompleteReportError`). A failed run commits no snapshot.
 - **New categories and booking codes extend the routing tables**, not the branches, with a case in `tests/test_asset_category_routing.py`.
-- **New `report_data` or `audit` fields need a merge rule** in `merge_report_data` (`app.py`), otherwise the value is lost with several accounts; `tests/test_merge_completeness.py` checks this.
+- **Several accounts are merged by one rule** (`merge_report_data` in `calculate_tax_report.py`): numbers add up, lists are appended, dictionaries merge field by field, and texts or flags must be equal, otherwise the merge stops. A new `report_data` or `audit` field where this is wrong (a maximum, a set, a per-account flag) gets an entry in `_MERGE_RULES` and a case in `tests/test_merge_completeness.py`.
 - **Raise `SCHEMA_VERSION`** (`ui_model.py`) when the same input gives different values or a different payload, and `VIEW_SCHEMA_VERSION` when the view model or export layout changes. Otherwise open sessions keep showing old results.
-- **Stay compatible with Pyodide:** modules mounted in `index.html` use pure Python plus numpy, pandas and openpyxl, and a new production module must be added to that mount list. Local Python is 3.9.
+- **Stay compatible with Pyodide:** modules mounted in `index.html` use pure Python plus numpy, pandas and openpyxl, and a new production module must be added to that mount list (`tests/test_repo_rules.py` checks it). Local Python is 3.9.
 - **IBKR fields:** read numbers with `safe_float`, because non-execution rows carry empty strings. Pass IBKR text through `html.escape` before it reaches a block with `unsafe_allow_html=True`.
 - **Identical rows are not duplicates.** Fills without a `tradeID` can match in time, quantity and price and still be separate fills.
 - **UI and report texts** are German, precise for option traders, without code internals and without em dashes. Cite a legal source only if it covers the case; mark interpretations as such.
 
 ## Tests
 
-Tax logic changes need a regression test, preferably a small synthetic fixture in `tests/`. Register new files in `SYNTHETIC_TESTS` in `run_tests.py`; `tests/test_repo_rules.py` fails otherwise. UI flows are covered by `tests/test_app_ui.py` (Streamlit AppTest).
+Tax logic changes need a regression test, preferably a small synthetic fixture in `tests/`. `run_tests.py` picks up every `tests/test_*.py`, both `test_*` functions and `unittest` classes, and runs them in one process: a test must undo what it changes globally. UI flows are covered by `tests/test_app_ui.py` (Streamlit AppTest).
 
 Synthetic fixtures only prove that a branch works, not that IBKR exports look like that. When a change adds or reroutes a category or booking code, check the assumption against a real Flex Query export and say in the pull request which parts are synthetic only.
 

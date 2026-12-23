@@ -12,7 +12,6 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import calculate_tax_report as ct
-from tests.test_merge_completeness import load_merge_report_data
 from tests.test_prior_openings_from_lots import (
     CLOSED, PUT, STOCK, compute, final, lot, notice, statement, trade)
 
@@ -164,14 +163,11 @@ class SuspectedPriorAssignment(unittest.TestCase):
         main = statement(sold_stock('2025-10-20', time='16:20:00'))
         prior = statement(bought, year=2025, rates={'2025-10-20': 0.87})
         self.assertIsNone(self.suspected(main, prior))
-        # Ohne Transaktionsnummer zählen Wertpapier und Zeitstempel.
-        self.assertIsNone(self.suspected(main, prior.replace(
-            'transactionID="K1"', 'transactionID=""')))
 
     def test_merge_keeps_both_accounts(self):
         reports = [compute(statement(sold_stock('2025-10-20', time='16:20:00')))
                    for _ in range(2)]
-        merged = load_merge_report_data()(reports)
+        merged = ct.merge_report_data(reports)
         self.assertEqual(notice(merged, ANDIENUNG)['count'], 2)
 
     def test_assignment_in_another_account_has_its_own_notice(self):
@@ -182,7 +178,3 @@ class SuspectedPriorAssignment(unittest.TestCase):
         self.assertEqual(find([row], [], [{'transactionID': 'K1'}], 2026), [])
         self.assertEqual(find([row], [], [], 2025), [])
         self.assertEqual(find([dict(row, assetCategory='OPT')], [], [], 2026), [])
-
-
-if __name__ == '__main__':
-    unittest.main()

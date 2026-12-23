@@ -8,7 +8,7 @@ layer derives from a computed ``report_data`` snapshot:
 - the compute-cache protocol (``build_input_key``, ``should_commit_snapshot``)
 - the toggle inventory (all six tax-relevant options)
 - the toggle-adjusted ``final`` values (``build_final_values``)
-- manual ETF classification overrides (``apply_etf_overrides``)
+- manual fund confirmations (``confirm_funds``)
 - the complete notice inventory (``collect_notices``)
 - the assembled view model (``build_view_model``) and navigation helpers
 
@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 37  # Unbekannte Prämie im Prüffall ist None statt 0.
+SCHEMA_VERSION = 38  # Berichtsfelder ohne Wirkung entfallen.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 17  # Unbekannte Prämienbeträge in Prüffällen.
+VIEW_SCHEMA_VERSION = 18  # Anzeigen ohne Wirkung auf Werte entfallen.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -188,37 +188,6 @@ def append_xml_uploads(existing, xml_entries):
     return update_upload_dataset(
         current, xml_entries=current_files + additions,
     )
-
-
-def find_period_overlaps(accounts):
-    """Detect overlapping reporting periods per account.
-
-    Compare complete intervals so a cross-year export cannot mask an
-    overlap with a partial year. Disjoint history files remain valid. A
-    period reaching back into the previous year counts from 1 January of
-    its end year: the extraction rejects it if it books anything earlier.
-    """
-    def start(x):
-        return max(x['from_date'], x['to_date'][:4] + '-01-01')
-
-    errors = []
-    for account_id, xmls in accounts.items():
-        ordered = sorted(
-            (x for x in xmls if x.get('from_date') and x.get('to_date')),
-            key=start,
-        )
-        for prev, cur in zip(ordered, ordered[1:]):
-            if start(cur) <= prev['to_date']:
-                errors.append({
-                    'account_id': account_id,
-                    'year': start(cur)[:4],
-                    'files': [prev.get('name', '?'), cur.get('name', '?')],
-                    'periods': [
-                        f"{prev['from_date']}..{prev['to_date']}",
-                        f"{cur['from_date']}..{cur['to_date']}",
-                    ],
-                })
-    return errors
 
 
 # ── Compute cache protocol ───────────────────────────────────────────────────
@@ -377,106 +346,42 @@ TFS_TO_CLASSIFICATION = {
 }
 
 
-def apply_etf_overrides(kap_inv, kapinv_fx_by_isin, etf_overrides,
-                        tageskurs_active):
-    """Apply confirmed manual fund classifications on copies.
+def confirm_funds(report, etf_overrides):
+    """Der Report, als stünden die bestätigten Fonds im Katalog.
 
-    ``etf_overrides``: {isin: tfs_rate} for CONFIRMED classifications only.
-    Returns a dict with the overridden ``kap_inv`` copy, the list of ISINs
-    still unconfirmed, and the aggregate deltas the final dict needs.
-    Never mutates the inputs (the compute snapshot stays frozen).
+    ``etf_overrides``: {isin: Teilfreistellungssatz}, nur Bestätigungen. Je
+    Konto VOR dem Zusammenführen anwenden, weil die anrechenbare Quellensteuer
+    je Konto begrenzt wird. Der übergebene Report bleibt unverändert.
     """
-    kap_inv = copy.deepcopy(kap_inv or {})
-    etf_by_isin = kap_inv.get('etf_by_isin', {}) or {}
-    unknown = list(kap_inv.get('etf_unknown_isins', []) or [])
-    unconfirmed = list(unknown)
-
-    net_taxable_delta = 0.0
-    tageskurs_taxable_delta = 0.0
-
-    for isin, new_tfs in (etf_overrides or {}).items():
-        if isin not in unknown or isin not in etf_by_isin:
-            continue
-        info = etf_by_isin[isin]
-        if isin in unconfirmed:
-            unconfirmed.remove(isin)
-        raw_gain = info.get('gain', 0)
-        raw_loss = info.get('loss', 0)
-        raw_div = info.get('div', 0)
-        old_gain_tax = info.get('gain_taxable', raw_gain)
-        old_loss_tax = info.get('loss_taxable', raw_loss)
-        old_div_tax = info.get('div_taxable', raw_div)
-        new_gain_tax = raw_gain * (1 - new_tfs)
-        new_loss_tax = raw_loss * (1 - new_tfs)
-        new_div_tax = raw_div * (1 - new_tfs)
-        fx_entry = (kapinv_fx_by_isin or {}).get(isin, {})
-        raw_tk_delta = fx_entry.get('raw_delta', 0) if tageskurs_active else 0
-        old_tk_tax = calculate_tax_report.safe_float(
-            fx_entry.get('taxable_delta', 0)
-        ) if tageskurs_active else 0
-        new_tk_tax = raw_tk_delta * (1 - new_tfs)
-        # Unconfirmed funds count with factor 0 although their rate is 0.0, so
-        # confirming a 0 % fund changes the taxable amount without a new rate.
-        net_taxable_delta += (
-            (new_gain_tax - old_gain_tax)
-            + (new_loss_tax - old_loss_tax)
-            + (new_div_tax - old_div_tax)
-            + (new_tk_tax - old_tk_tax)
-        )
-        tageskurs_taxable_delta += (new_tk_tax - old_tk_tax)
-        info['tfs_rate'] = new_tfs
-        info['gain_taxable'] = new_gain_tax
-        info['loss_taxable'] = new_loss_tax
-        info['div_taxable'] = new_div_tax
-        info['classification'] = TFS_TO_CLASSIFICATION.get(
-            new_tfs, 'sonstiger_fonds'
-        )
-
-    return {
-        'kap_inv': kap_inv,
-        'unconfirmed_unknown_isins': unconfirmed,
-        'net_taxable_delta': net_taxable_delta,
-        'tageskurs_taxable_delta': tageskurs_taxable_delta,
-    }
-
-
-def recalc_wht_per_account(per_account_pools, merged_etf_by_isin,
-                           dba_wht_beta_enabled):
-    """Fund withholding tax after overrides, computed PER ACCOUNT.
-
-    The DBA beta is non-linear (refund offset per ISIN), so overrides must be
-    applied on each account's own pool and only the finished per-account
-    credits summed — never recomputed on the merged pool. Overrides are
-    mirrored onto copies via tfs_rate/classification of the merged entries.
-    Returns {'creditable_tax_eur', 'events', 'review_items'}.
-    """
-    pools = per_account_pools or [merged_etf_by_isin or {}]
-    total = 0.0
-    events = []
-    review_items = []
-    for pool in pools:
-        pool_copy = copy.deepcopy(pool or {})
-        for isin, entry in pool_copy.items():
-            merged_entry = (merged_etf_by_isin or {}).get(isin)
-            if merged_entry:
-                # Nur VORHANDENE Keys spiegeln: die Legacy-Rechnung
-                # unterscheidet zwischen fehlendem classification-Key und
-                # explizitem None (= unbestaetigt, 0 Credit).
-                if 'tfs_rate' in merged_entry:
-                    entry['tfs_rate'] = merged_entry['tfs_rate']
-                if 'classification' in merged_entry:
-                    entry['classification'] = merged_entry['classification']
-        result = calculate_tax_report.calculate_kap_inv_wht_for_mode(
-            pool_copy, dba_wht_beta_enabled=dba_wht_beta_enabled,
-        )
-        total += result['creditable_tax_eur']
-        events.extend(result['events'])
-        review_items.extend(result['review_items'])
-    return {
-        'creditable_tax_eur': total,
-        'events': events,
-        'review_items': review_items,
-    }
+    unknown = report['kap_inv']['etf_unknown_isins']
+    confirmed = {isin: tfs for isin, tfs in etf_overrides.items() if isin in unknown}
+    if not confirmed:
+        return report
+    report = {**report, **copy.deepcopy(
+        {key: report[key] for key in ('kap_inv', 'fx_correction_kap_inv_by_isin')})}
+    kap_inv = report['kap_inv']
+    kap_inv['etf_unknown_isins'] = [i for i in unknown if i not in confirmed]
+    for isin, tfs in confirmed.items():
+        confirmation = {'tfs_rate': tfs, 'classification_confirmed': True,
+                        'classification': TFS_TO_CLASSIFICATION[tfs]}
+        fund = kap_inv['etf_by_isin'][isin]
+        fund.update(confirmation)
+        # Unbestätigt zählt ein Fonds mit null, auch bei 0 % Teilfreistellung.
+        for part in ('gain', 'loss', 'div'):
+            fund[f'{part}_taxable'] = fund[part] * (1 - tfs)
+            kap_inv['etf_net_taxable_eur'] += fund[f'{part}_taxable']
+        tageskurs = report['fx_correction_kap_inv_by_isin'].get(isin)
+        if tageskurs:
+            tageskurs.update(confirmation,
+                             taxable_delta=tageskurs['raw_delta'] * (1 - tfs))
+            report['fx_correction_kap_inv_taxable'] += tageskurs['taxable_delta']
+    wht = calculate_tax_report.calculate_kap_inv_wht_for_mode(
+        kap_inv['etf_by_isin'], dba_wht_beta_enabled=report['dba_wht_beta_enabled'])
+    kap_inv.update(etf_wht_anrechenbar_eur=wht['creditable_tax_eur'],
+                   wht_events=wht['events'], wht_review_items=wht['review_items'])
+    report['zeile_41_withholding_tax_eur'] = (
+        report['withholding_tax_eur'] + wht['creditable_tax_eur'])
+    return report
 
 
 # ── Final values (toggle-adjusted, Single Source of Truth) ───────────────────
@@ -538,219 +443,91 @@ def build_partnership_summary(report, include_tageskurs=False):
     return summary
 
 
-def build_final_values(report, toggles, kap_inv_override=None,
-                       etf_wht_override=None, override_deltas=None):
-    """The toggle-adjusted final dict — mirrors what the GUI displays.
+def build_final_values(report, toggles):
+    """Die angezeigten Endwerte: sechs Bausteine, alle Zeilen daraus abgeleitet.
 
-    ``report`` is the (merged) compute snapshot; it is not mutated.
-    ``toggles`` are the EFFECTIVE view toggles (see effective_toggles()).
-    ``kap_inv_override``/``etf_wht_override``/``override_deltas`` carry the
-    result of apply_etf_overrides()/recalc_wht_per_account() when manual
-    fund confirmations exist; without overrides the raw kap_inv is used.
+    ``toggles`` sind die wirksamen Ansichtsschalter (effective_toggles).
     """
-    d = report
-    toggles = toggles or {}
-    zufluss_on = bool(toggles.get('zufluss'))
-    invstg_on = bool(toggles.get('invstg'))
-    tageskurs_on = bool(toggles.get('tageskurs'))
-    variante_b_on = bool(toggles.get('variante_b'))
-    deltas = override_deltas or {}
-
-    kap_inv = kap_inv_override if kap_inv_override is not None else (
-        d.get('kap_inv', {}) or {}
-    )
-    has_etf_data = bool((d.get('kap_inv', {}) or {}).get('etf_by_isin'))
-    audit = d.get('audit', {}) or {}
-
-    topf_1 = d.get('topf_1_aktien_netto', d.get('stocks_net_eur', 0))
-    topf_2 = d.get('topf_2_sonstiges_netto',
-                   d.get('dividends_eur', 0) + d.get('interest_eur', 0)
-                   + d.get('options_gain_eur', 0) + d.get('options_loss_eur', 0))
-    zeile_19 = d.get('zeile_19_netto_eur', topf_1 + topf_2)
-    zeile_20 = d.get('zeile_20_stock_gains_eur', d.get('stocks_gain_eur', 0))
-    zeile_22 = d.get('zeile_22_other_losses_eur',
-                     abs(d.get('options_loss_eur', 0)))
-    zeile_23 = d.get('zeile_23_stock_losses_eur',
-                     abs(d.get('stocks_loss_eur', 0)))
-    zeile_7 = d.get(
-        'zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur', 0)
-    zeile_37 = d.get('zeile_37_kapitalertragsteuer_eur', 0)
-    zeile_38 = d.get('zeile_38_solidaritaetszuschlag_eur', 0)
-    quellensteuer = calculate_tax_report.get_kap_line_41_for_reporting(d)
+    zufluss_on, invstg_on, tageskurs_on = (
+        bool(toggles.get(key)) for key in ('zufluss', 'invstg', 'tageskurs'))
+    kap_inv, audit = report['kap_inv'], report['audit']
 
     # Zuflussprinzip (BMF Rn. 25, 33): Vorjahres-Prämien gehören ins
     # Verkaufsjahr. Der Core lässt die Prämie angedienter Vorjahres-Shorts in
     # Topf 2 (hier bei aktivem Toggle abgezogen) und zieht die Prämie im
-    # Steuerjahr glattgestellter Vorjahres-Shorts schon ab
-    # (prior_zufluss_correction_eur, hier bei inaktivem Toggle zurückgegeben).
-    # Aus heißt damit einheitlich: Vorjahres-Prämien bleiben im Steuerjahr.
-    cross_year_premium = audit.get('cross_year_premium_eur', 0)
-    # Gleiche Bedingung wie im Core: Er zieht nur eine positive Summe ab.
-    prior_close_premium = audit.get('prior_zufluss_correction_eur', 0)
-    if not prior_close_premium > 0:
-        prior_close_premium = 0
-    adj_cross = cross_year_premium if zufluss_on else 0
-    adj_prior_close = 0 if zufluss_on else prior_close_premium
-    zufluss_shift = adj_prior_close - adj_cross
-    adj_topf_2 = topf_2 + zufluss_shift
-    adj_zeile_19 = zeile_19 + zufluss_shift
+    # Steuerjahr glattgestellter Vorjahres-Shorts schon ab, wenn sie positiv
+    # ist (hier bei inaktivem Toggle zurückgegeben). Aus heißt damit
+    # einheitlich: Vorjahres-Prämien bleiben im Steuerjahr.
+    zufluss_shift = (
+        -audit['cross_year_premium_eur'] if zufluss_on
+        else max(audit['prior_zufluss_correction_eur'], 0))
 
-    # InvStG off: reintegrate raw ETF values into the KAP pools.
-    if has_etf_data and not invstg_on:
-        raw_kap_inv = d.get('kap_inv', {}) or {}
-        etf_raw_net = (raw_kap_inv.get('etf_gain_raw_eur', 0)
-                       + raw_kap_inv.get('etf_loss_raw_eur', 0))
-        topf_1 += etf_raw_net
-        zeile_19 += etf_raw_net
-        adj_zeile_19 += etf_raw_net
-        zeile_20 += max(raw_kap_inv.get('etf_gain_raw_eur', 0), 0)
-        zeile_23 += abs(min(raw_kap_inv.get('etf_loss_raw_eur', 0), 0))
-        adj_topf_2 += raw_kap_inv.get('etf_dividends_raw_eur', 0)
-        adj_zeile_19 += raw_kap_inv.get('etf_dividends_raw_eur', 0)
-        zeile_19 += raw_kap_inv.get('etf_dividends_raw_eur', 0)
-        quellensteuer = calculate_tax_report.get_kap_line_41_for_reporting(
-            d, invstg_enabled=False
-        )
+    stocks_gain, stocks_loss = report['stocks_gain_eur'], report['stocks_loss_eur']
+    dividends, interest = report['dividends_eur'], report['interest_eur']
+    options_gain = report['options_gain_eur'] + zufluss_shift
+    options_loss = report['options_loss_eur']
+    stock_pools = ['Topf1']
+    if not invstg_on:  # Fonds zählen wie Aktien, vor Teilfreistellung.
+        stocks_gain += kap_inv['etf_gain_raw_eur']
+        stocks_loss += kap_inv['etf_loss_raw_eur']
+        dividends += kap_inv['etf_dividends_raw_eur']
+        stock_pools.append('KAP-INV')
 
-    # Tageskurs correction (§20 Abs. 4 S. 1 EStG).
-    fx_corr_total = d.get('fx_correction_total', 0)
-    fx_corr_by_topf = d.get('fx_correction_by_topf', {}) or {}
-    tk_gain_adj = d.get('fx_corr_gain_adj', {}) or {}
-    tk_loss_adj = d.get('fx_corr_loss_adj', {}) or {}
-    tageskurs_kapinv_corr_raw = 0
-    tageskurs_kapinv_corr = 0
+    # Tageskurs-Korrektur (§20 Abs. 4 S. 1 EStG).
+    kapinv_corr_raw = kapinv_corr = 0
     if tageskurs_on:
-        corr_topf1 = fx_corr_by_topf.get('Topf1', 0)
-        corr_topf2 = fx_corr_by_topf.get('Topf2', 0)
-        tageskurs_kapinv_corr_raw = fx_corr_by_topf.get('KAP-INV', 0)
-        tageskurs_kapinv_corr = (
-            calculate_tax_report.get_kap_inv_tageskurs_delta_for_reporting(d)
-            + deltas.get('tageskurs_taxable_delta', 0)
-        )
-        topf_1 += corr_topf1
-        adj_topf_2 += corr_topf2
-        # Mirrors app.py exactly: invstg_on is only True with ETF data, so the
-        # else branch also covers ETF-free accounts (KAP-INV buckets are 0
-        # there, fx_corr_total == Topf1 + Topf2).
-        if invstg_on:
-            adj_zeile_19 += corr_topf1 + corr_topf2
-            zeile_19 += corr_topf1 + corr_topf2
-        else:
-            topf_1 += tageskurs_kapinv_corr_raw
-            adj_zeile_19 += fx_corr_total
-            zeile_19 += fx_corr_total
-        zeile_20 += tk_gain_adj.get('Topf1', 0)
-        zeile_23 -= tk_loss_adj.get('Topf1', 0)
-        zeile_22 -= tk_loss_adj.get('Topf2', 0)
-        if not invstg_on:
-            zeile_20 += tk_gain_adj.get('KAP-INV', 0)
-            zeile_23 -= tk_loss_adj.get('KAP-INV', 0)
+        gain_adj, loss_adj = report['fx_corr_gain_adj'], report['fx_corr_loss_adj']
+        stocks_gain += sum(gain_adj.get(pool, 0) for pool in stock_pools)
+        stocks_loss += sum(loss_adj.get(pool, 0) for pool in stock_pools)
+        options_gain += gain_adj.get('Topf2', 0)
+        options_loss += loss_adj.get('Topf2', 0)
+        kapinv_corr_raw = report['fx_correction_by_topf'].get('KAP-INV', 0)
+        kapinv_corr = report['fx_correction_kap_inv_taxable']
 
-    # ETF-WHT after overrides feeds Zeile 41 exactly like the old GUI path
-    # (final quellensteuer += new_wht − previous_wht).
-    etf_wht = 0
-    if has_etf_data and invstg_on:
-        previous_wht = calculate_tax_report.get_kap_inv_wht_for_reporting(
-            d.get('kap_inv', {}) or {}
-        )
-        if etf_wht_override is not None:
-            etf_wht = etf_wht_override
-            quellensteuer += etf_wht - previous_wht
-        else:
-            etf_wht = previous_wht
+    zeile_7 = report['zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur']
+    zeile_37 = report['zeile_37_kapitalertragsteuer_eur']
+    zeile_38 = report['zeile_38_solidaritaetszuschlag_eur']
+    # Ohne InvStG gibt es keine Teilfreistellung: volle Fonds-Quellensteuer.
+    quellensteuer = (
+        report['zeile_41_withholding_tax_eur'] if invstg_on
+        else report['withholding_tax_eur'] + kap_inv['etf_wht_eur'])
+    if toggles.get('variante_b') and abs(zeile_7) > 0.01:
+        # Deutsche Dividenden und KESt in Zeile 19 und 41 statt 7, 37 und 38.
+        dividends += zeile_7
+        quellensteuer += zeile_37 + zeile_38
+        zeile_7 = zeile_37 = zeile_38 = 0
 
-    _etf_reintegrate = has_etf_data and not invstg_on
-    raw_kap_inv = d.get('kap_inv', {}) or {}
-    final = {
-        'stocks_gain': (
-            d.get('stocks_gain_eur', 0)
-            + (tk_gain_adj.get('Topf1', 0) if tageskurs_on else 0)
-            + (tk_gain_adj.get('KAP-INV', 0)
-               if (tageskurs_on and _etf_reintegrate) else 0)
-            + (max(raw_kap_inv.get('etf_gain_raw_eur', 0), 0)
-               if _etf_reintegrate else 0)
-        ),
-        'stocks_loss': (
-            d.get('stocks_loss_eur', 0)
-            + (tk_loss_adj.get('Topf1', 0) if tageskurs_on else 0)
-            + (tk_loss_adj.get('KAP-INV', 0)
-               if (tageskurs_on and _etf_reintegrate) else 0)
-            + (min(raw_kap_inv.get('etf_loss_raw_eur', 0), 0)
-               if _etf_reintegrate else 0)
-        ),
-        'dividends': (
-            d.get('dividends_eur', 0)
-            + (raw_kap_inv.get('etf_dividends_raw_eur', 0)
-               if _etf_reintegrate else 0)
-        ),
-        'interest': d.get('interest_eur', 0),
-        'options_gain': (
-            d.get('options_gain_eur', 0)
-            + zufluss_shift
-            + (tk_gain_adj.get('Topf2', 0) if tageskurs_on else 0)
-        ),
-        'options_loss': (
-            d.get('options_loss_eur', 0)
-            + (tk_loss_adj.get('Topf2', 0) if tageskurs_on else 0)
-        ),
+    topf_1 = stocks_gain + stocks_loss
+    topf_2 = dividends + interest + options_gain + options_loss
+    return {
+        'stocks_gain': stocks_gain,
+        'stocks_loss': stocks_loss,
+        'dividends': dividends,
+        'interest': interest,
+        'options_gain': options_gain,
+        'options_loss': options_loss,
         'topf_1': topf_1,
-        'topf_2': adj_topf_2,
+        'topf_2': topf_2,
         'zeile_7': zeile_7,
-        'zeile_19': adj_zeile_19,
-        'zeile_20': zeile_20,
-        'zeile_22': zeile_22,
-        'zeile_23': zeile_23,
+        'zeile_19': topf_1 + topf_2,
+        'zeile_20': stocks_gain,
+        'zeile_22': 0 - options_loss,  # nicht -x: Null bliebe sonst -0,00
+        'zeile_23': 0 - stocks_loss,
         'zeile_37': zeile_37,
         'zeile_38': zeile_38,
         'quellensteuer': quellensteuer,
         'etf_net_taxable': (
-            (kap_inv.get('etf_net_taxable_eur', 0)
-             + deltas.get('net_taxable_delta', 0)
-             + tageskurs_kapinv_corr
-             - deltas.get('tageskurs_taxable_delta', 0))
-            if (has_etf_data and invstg_on) else 0
-        ),
-        'etf_wht': etf_wht,
-        'tageskurs_kapinv_corr_raw': tageskurs_kapinv_corr_raw,
-        'tageskurs_kapinv_corr': tageskurs_kapinv_corr,
-        'adj_cross': adj_cross,
-        'adj_prior_close': adj_prior_close,
+            kap_inv['etf_net_taxable_eur'] + kapinv_corr if invstg_on else 0),
+        'etf_wht': kap_inv['etf_wht_anrechenbar_eur'] if invstg_on else 0,
+        'tageskurs_kapinv_corr_raw': kapinv_corr_raw,
+        'tageskurs_kapinv_corr': kapinv_corr,
+        'zufluss_shift': zufluss_shift,
         # Bei ausgeschaltetem Zuflussprinzip im Steuerjahr verbleibende
         # Vorjahres-Prämien (Andienungen und Glattstellungen), für Exporte.
         'zufluss_prior_premium_kept': (
-            0 if zufluss_on else cross_year_premium + prior_close_premium),
-        'fx_incomplete': bool(d.get('fx_unresolved')),
+            0 if zufluss_on else audit['cross_year_premium_eur'] + zufluss_shift),
+        'fx_incomplete': bool(report['fx_unresolved']),
     }
-
-    if variante_b_on:
-        final = apply_variante_b(final)
-
-    return final
-
-
-def apply_variante_b(values):
-    """Variante-B-Umbuchung (DE-KESt nach Z19/Z41) auf einem Werte-Dict.
-
-    Einzige Stelle dieser Arithmetik — build_final_values UND die
-    Multi-Account-Anzeige nutzen sie, damit nichts auseinanderdriftet.
-    Erwartet Keys zeile_7/zeile_37/zeile_38/zeile_19/quellensteuer, optional
-    dividends/topf_2 (haelt die Invariante zeile_19 = topf_1 + topf_2).
-    Gibt ein NEUES Dict zurueck; unter 0,01 EUR in Zeile 7 unveraendert.
-    """
-    v = dict(values)
-    if abs(v.get('zeile_7', 0)) <= 0.01:
-        return v
-    z7 = v['zeile_7']
-    for key in ('dividends', 'topf_2'):
-        if key in v:
-            v[key] += z7
-    v['zeile_19'] = v.get('zeile_19', 0) + z7
-    v['quellensteuer'] = (v.get('quellensteuer', 0)
-                          + v.get('zeile_37', 0) + v.get('zeile_38', 0))
-    v['zeile_7'] = 0
-    v['zeile_37'] = 0
-    v['zeile_38'] = 0
-    return v
 
 
 # ── Notices (single inventory for badge, overview, Prüffälle, export) ────────
@@ -1301,8 +1078,8 @@ def collect_notices(report, context=None):
     """The complete notice inventory derived from a compute snapshot.
 
     ``context`` carries input diagnostics the report does not know about:
-    {'multi_stmt_files': [...], 'accounts_skipped': [...],
-     'dropped_duplicates': [...], 'csv_disabled_multi_account': bool,
+    {'accounts_skipped': [...], 'dropped_duplicates': [...],
+     'csv_disabled_multi_account': bool,
      'kap_inv_form': {...} or None, 'wht_review_items': [...],
      'dba_beta_enabled': bool, 'invstg_on': bool, 'tageskurs_on': bool,
      'zufluss_on': bool, 'plausibility_mismatch': bool}
@@ -1750,7 +1527,7 @@ def collect_notices(report, context=None):
         if float(info.get('wht') or 0) > 0.005
     ]
     non_fund_wht = float(report.get('withholding_tax_eur') or 0)
-    line_41 = calculate_tax_report.get_kap_line_41_for_reporting(report)
+    line_41 = report['zeile_41_withholding_tax_eur']
     if surplus_funds or non_fund_wht < -0.005 or line_41 < -0.005:
         parts = [f"{name}: {fmt_de(amount)} EUR" for name, amount in surplus_funds]
         if non_fund_wht < -0.005:
@@ -1920,10 +1697,7 @@ def collect_notices(report, context=None):
             'prueffaelle', len(review_items), review_items,
         ))
 
-    unknown_isins = ctx.get('unconfirmed_unknown_isins')
-    if unknown_isins is None:
-        unknown_isins = (report.get('kap_inv', {}) or {}).get(
-            'etf_unknown_isins', []) or []
+    unknown_isins = report['kap_inv']['etf_unknown_isins']
     if unknown_isins and ctx.get('invstg_on', True):
         notices.append(_notice(
             'etf_unknown_classification', 'prueffall', 'kritisch',
@@ -1980,8 +1754,8 @@ def collect_notices(report, context=None):
             'kap_inv', len(sale_lines), sale_lines,
         ))
 
-    wht_review = ctx.get('wht_review_items') or []
-    if ctx.get('dba_beta_enabled') and wht_review:
+    wht_review = report['kap_inv']['wht_review_items']
+    if report['dba_wht_beta_enabled'] and wht_review:
         notices.append(_notice(
             'dba_wht_review', 'prueffall', 'normal',
             'Quellensteuer-Prüffälle (DBA-Beta)',
@@ -2001,17 +1775,6 @@ def collect_notices(report, context=None):
             "Ergebnis, obwohl IBKR sie als Eröffnung ausweist. Sie wurden "
             "konservativ als steuerbar behandelt; bitte prüfen.",
             'prueffaelle', len(open_rows), open_rows,
-        ))
-
-    if not report.get('has_trade_price', True):
-        notices.append(_notice(
-            'missing_trade_price', 'prueffall', 'normal',
-            'Flex Query ohne tradePrice',
-            "Die Flex Query enthält kein tradePrice-Feld; Stillhalterprämien "
-            "werden mit dem Tagesschlusskurs statt dem Ausführungspreis "
-            "berechnet. In IBKR eine erweiterte Query mit Execution-Details "
-            "exportieren.",
-            'prueffaelle',
         ))
 
     xml_has_fx = report.get('xml_has_fx_data', True)
@@ -2067,16 +1830,6 @@ def collect_notices(report, context=None):
             "werden; die Positionen werden konservativ als steuerpflichtig "
             "behandelt. Lösung: XML des Kaufjahres als Historie hochladen.",
             'anlage_so',
-        ))
-
-    for f in ctx.get('multi_stmt_files', []) or []:
-        notices.append(_notice(
-            'multi_statement_file', 'prueffall', 'normal',
-            'Mehrere Konten in einer Datei',
-            f"{f.get('name', '?')} enthält {len(f.get('account_ids', []))} "
-            f"Konten; nur das erste ({(f.get('account_ids') or ['?'])[0]}) "
-            "wird verarbeitet. Pro Konto eine eigene Flex Query exportieren.",
-            'prueffaelle',
         ))
 
     skipped = ctx.get('accounts_skipped', []) or []
@@ -2206,77 +1959,26 @@ def notice_counts(notices):
 
 # ── View model assembly ──────────────────────────────────────────────────────
 
-def build_view_model(merged, per_account_wht_pools, domain_state,
-                     context=None):
-    """Assemble the complete, render-ready view model (three stages).
+def build_view_model(d, domain, context=None):
+    """Alles, was die Seiten und Exporte lesen; der Report bleibt unverändert.
 
-    Stage 1 builds every tax derivation (final values, overridden kap_inv,
-    kap_inv_form, export context) WITHOUT notices; stage 2 collects the
-    notices from that base model; stage 3 adds notices, badge counts and
-    navigation visibility. Renderers only read from the result. ``merged``
-    and ``per_account_wht_pools`` are treated as frozen (never mutated).
-
-    ``domain_state``: {'toggles': {...}, 'etf_overrides': {isin: tfs},
-                       'dba_beta_enabled': bool}
-    ``context``: input diagnostics for collect_notices (multi_stmt_files,
-                 accounts_skipped, dropped_duplicates,
-                 csv_disabled_multi_account, plausibility_mismatch).
+    ``d``: zusammengeführter Report NACH confirm_funds.
+    ``domain``: {'toggles', 'etf_overrides', 'preview'} der Sitzung.
+    ``context``: Angaben zum Upload für collect_notices.
     """
-    d = merged
-    domain = domain_state or {}
     ctx = dict(context or {})
     availability = toggle_availability(d)
     toggles = effective_toggles(domain.get('toggles'), availability)
-    dba_beta = bool(domain.get('dba_beta_enabled',
-                               toggles.get('dba_beta', False)))
+    final = build_final_values(d, toggles)
 
-    raw_kap_inv = d.get('kap_inv', {}) or {}
-    has_etf_data = bool(raw_kap_inv.get('etf_by_isin'))
-    kapinv_fx_by_isin = d.get('fx_correction_kap_inv_by_isin', {}) or {}
-
-    # Stage 1a: manual fund-classification overrides on copies.
-    etf_overrides = dict(domain.get('etf_overrides') or {})
-    ov = apply_etf_overrides(
-        raw_kap_inv, kapinv_fx_by_isin, etf_overrides, toggles['tageskurs'],
-    )
-    kap_inv = ov['kap_inv']
-    etf_by_isin = kap_inv.get('etf_by_isin', {}) or {}
-
-    etf_wht_override = None
-    wht_events = kap_inv.get('wht_events', []) or []
-    wht_review_items = kap_inv.get('wht_review_items', []) or []
-    if has_etf_data and etf_overrides:
-        wht = recalc_wht_per_account(
-            per_account_wht_pools, etf_by_isin, dba_beta,
-        )
-        etf_wht_override = wht['creditable_tax_eur']
-        wht_events = wht['events']
-        wht_review_items = wht['review_items']
-        kap_inv['etf_wht_anrechenbar_eur'] = etf_wht_override
-        kap_inv['wht_events'] = wht_events
-        kap_inv['wht_review_items'] = wht_review_items
-
-    # Stage 1b: toggle-adjusted final values.
-    final = build_final_values(
-        d, toggles,
-        kap_inv_override=kap_inv,
-        etf_wht_override=etf_wht_override,
-        override_deltas={
-            'net_taxable_delta': ov['net_taxable_delta'],
-            'tageskurs_taxable_delta': ov['tageskurs_taxable_delta'],
-        },
-    )
-
-    # Stage 1c: form structures and export context.
-    kap_inv_form = {}
-    if has_etf_data and toggles['invstg']:
-        kap_inv_form = calculate_tax_report.build_kap_inv_form(
-            etf_by_isin,
-            kapinv_fx_by_isin,
-            ov['unconfirmed_unknown_isins'],
-            include_tageskurs=toggles['tageskurs'],
-        )
-        kap_inv_form['kap_line_41_creditable_tax_eur'] = final['etf_wht']
+    etf_by_isin = d['kap_inv']['etf_by_isin']
+    has_kap_inv_page = bool(etf_by_isin) and toggles['invstg']
+    kap_inv_form = calculate_tax_report.build_kap_inv_form(
+        etf_by_isin,
+        d['fx_correction_kap_inv_by_isin'],
+        d['kap_inv']['etf_unknown_isins'],
+        include_tageskurs=toggles['tageskurs'],
+    ) if has_kap_inv_page else {}
     no_invstg_summary = calculate_tax_report.get_no_invstg_summary(
         d, include_tageskurs=toggles['tageskurs'],
     )
@@ -2287,21 +1989,15 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
     anlage_so = d.get('anlage_so', {}) or {}
     has_so_data = bool(anlage_so.get('by_isin'))
 
-    # Stage 2: notices from the notice-free base model.
     ctx.update({
         'kap_inv_form': kap_inv_form,
-        'wht_review_items': wht_review_items,
-        'dba_beta_enabled': dba_beta,
         'invstg_on': toggles['invstg'],
         'tageskurs_on': toggles['tageskurs'],
         'zufluss_on': toggles['zufluss'],
-        'unconfirmed_unknown_isins': ov['unconfirmed_unknown_isins'],
     })
     notices = collect_notices(d, ctx)
     counts = notice_counts(notices)
 
-    # Stage 3: navigation and identity.
-    has_kap_inv_page = has_etf_data and toggles['invstg']
     has_so_page = has_so_data or bool(d.get('anlage_so_overrides_applied'))
     # Interactive assumptions never enter the booked values or export cache.
     preview = None
@@ -2325,6 +2021,7 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
         )
     pages = visible_pages(has_kap_inv_page, has_so_page, bool(preview))
 
+    etf_overrides = domain.get('etf_overrides') or {}
     input_key = ctx.get('input_key', '')
     view_key = build_view_key(
         input_key, toggles, etf_overrides,
@@ -2336,16 +2033,9 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
         'preview': preview,
         'toggles': toggles,
         'toggle_availability': availability,
-        'dba_beta_enabled': dba_beta,
-        'kap_inv': kap_inv,
-        'etf_by_isin': etf_by_isin,
-        'has_etf_data': has_etf_data,
-        'unconfirmed_unknown_isins': ov['unconfirmed_unknown_isins'],
         'kap_inv_form': kap_inv_form,
         'no_invstg_summary': no_invstg_summary,
         'partnership_summary': partnership_summary,
-        'wht_events': wht_events,
-        'wht_review_items': wht_review_items,
         'anlage_so': anlage_so,
         'has_so_data': has_so_data,
         'notices': notices,
@@ -2355,30 +2045,11 @@ def build_view_model(merged, per_account_wht_pools, domain_state,
     }
 
 
-def build_per_account_finals(reports, per_account_wht_pools, domain_state):
-    """Build the same final values for every account as for the total view.
-
-    The account table must not mix raw compute values with a total that
-    already includes Zufluss-, Tageskurs-, InvStG- or Variante-B adjustments.
-    Reusing the canonical view-model path keeps every row comparable with the
-    merged total and preserves per-account DBA withholding-tax calculation.
-    """
-    reports = list(reports or [])
-    pools = list(per_account_wht_pools or [])
-    if pools and len(pools) != len(reports):
-        raise ValueError("WHT-Pools und Kontenberichte sind nicht ausgerichtet")
-
-    finals = []
-    for index, report in enumerate(reports):
-        pool = pools[index] if pools else {}
-        account_vm = build_view_model(
-            report,
-            [pool],
-            domain_state,
-            {'input_key': f'account-{index}'},
-        )
-        finals.append(account_vm['final'])
-    return finals
+def build_per_account_finals(reports, toggles):
+    """Endwerte je Konto, mit denselben Schaltern wie die Gesamtsicht."""
+    return [build_final_values(
+        report, effective_toggles(toggles, toggle_availability(report)))
+        for report in reports]
 
 
 # ── Navigation ───────────────────────────────────────────────────────────────

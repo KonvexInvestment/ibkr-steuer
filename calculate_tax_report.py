@@ -239,40 +239,70 @@ def get_withholding_tax_for_reporting(signed_cash_amount):
     signed_cash_amount = safe_float(signed_cash_amount)
     return 0.0 if signed_cash_amount == 0 else -signed_cash_amount
 
-def get_kap_inv_wht_for_reporting(kap_inv):
-    """Return creditable fund withholding tax, with legacy fallback."""
-    if not kap_inv:
-        return 0.0
-    if 'etf_wht_anrechenbar_eur' in kap_inv:
-        return safe_float(kap_inv.get('etf_wht_anrechenbar_eur'))
-    return safe_float(kap_inv.get('etf_wht_eur'))
+
+# Mehrere Konten: Zahlen addieren, Listen aneinanderhängen, Wörterbücher
+# feldweise, Texte und Kennzeichen müssen gleich sein. Nur Felder, für die das
+# nicht passt, stehen hier (Schlüssel = Feldname auf jeder Ebene des Reports).
+_MERGE_RULES = {
+    'tax_year': 'same', 'tfs_rate': 'same',
+    'fx_source': lambda pair: pair[0] if pair[0] == pair[1] else 'mixed',
+    'has_trade_price': all, 'xml_has_fx_data': all, 'fx_has_prior_data': all,
+    'fx_has_negative_balance': any, 'has_negative_balance': any,
+    'csv_raw_only': any, 'ecb_rates_used': any,
+    'days_negative': max, 'usd_to_eur_rates_count': max,
+    # Gemeinsame Einträge nur einmal.
+    'account_ids': 'union', 'all_traded_etf_isins': 'union',
+    'etf_unknown_isins': 'union', 'anlage_so_overrides_applied': 'union',
+    'no_invstg_overrides_applied': 'union', 'underlying_symbol_aliases': 'union',
+    'required_documents': 'union', 'sources': 'union', 'symbols': 'union',
+    'descriptions': 'union',
+    # Listen mit einem Eintrag je Schlüssel.
+    'unhandled_activity_codes': 'code', 'unrouted_asset_categories': 'category',
+    'classification_review_items': 'isin',
+}
 
 
-def get_kap_line_41_for_reporting(report_data, invstg_enabled=True):
-    """Return Anlage KAP line 41 without double-counting fund tax."""
-    report_data = report_data or {}
-    kap_inv = report_data.get('kap_inv') or {}
-    fund_credit = get_kap_inv_wht_for_reporting(kap_inv)
-    if 'zeile_41_withholding_tax_eur' in report_data:
-        total = safe_float(report_data.get('zeile_41_withholding_tax_eur'))
-    else:
-        # Legacy reports stored only non-fund tax in withholding_tax_eur.
-        total = safe_float(report_data.get('withholding_tax_eur')) + fund_credit
-    if invstg_enabled:
-        return total
-    return (
-        total
-        - fund_credit
-        + safe_float(kap_inv.get('etf_wht_eur'))
-    )
+def _merge_values(name, a, b, path):
+    rule = _MERGE_RULES.get(name)
+    if callable(rule):
+        return rule((a, b))
+    if type(a) is not type(b) and {type(a), type(b)} != {int, float}:
+        raise TypeError(f'Mehrkonten-Merge {path}: '
+                        f'{type(a).__name__} und {type(b).__name__}')
+    if isinstance(a, dict):
+        merged = {**a, **b}
+        for key in a.keys() & b.keys():
+            merged[key] = _merge_values(
+                name if rule == 'union' else key, a[key], b[key], f'{path}.{key}')
+        return merged
+    if isinstance(a, list):
+        if rule == 'union':
+            return list(dict.fromkeys(a + b))
+        if rule:
+            left, right = ({item[rule]: item for item in items} for items in (a, b))
+            return list(_merge_values('', left, right, path).values())
+        return a + b
+    if isinstance(a, (int, float)) and not isinstance(a, bool) and rule != 'same':
+        return a + b
+    if a != b:
+        raise ValueError(f'Mehrkonten-Merge {path}: {a!r} und {b!r}')
+    return a
 
 
-def merge_kap_inv_wht_for_reporting(kap_inv_reports):
-    """Sum finished per-account fund credits without a new global cap."""
-    return sum(
-        get_kap_inv_wht_for_reporting(kap_inv)
-        for kap_inv in (kap_inv_reports or ())
-    )
+def merge_report_data(reports):
+    """Ein Report über alle Konten; die Einzelreports bleiben unverändert.
+
+    Neue Felder brauchen keine Regel, solange Addieren und Aneinanderhängen
+    passen. Widersprüchliche Texte brechen ab, statt den Wert des ersten
+    Kontos zu zeigen.
+    """
+    merged = reports[0]
+    for report in reports[1:]:
+        merged = _merge_values('', merged, report, 'report')
+    if len(reports) > 1:
+        merged['trade_details'].sort(
+            key=lambda row: row.get('dateTime') or row.get('reportDate') or 'zzzz')
+    return merged
 
 
 def calculate_creditable_foreign_tax(gross_distribution, tax_withheld,
@@ -851,14 +881,6 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
         'sale_values_final': not has_sale_activity,
     }
 
-def get_kap_inv_tageskurs_delta_for_reporting(report_data):
-    """Return KAP-INV Tageskurs delta after Teilfreistellung, with legacy fallback."""
-    if not report_data:
-        return 0.0
-    if 'fx_correction_kap_inv_taxable' in report_data:
-        return safe_float(report_data.get('fx_correction_kap_inv_taxable'))
-    return safe_float((report_data.get('fx_correction_by_topf') or {}).get('KAP-INV'))
-
 def get_no_invstg_summary(report_data, include_tageskurs=False):
     """Aggregate no-InvStG instruments by ISIN from final trade details.
 
@@ -1339,8 +1361,6 @@ def parse_ibkr_csv_report(csv_path):
                         'gain': g,
                         'loss': abs(l) if l > 0 else -l if l < 0 else 0,  # ensure loss is stored negative
                         'net': n,
-                        'lots_remaining': 0,
-                        'disposals_count': 0,
                     }
                     # loss from CSV is already negative
                     fx_results[curr]['loss'] = l
@@ -1674,8 +1694,7 @@ def _fx_ledger_book(position, amount, rate, origin=''):
     return closed
 
 
-def calculate_fx_ledger_results(ledger_rows, rate_lookup, tax_year,
-                                statement_end=None):
+def calculate_fx_ledger_results(ledger_rows, rate_lookup, tax_year):
     """FX result on foreign balances in EUR, FIFO over all cash bookings.
 
     Used where IBKR does not state the result in EUR (USD-base accounts, EUR
@@ -1706,7 +1725,7 @@ def calculate_fx_ledger_results(ledger_rows, rate_lookup, tax_year,
     if not in_year or any(row['kind'] == 'missing' for row in in_year):
         return failed('missing')
 
-    positions, totals, details, timelines = {}, {}, {}, defaultdict(list)
+    positions, totals, details = {}, {}, {}
     closing_cash = {}
 
     def empty_position():
@@ -1756,7 +1775,7 @@ def calculate_fx_ledger_results(ledger_rows, rate_lookup, tax_year,
                     'credit_interest': False}
                 totals[currency] = {key: 0.0 for key in (
                     'gain', 'loss', 'raw_gain', 'raw_loss', 'debt_result')}
-                totals[currency].update(disposals=0, repayments=0, start=None)
+                totals[currency].update(disposals=0, repayments=0)
             if row['kind'] == 'start':
                 stated = safe_float(row.get('amount'), None)
                 if stated is None:
@@ -1770,9 +1789,6 @@ def calculate_fx_ledger_results(ledger_rows, rate_lookup, tax_year,
                               'gap' if gap else 'opening'):
                     if currency in booked_currencies:
                         return failed('rate', currency, period_from)
-                    continue
-                if this_year and totals[currency]['start'] is None:
-                    totals[currency]['start'] = stated
                 continue
             if row['kind'] == 'end':
                 closing_cash[currency] = (
@@ -1791,14 +1807,10 @@ def calculate_fx_ledger_results(ledger_rows, rate_lookup, tax_year,
             if daily is None:
                 return failed('rate', currency, booked)
             closing_cash.pop(currency, None)
-            before = positions[currency]['balance']
             closed = _fx_ledger_book(positions[currency], amount, daily)
             if booked[:4] != year:
                 continue
             total, detail = totals[currency], details[currency]
-            if total['start'] is None:
-                total['start'] = before
-            timelines[currency].append((booked, '', amount, before, before + amount))
             # SYEP-Erträge tragen auch CINT, belegen aber kein verzinstes Guthaben.
             if (row.get('activityCode') == 'CINT' and amount > 0 and
                     'credit interest' in (row.get('activityDescription') or '').lower()):
@@ -1832,22 +1844,13 @@ def calculate_fx_ledger_results(ledger_rows, rate_lookup, tax_year,
     for currency, total in totals.items():
         if not total['disposals'] and not total['repayments']:
             continue
-        days = _negative_days_from_balance_timeline(
-            timelines[currency], f'{year}-01-01', total['start'] or 0.0,
-            tax_year, statement_end)
         results[currency] = {
             'gain': total['gain'], 'loss': total['loss'],
             'net': total['gain'] + total['loss'],
-            'disposals_count': total['disposals'],
             'raw_gain': total['raw_gain'], 'raw_loss': total['raw_loss'],
             'raw_net': total['raw_gain'] + total['raw_loss'],
-            'raw_disposals_count': total['disposals'] + total['repayments'],
             'debt_repayments': total['repayments'],
             'debt_repayment_pnl': total['debt_result'],
-            'days_negative': len(days),
-            'starting_balance': total['start'] or 0.0,
-            'final_balance': positions[currency]['balance'],
-            'lots_remaining': len(positions[currency]['lots']),
         }
     return {'problem': '', 'problem_currency': '', 'problem_day': '',
             'results': results,
@@ -2205,7 +2208,7 @@ def _premium_components_for_consumed_sell(orig, consume, mult, base_currency='EU
             'fx_weighted': safe_float(orig.get('fxRateToBase')) * consume,
             'premium_eur': 0.0 if raw_only else net_raw * orig['_open_rate_eur'],
         }
-    price = safe_float(orig.get('tradePrice')) or safe_float(orig.get('closePrice'))
+    price = safe_float(orig.get('tradePrice'))
     if price <= 0 or consume <= 0:
         return None
     orig_full_qty = abs(int(safe_float(orig.get('quantity'))))
@@ -3041,15 +3044,13 @@ def _suspected_prior_assignments(closed_lots, trades, assignments, tax_year,
     """
     known = {row.get('transactionID') for row in [*trades, *assignments]
              if row.get('transactionID')}
-    fills = {(row.get('conid'), row.get('dateTime')) for row in trades}
     suspected = []
     for lot in closed_lots:
         opened = lot.get('openDateTime') or ''
         closed = parse_date(lot.get('reportDate') or lot.get('dateTime'))
         if (lot.get('assetCategory') != 'STK' or opened[11:19] != '16:20:00'
                 or not closed or closed.year != tax_year
-                or lot.get('transactionID') in known
-                or (lot.get('conid'), opened) in fills):
+                or lot.get('transactionID') in known):
             continue
         suspected.append({
             'account_id': account_id,
@@ -4003,44 +4004,12 @@ def _apply_stillhalter_row_correction(row, total_correction_raw, base_currency,
     # TTAX bleibt ein separates EUR-Feld, weil StmtFunds bei EUR-Basiskonten
     # bereits BaseCurrency liefert. Eine nachfolgende Stillhalter-Neuberechnung
     # darf die zuvor angewandte Transaktionssteuer nicht wieder ueberschreiben.
-    row['pnl_eur'] = round(
+    row['pnl_eur'] = (
         recalculated_pnl_eur
-        + safe_float(row.get('transaction_tax_eur'), 0.0),
-        5,
+        + safe_float(row.get('transaction_tax_eur'), 0.0)
     )
     row['stillhalter_adjusted'] = True
     return original_pnl_eur - row['pnl_eur']
-
-
-def _split_stillhalter_correction(correction_eur, original_pnl_eur, row_cls,
-                                  is_etf_isin):
-    """Brutto-Split und Pool-Zuordnung einer Stillhalter-Korrektur.
-
-    Gemeinsame Klassifikations-Logik des Same-Year- und Cross-Year-Apply-Loops
-    (Issue #23-Pattern): der EUR-Korrekturbetrag wird zuerst gegen den
-    urspruenglichen Gewinn gebucht, der Rest gegen den Verlust-Bucket.
-
-    Returns (bucket, from_gain, from_loss) mit bucket in
-    ('anlage_so', 'etf', 'no_invstg', 'partnership', 'stk'). Der Aufrufer wendet die Betraege
-    auf seine jeweiligen Akkumulatoren an.
-    """
-    if original_pnl_eur > 0:
-        from_gain = min(correction_eur, original_pnl_eur)
-        from_loss = correction_eur - from_gain
-    else:
-        from_gain = 0.0
-        from_loss = correction_eur
-    if is_etf_isin and row_cls == 'anlage_so':
-        bucket = 'anlage_so'
-    elif is_etf_isin and row_cls == 'personengesellschaft':
-        bucket = 'partnership'
-    elif is_etf_isin and row_cls not in ('no_invstg', 'personengesellschaft', 'anlage_so'):
-        bucket = 'etf'
-    elif row_cls == 'no_invstg':
-        bucket = 'no_invstg'
-    else:
-        bucket = 'stk'
-    return bucket, from_gain, from_loss
 
 
 def _option_key(t):
@@ -4049,37 +4018,15 @@ def _option_key(t):
             t.get('strike'), t.get('expiry'), t.get('putCall'))
 
 
-def _occ_family_key(key):
-    """Familien-Key fuer OCC-adjusted Serien (MMM1-Fix, TC33-35).
-
-    OCC-adjusted Serien nach Kapitalmassnahmen (Spinoff/Merger) haengen eine
-    Ziffer an das Underlying an (MMM -> MMM1), strike/expiry/putCall bleiben
-    identisch. IBKRs eigenes FIFO verknuepft Close und Open ueber die
-    Umbenennung hinweg (fifoPnlRealized enthaelt die Praemie) — ohne
-    Familien-Matching gilt der Original-SELL faelschlich als offen und die
-    Praemie wird doppelt erfasst (Zufluss + Rueckkauf-PnL). Nur fuer OPT:
-    FOP-Underlyings (z.B. ESZ4) tragen legitime Ziffern-Suffixe.
-    """
-    if key[0] != 'OPT':
-        return key
-    und = key[1] or ''
-    root = und.rstrip('0123456789')
-    return (key[0], root or und, key[2], key[3], key[4])
-
-
 def _option_match_identity(t):
-    """Stabile Matching-Identitaet fuer Stillhalter-Events.
+    """Serienidentität für Stillhalter-Events: Konto und IBKRs conid.
 
-    Bei Aktienoptionen ist IBKRs conid die belastbarste Serienidentitaet:
-    sie bleibt auch dann gleich, wenn ein Split Strike und Kontraktzahl
-    veraendert. Ohne conid bleibt das bisherige OCC-Familien-Matching aktiv.
-    accountId verhindert account-uebergreifende FIFO-Verknuepfungen.
+    Die conid bleibt gleich, wenn eine Kapitalmaßnahme Ticker, Strike oder
+    Kontraktzahl der Serie ändert. accountId verhindert eine
+    kontenübergreifende FIFO-Verknüpfung.
     """
-    category = t.get('assetCategory')
-    conid = str(t.get('conid') or '').strip()
-    if category == 'OPT' and conid:
-        return ('CONID', str(t.get('accountId') or '').strip(), category, conid)
-    return ('FAMILY',) + _occ_family_key(_option_key(t))
+    return (str(t.get('accountId') or '').strip(), t.get('assetCategory'),
+            str(t.get('conid') or '').strip())
 
 
 def _option_contract_terms_equal(open_trade, close_trade):
@@ -4108,8 +4055,7 @@ def _option_split_terms_compatible(open_trade, close_trade):
     # Reiner Underlying-Tickerwechsel: Series-Terme sind unveraendert, die
     # identische Options-conid reicht als stabile Identitaet. Ein cost-Feld ist
     # dafuer nicht erforderlich (BookTrades enthalten es nicht immer).
-    if open_key[0] == close_key[0] == 'OPT' \
-            and _option_contract_terms_equal(open_trade, close_trade):
+    if _option_contract_terms_equal(open_trade, close_trade):
         return True
     if not (open_trade.get('cost') and close_trade.get('cost')):
         return False
@@ -4206,23 +4152,17 @@ def _option_opening_closing_quantities(t):
     Long-Verkauf zum Einstand (Ergebnis 0) ist nach dem Kennzeichen eine
     Schließung, keine Eröffnung. Eine C;O-Ausführung ohne belegbare
     Aufteilung zählt ganz als Schließung (Prüffall
-    `option_close_open_unresolved`). Nur ohne Kennzeichen gilt die frühere
-    Ergebnis-Regel: realisiertes Ergebnis = Schließung, sonst Eröffnung.
+    `option_close_open_unresolved`).
     """
     qty = abs(safe_float(t.get('quantity')))
     parts = _open_close_parts(t)
     if parts == {'O'}:
         return qty, 0.0
-    if parts == {'C'}:
-        return 0.0, qty
     if parts == {'C', 'O'}:
         closing = _close_open_closing_quantity(t)
-        if closing is None:
-            return 0.0, qty
-        return qty - closing, closing
-    if abs(safe_float(t.get('fifoPnlRealized'))) >= 0.01:
-        return 0.0, qty
-    return qty, 0.0
+        if closing is not None:
+            return qty - closing, closing
+    return 0.0, qty
 
 
 def _daily_conversion_rates(rows, base, inverse=True):
@@ -4338,9 +4278,7 @@ def _option_opens(t):
     parts = _open_close_parts(t)
     if parts == {'C', 'O'}:
         return _close_open_closing_quantity(t) is not None
-    if parts:
-        return parts == {'O'}
-    return abs(safe_float(t.get('fifoPnlRealized'))) < 0.01
+    return parts == {'O'}
 
 
 def _option_is_sell_open(t):
@@ -4375,12 +4313,8 @@ def _option_sell_open_basis(t, opening_qty):
 
 def _option_is_exch_buy_close(t):
     """Börsen-Kauf, der (ganz oder teilweise) einen Short schließt."""
-    if t.get('transactionType') != 'ExchTrade' or t.get('buySell') != 'BUY':
-        return False
-    parts = _open_close_parts(t)
-    if parts:
-        return 'C' in parts
-    return abs(safe_float(t.get('fifoPnlRealized'))) >= 0.01
+    return (t.get('transactionType') == 'ExchTrade' and t.get('buySell') == 'BUY'
+            and 'C' in _open_close_parts(t))
 
 
 def _option_buy_close_quantity(t):
@@ -4676,7 +4610,7 @@ def _transfer_close_adjustments(trades, tax_year, transfer_events, closed_lots):
     if not any(t.get('_transfer_in') and t.get('buySell') == 'SELL'
                for t in transfer_events):
         return result
-    series_events, _ = _collect_option_series_events(
+    series_events = _collect_option_series_events(
         trades, tax_year, transfer_events)
     found = []
     _run_zufluss_fifo(
@@ -4858,11 +4792,9 @@ def _reconstruct_prior_openings(trades, closed_lots, tax_year, eur_rates,
     kein Ergebnis und kein Tageskurs der Kursreihe.
 
     Rekonstruiert wird nur, was die geladenen Trades nicht enthalten: Die
-    ``transactionID`` des Lots ist die der Eröffnung. Fehlt sie im Lot oder im
-    Verkauf, zählt ein Verkauf derselben Sekunde und conid, bei Zeilen ohne
-    conid derselben Kontraktdaten. Per Depotübertrag eingegangene Shorts (``transfers_in``)
-    bleiben beim Übertragspfad: alle Lots ihres Eröffnungstags, ohne belegten
-    Eröffnungstag alle Lots der conid.
+    ``transactionID`` des Lots ist die der Eröffnung. Per Depotübertrag
+    eingegangene Shorts (``transfers_in``) bleiben beim Übertragspfad: alle
+    Lots ihres Eröffnungstags, ohne belegten Eröffnungstag alle Lots der conid.
 
     Geschätzt ist höchstens der Kurs des Eröffnungstags (opening_day_rate).
     Er steht als ``_open_rate_eur`` auf der Zeile, und die Tageskurs-Korrektur
@@ -4873,21 +4805,9 @@ def _reconstruct_prior_openings(trades, closed_lots, tax_year, eur_rates,
     Schließung ein Prüffall (``zufluss_unmatched``). Reine Funktion.
     Rückgabe ``(Zeilen, Kurse je _transfer_lot_key, Belege fürs Audit)``.
     """
-    options = [t for t in trades if t.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')]
-    by_transaction = {(t.get('transactionID') or '').strip(): t for t in options}
-    sells = [t for t in options if t.get('buySell') == 'SELL']
-
-    def terms(row):
-        return (row.get('dateTime'), safe_float(row.get('strike')),
-                row.get('expiry'), row.get('putCall'))
-
-    def sold_at(rows):
-        return ({(t.get('dateTime'), t['conid']) for t in rows if t.get('conid')}
-                | {terms(t) for t in rows if not t.get('conid')})
-
-    sold = sold_at(sells)
-    sold_without_id = sold_at(
-        [t for t in sells if not (t.get('transactionID') or '').strip()])
+    by_transaction = {
+        t.get('transactionID'): t for t in trades
+        if t.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')}
     transferred = {
         (t.get('conid'), None if t['_transfer_in']['open_estimated']
          else parse_date(t.get('tradeDate')))
@@ -4896,9 +4816,8 @@ def _reconstruct_prior_openings(trades, closed_lots, tax_year, eur_rates,
     def opening_order(lot):
         # Reihenfolge der Verkäufe, nicht der Schließungen im Export: Bei
         # gleicher Sekunde entscheidet IBKRs fortlaufende Transaktionsnummer.
-        opener = (lot.get('transactionID') or '').strip()
-        return (lot.get('openDateTime') or '',
-                int(opener) if opener.isdigit() else 0, opener)
+        opener = lot.get('transactionID') or ''
+        return lot.get('openDateTime') or '', len(opener), opener
 
     rows, rates, evidence = [], {}, []
     for lot in sorted(closed_lots, key=opening_order):
@@ -4911,18 +4830,15 @@ def _reconstruct_prior_openings(trades, closed_lots, tax_year, eur_rates,
                 or (lot.get('conid'), None) in transferred
                 or (lot.get('conid'), opened) in transferred):
             continue
-        opener = (lot.get('transactionID') or '').strip()
-        closing = (lot.get('closingTransactionID') or '').strip()
-        close = by_transaction.get(closing, {}) if closing else {}
+        opener = lot.get('transactionID') or ''
+        if not opener or opener in by_transaction:
+            continue
+        close = by_transaction.get(lot.get('closingTransactionID'), {})
         row = {field: lot.get(field) or close.get(field) or '' for field in (
             'accountId', 'assetCategory', 'subCategory', 'symbol', 'description',
             'conid', 'underlyingSymbol', 'underlyingConid', 'strike', 'expiry',
             'putCall', 'multiplier', 'currency', 'isin', 'listingExchange')}
         row['dateTime'] = lot['openDateTime']
-        same_time = {(row['dateTime'], row['conid']), terms(row)}
-        if (opener and opener in by_transaction
-                or same_time & (sold_without_id if opener else sold)):
-            continue
         qty = abs(safe_float(lot.get('quantity')))
         mult = safe_float(row['multiplier'])
         premium = -safe_float(lot.get('cost'))
@@ -4980,43 +4896,32 @@ def _collect_option_series_events(trades, tax_year, transfer_events=()):
     anhand des PnL). Dazu Short-Überträge (_option_transfer_events):
     ein Eingang zählt wie eine Eröffnung, deren Prämie beim abgebenden Konto
     zugeflossen ist, ein Ausgang wie eine Schließung ohne Ergebnis. Reine
-    Funktion: liefert
-    (series_events: dict key -> [rows in trades-Reihenfolge],
-     all_sell_open_keys: Set der Keys mit mindestens einem SELL-to-open).
+    Funktion: liefert dict key -> [rows in trades-Reihenfolge].
     """
     series_events = defaultdict(list)
-    all_sell_open_keys = set()
     for t in transfer_events:
-        key = _option_key(t)
-        if t.get('_transfer_in') and t.get('buySell') == 'SELL':
-            all_sell_open_keys.add(key)
-        elif not (t.get('_transfer_out') and t.get('buySell') == 'BUY'):
-            continue
-        series_events[key].append(t)
+        if ((t.get('_transfer_in') and t.get('buySell') == 'SELL')
+                or (t.get('_transfer_out') and t.get('buySell') == 'BUY')):
+            series_events[_option_key(t)].append(t)
     for t in trades:
         if t.get('assetCategory') not in ('OPT', 'FOP', 'FSFOP'):
             continue
         rd = parse_date(t.get('reportDate') or t.get('dateTime') or t.get('tradeDate'))
         if not rd or rd.year > tax_year:
             continue
-        key = _option_key(t)
-        if _option_is_sell_open(t):
-            series_events[key].append(t)
-            all_sell_open_keys.add(key)
-        elif (_option_is_exch_buy_close(t)
-              or (t.get('transactionType') == 'BookTrade' and t.get('buySell') == 'BUY')):
-            series_events[key].append(t)
-    return series_events, all_sell_open_keys
+        if (_option_is_sell_open(t) or _option_is_exch_buy_close(t)
+                or (t.get('transactionType') == 'BookTrade' and t.get('buySell') == 'BUY')):
+            series_events[_option_key(t)].append(t)
+    return series_events
 
 
-def _detect_zufluss_unmatched(trades, tax_year, all_sell_open_keys, transfer_events=()):
+def _detect_zufluss_unmatched(trades, tax_year, transfer_events=()):
     """Erkennt Glattstellungen ohne Eroeffnungs-SELL (fehlendes Vorjahres-XML).
 
     Close-Definition identisch zu is_buy_close im Zufluss-FIFO
     (_option_buy_close_is_realized): Börsen-Rückkauf laut openCloseIndicator
     oder BookTrade-Verfall; Assignments (PnL ≈ 0) zählen nicht.
-    Familien-Check analog zum FIFO: ein Close unter einer OCC-umbenannten Serie (MMM1) gilt als gematcht, wenn
-    die Original-Serie (MMM) einen Eroeffnungs-SELL hat. Ein eingehender
+    Zuordnung über dieselbe Kontraktidentität wie im FIFO. Ein eingehender
     Short-Übertrag zählt wie ein Eroeffnungs-SELL, aber erst für
     Schließungen nach dem Übertrag. Ohne Vorjahres-XML
     bleibt die Praemie doppelt versteuert — deshalb die Warnung.
@@ -5025,7 +4930,6 @@ def _detect_zufluss_unmatched(trades, tax_year, all_sell_open_keys, transfer_eve
     Serie, Reihenfolge = trades-Reihenfolge).
     """
     zufluss_unmatched = []
-    all_sell_open_family_keys = {_occ_family_key(k) for k in all_sell_open_keys}
     open_sells_by_identity = defaultdict(list)
     for t in transfer_events:
         if t.get('_transfer_in') and t.get('buySell') == 'SELL':
@@ -5055,19 +4959,11 @@ def _detect_zufluss_unmatched(trades, tax_year, all_sell_open_keys, transfer_eve
             continue
         key = (t.get('assetCategory'), t.get('underlyingSymbol', ''),
                t.get('strike'), t.get('expiry'), t.get('putCall'))
-        identity = _option_match_identity(t)
-        if identity[0] == 'CONID':
-            matched = any(
+        if not any(
                 _option_split_terms_compatible(open_trade, t)
                 and _available(open_trade, t)
-                for open_trade in open_sells_by_identity.get(identity, [])
-            )
-        else:
-            matched = (
-                key in all_sell_open_keys
-                or _occ_family_key(key) in all_sell_open_family_keys
-            )
-        if not matched:
+                for open_trade in open_sells_by_identity.get(
+                    _option_match_identity(t), [])):
             symbol = t.get('symbol') or t.get('description') or f"{key[1]} {key[2]} {key[3]} {key[4]}"
             # Avoid duplicate warnings for same instrument
             if not any(u.get('underlyingSymbol', '') == key[1]
@@ -5534,10 +5430,9 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
     Aktuelle Rueckkaeufe verbrauchen zuerst noch offene Vorjahres-Sells; so
     werden aktuelle Sells nicht faelschlich als geschlossen behandelt und
     Vorjahrespraemien nur fuer tatsaechlich im Steuerjahr geschlossene Lots
-    korrigiert. OPT-Serien mit conid laufen ueber diese stabile IBKR-Identitaet.
+    korrigiert. Serien laufen ueber IBKRs conid (_option_match_identity).
     Bei durch Splits geaenderten Terms wird nach FIFO-Kostenbasis statt nach
-    Kontraktzahl konsumiert (z.B. 1x P88 -> 2x P44). Ohne conid bleibt die
-    bisherige OCC-Familie mit Exact-Key-Prioritaet aktiv.
+    Kontraktzahl konsumiert (z.B. 1x P88 -> 2x P44).
 
     Event-Klassifikation innerhalb der Loop:
       - ExchTrade SELL mit eröffnendem Anteil (openCloseIndicator O bzw.
@@ -5569,8 +5464,8 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
     Verbrauch (SELL, Close, alte und neue Kontraktmenge, Exact-Key-Flag);
     damit kann der Assignment-Pfad dieselbe Split-Zuordnung wiederverwenden.
     Rueckgabewert
-    ist occ_rename_matches (Transparenz-Tracking fuer OCC-Umbenennungen und
-    conid-basierte Split-Zuordnungen in Konsole/GUI).
+    ist occ_rename_matches (Transparenz-Tracking fuer Umbenennungen und
+    Split-Zuordnungen in Konsole/GUI).
     """
     event_groups = defaultdict(list)
     for key, events in series_events.items():
@@ -5581,7 +5476,6 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
     epsilon = 0.0000001
 
     for identity, events in event_groups.items():
-        conid_group = identity[0] == 'CONID'
         open_lots = []
         for k, ev in sorted(events, key=lambda pair: _option_sort_key(pair[1])):
             ev_date = parse_date(ev.get('reportDate') or ev.get('dateTime') or ev.get('tradeDate'))
@@ -5612,123 +5506,110 @@ def _run_zufluss_fifo(series_events, tax_year, on_prior_close, on_current_open,
             remaining_close = close_qty
             close_basis = abs(safe_float(ev.get('cost')))
             remaining_close_basis = close_basis
-            passes = (None,) if conid_group else (True, False)
 
-            for exact_pass in passes:
-                for lot in open_lots:
-                    if remaining_close <= epsilon:
-                        break
-                    if lot['remaining'] <= epsilon:
-                        continue
-                    exact_match = lot['key'] == k
-                    if exact_pass is not None and exact_match != exact_pass:
-                        continue
-                    if conid_group and not exact_match \
-                            and not _option_split_terms_compatible(lot['trade'], ev):
-                        continue
-                    # Eine rekonstruierte Eröffnung gehört zu ihrer belegten
-                    # Schließung im Steuerjahr, nie zu einer früheren und nie
-                    # zu einem abgehenden Übertrag.
-                    if (lot['trade'].get('_open_rate_eur')
-                            and (ev_date.year < tax_year or ev.get('_transfer_out'))):
-                        continue
-                    # Ein übertragener Short liegt erst ab dem Übertrag hier.
-                    if (lot['transfer'] and _option_sort_key(ev)
-                            < lot['transfer']['available_from']):
-                        continue
-
-                    # Ein reiner Tickerwechsel derselben Options-conid hat
-                    # unveraenderte Mengen-/Multiplier-Terme und wird normal
-                    # nach Kontraktzahl konsumiert. Nur echte Contract-
-                    # Adjustments/Splits brauchen den kostenbasierten Ratio-
-                    # Match.
-                    basis_match = (
-                        conid_group
-                        and not exact_match
-                        and not _option_contract_terms_equal(
-                            lot['trade'], ev)
-                    )
-                    if basis_match:
-                        if (lot['remaining_basis'] <= epsilon
-                                or remaining_close_basis <= epsilon):
-                            continue
-                        take_basis = min(lot['remaining_basis'], remaining_close_basis)
-                        take_fraction = (
-                            take_basis / lot['original_basis']
-                            if lot['original_basis'] > epsilon else 0.0
-                        )
-                        take = lot['original_quantity'] * take_fraction
-                        close_take = remaining_close * (
-                            take_basis / remaining_close_basis
-                        )
-                        lot['remaining_basis'] -= take_basis
-                        remaining_close_basis -= take_basis
-                    else:
-                        take = min(lot['remaining'], remaining_close)
-                        close_take = take
-                        if lot['original_quantity'] > epsilon:
-                            lot['remaining_basis'] = max(
-                                0.0,
-                                lot['remaining_basis']
-                                - lot['original_basis']
-                                * take / lot['original_quantity'],
-                            )
-                        if close_qty > epsilon:
-                            remaining_close_basis = max(
-                                0.0,
-                                remaining_close_basis
-                                - close_basis * close_take / close_qty,
-                            )
-
-                    sell_date = parse_date(lot['trade'].get('reportDate') or lot['trade'].get('dateTime') or lot['trade'].get('tradeDate'))
-                    if on_consume is not None:
-                        on_consume(
-                            lot['trade'], ev, take, close_take, exact_match
-                        )
-                    if lot['transfer']:
-                        # Prämie beim abgebenden Konto zugeflossen, gleich
-                        # in welchem Jahr der Verkauf lag.
-                        if (is_buy_close and ev_date.year == tax_year
-                                and on_transfer_close is not None):
-                            on_transfer_close(lot['key'], lot['trade'], take, ev)
-                    elif ev.get('_transfer_out'):
-                        if (sell_date and sell_date.year == tax_year
-                                and on_transfer_out is not None):
-                            on_transfer_out(lot['key'], lot['trade'], take, ev)
-                    elif is_buy_close and ev_date.year == tax_year and sell_date and sell_date.year < tax_year:
-                        on_prior_close(lot['key'], lot['trade'], take)
-                    if not exact_match:
-                        ratio = close_take / take if take > epsilon else 0.0
-                        if conid_group:
-                            match_type = (
-                                'split'
-                                if abs(ratio - 1.0) > epsilon
-                                else 'contract_adjustment'
-                            )
-                        else:
-                            match_type = 'occ_rename'
-                        occ_rename_matches.append({
-                            'match_type': match_type,
-                            'conid': identity[3] if conid_group else '',
-                            'sell_symbol': lot['trade'].get('symbol', ''),
-                            'sell_underlying': lot['key'][1],
-                            'sell_date': str(sell_date) if sell_date else '',
-                            'sell_strike': lot['key'][2],
-                            'close_symbol': ev.get('symbol', ''),
-                            'close_underlying': k[1],
-                            'close_date': str(ev_date),
-                            'close_strike': k[2],
-                            'strike': k[2],
-                            'expiry': k[3],
-                            'putCall': k[4],
-                            'quantity': take,
-                            'close_quantity': close_take,
-                            'ratio': ratio,
-                        })
-                    lot['remaining'] -= take
-                    remaining_close -= close_take
+            for lot in open_lots:
                 if remaining_close <= epsilon:
                     break
+                if lot['remaining'] <= epsilon:
+                    continue
+                exact_match = lot['key'] == k
+                if not exact_match \
+                        and not _option_split_terms_compatible(lot['trade'], ev):
+                    continue
+                # Eine rekonstruierte Eröffnung gehört zu ihrer belegten
+                # Schließung im Steuerjahr, nie zu einer früheren und nie
+                # zu einem abgehenden Übertrag.
+                if (lot['trade'].get('_open_rate_eur')
+                        and (ev_date.year < tax_year or ev.get('_transfer_out'))):
+                    continue
+                # Ein übertragener Short liegt erst ab dem Übertrag hier.
+                if (lot['transfer'] and _option_sort_key(ev)
+                        < lot['transfer']['available_from']):
+                    continue
+
+                # Ein reiner Tickerwechsel derselben Options-conid hat
+                # unveraenderte Mengen-/Multiplier-Terme und wird normal
+                # nach Kontraktzahl konsumiert. Nur echte Contract-
+                # Adjustments/Splits brauchen den kostenbasierten Ratio-
+                # Match.
+                basis_match = (
+                    not exact_match
+                    and not _option_contract_terms_equal(
+                        lot['trade'], ev)
+                )
+                if basis_match:
+                    if (lot['remaining_basis'] <= epsilon
+                            or remaining_close_basis <= epsilon):
+                        continue
+                    take_basis = min(lot['remaining_basis'], remaining_close_basis)
+                    take_fraction = (
+                        take_basis / lot['original_basis']
+                        if lot['original_basis'] > epsilon else 0.0
+                    )
+                    take = lot['original_quantity'] * take_fraction
+                    close_take = remaining_close * (
+                        take_basis / remaining_close_basis
+                    )
+                    lot['remaining_basis'] -= take_basis
+                    remaining_close_basis -= take_basis
+                else:
+                    take = min(lot['remaining'], remaining_close)
+                    close_take = take
+                    if lot['original_quantity'] > epsilon:
+                        lot['remaining_basis'] = max(
+                            0.0,
+                            lot['remaining_basis']
+                            - lot['original_basis']
+                            * take / lot['original_quantity'],
+                        )
+                    if close_qty > epsilon:
+                        remaining_close_basis = max(
+                            0.0,
+                            remaining_close_basis
+                            - close_basis * close_take / close_qty,
+                        )
+
+                sell_date = parse_date(lot['trade'].get('reportDate') or lot['trade'].get('dateTime') or lot['trade'].get('tradeDate'))
+                if on_consume is not None:
+                    on_consume(
+                        lot['trade'], ev, take, close_take, exact_match
+                    )
+                if lot['transfer']:
+                    # Prämie beim abgebenden Konto zugeflossen, gleich
+                    # in welchem Jahr der Verkauf lag.
+                    if (is_buy_close and ev_date.year == tax_year
+                            and on_transfer_close is not None):
+                        on_transfer_close(lot['key'], lot['trade'], take, ev)
+                elif ev.get('_transfer_out'):
+                    if (sell_date and sell_date.year == tax_year
+                            and on_transfer_out is not None):
+                        on_transfer_out(lot['key'], lot['trade'], take, ev)
+                elif is_buy_close and ev_date.year == tax_year and sell_date and sell_date.year < tax_year:
+                    on_prior_close(lot['key'], lot['trade'], take)
+                if not exact_match:
+                    ratio = close_take / take if take > epsilon else 0.0
+                    occ_rename_matches.append({
+                        'match_type': (
+                            'split' if abs(ratio - 1.0) > epsilon
+                            else 'contract_adjustment'),
+                        'conid': identity[2],
+                        'sell_symbol': lot['trade'].get('symbol', ''),
+                        'sell_underlying': lot['key'][1],
+                        'sell_date': str(sell_date) if sell_date else '',
+                        'sell_strike': lot['key'][2],
+                        'close_symbol': ev.get('symbol', ''),
+                        'close_underlying': k[1],
+                        'close_date': str(ev_date),
+                        'close_strike': k[2],
+                        'strike': k[2],
+                        'expiry': k[3],
+                        'putCall': k[4],
+                        'quantity': take,
+                        'close_quantity': close_take,
+                        'ratio': ratio,
+                    })
+                lot['remaining'] -= take
+                remaining_close -= close_take
 
         for lot in open_lots:
             if lot['remaining'] <= epsilon:
@@ -5756,14 +5637,14 @@ def _collect_assignment_fifo_matches(trades, tax_year, include_prior=False):
       - {id(assignment_row): [{sell, sell_quantity, assignment_quantity}]}
       - Set der conid-Identitaeten, deren Terms sich im Verlauf geaendert haben.
     """
-    series_events, _ = _collect_option_series_events(trades, tax_year)
+    series_events = _collect_option_series_events(trades, tax_year)
     keys_by_identity = defaultdict(set)
     for key, events in series_events.items():
         for event in events:
             keys_by_identity[_option_match_identity(event)].add(key)
     adjusted_identities = {
         identity for identity, keys in keys_by_identity.items()
-        if identity[0] == 'CONID' and len(keys) > 1
+        if len(keys) > 1
     }
 
     assignment_matches = defaultdict(list)
@@ -7393,13 +7274,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     option_closed_lots = (
         all_option_closed_lots if option_transfers['shorts_in'] else [])
 
-    # Detect extended Flex Query (has tradePrice for accurate Stillhalter premium calc)
-    has_trade_price = any(t.get('tradePrice', '') not in ('', '0', None) for t in trades)
-    if has_trade_price:
-        print("Erweiterte Flex Query erkannt (tradePrice verfügbar).")
-    else:
-        print("Basis-Flex-Query erkannt (kein tradePrice — Stillhalterprämien nutzen closePrice als Näherung).")
-
     all_funds = load_csv(os.path.join(ib_tax_dir, 'statement_of_funds.csv'))
     funds, funds_duplicates = _dedupe_funds(all_funds)
     print(f"Loaded {len(all_funds)} fund rows. Removed {funds_duplicates} duplicates. Unique funds: {len(funds)}")
@@ -7428,7 +7302,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     
     # 2. Build Exchange Rates (USD -> EUR) — only needed for USD-based accounts
     usd_to_eur_rates = {}
-    ecb_rates_used = False
     fx_rate_parse_failures = {'funds': 0, 'trades': 0}
     if base_currency == 'USD':
         usd_to_eur_rates, fx_rate_parse_failures = get_exchange_rates(trades, funds)
@@ -7453,7 +7326,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 if d not in usd_to_eur_rates:
                     usd_to_eur_rates[d] = rate
                     ecb_filled += 1
-            ecb_rates_used = ecb_filled > 0
             print(f"EZB-Referenzkurse:  {len(ecb_rates)} Tageskurse (statisch/offline), {ecb_filled} Lücken gefüllt.")
         # Include historical rates for openings carried into the tax year,
         # and the previous year-end for bookings on 1 January.
@@ -7506,7 +7378,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             for day, rate in fetch_ecb_rates(year).items():
                 if day not in usd_to_eur_rates:
                     usd_to_eur_rates[day] = rate
-                    ecb_rates_used = True
             for day, rate in usd_conversion_rates(conversion_rows, year).items():
                 usd_to_eur_rates.setdefault(day, rate)
         if usd_history_years:
@@ -8010,98 +7881,38 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
         category = t.get('assetCategory')
 
-        if category == 'STK':
-            isin = t.get('isin', '').strip()
-            sub = t.get('subCategory', '')
-            # Treat as ETF/ETP also when our classification table knows the ISIN even if
-            # IBKR does not flag subCategory="ETF" (Spot-Krypto-Trusts wie BSOL etc.).
-            if isin and (sub == 'ETF' or is_known_etf(isin)):
-                cls = _effective_classification(isin)
-                if cls == 'anlage_so':
-                    # Physical Gold-ETC with delivery claim → §23 EStG (not §20)
-                    # Excluded from KAP entirely; holding period determines taxability
-                    info = get_etf_info(isin)
-                    anlage_so_trades.append({
-                        'isin': isin,
-                        'ticker': info['ticker'] if info else isin[:12],
-                        'name': info['name'] if info else '',
-                        'pnl_eur': pnl_eur,
-                        'quantity': safe_float(t.get('quantity'), 0),
-                        'dateTime': t.get('dateTime', ''),
-                        'reportDate': t.get('reportDate', ''),
-                        'buySell': t.get('buySell', ''),
-                    })
-                elif cls == 'no_invstg':
-                    # Crypto/Commodity ETPs: NOT a stock → Topf 2 (§20 Abs. 2 S. 1 Nr. 7 EStG)
-                    if pnl_eur > 0:
-                        options_gain += pnl_eur
-                        no_invstg_gain += pnl_eur
-                    else:
-                        options_loss += pnl_eur
-                        no_invstg_loss += pnl_eur
-                    add_topf2_detail('Crypto/Commodity ETPs', pnl_eur)
-                elif cls == 'personengesellschaft':
-                    # Auslaendische LP/PTP (z.B. USO/UNG): kein InvStG
-                    # (§1 Abs. 3 Nr. 2), pragmatisch in Topf 2 (§20 EStG)
-                    # mit separatem K-1/K-3-Pruefhinweis.
-                    item = ensure_partnership_tax_item(isin)
-                    if pnl_eur > 0:
-                        options_gain += pnl_eur
-                        partnership_gain += pnl_eur
-                        item['observed_trade_gain_eur'] += pnl_eur
-                    else:
-                        options_loss += pnl_eur
-                        partnership_loss += pnl_eur
-                        item['observed_trade_loss_eur'] += pnl_eur
-                    add_topf2_detail(PARTNERSHIP_TOPF2_LABEL, pnl_eur)
-                    item['observed_trade_pnl_eur'] += pnl_eur
-                    item['observed_transactions'] += 1
-                else:
-                    # InvStG fund → KAP-INV (not Topf 1)
-                    if pnl_eur > 0:
-                        etf_invstg_gain += pnl_eur
-                    else:
-                        etf_invstg_loss += pnl_eur
-                    # Per-ISIN tracking
-                    ensure_etf_fund_entry(isin, cls)
-                    if pnl_eur > 0:
-                        etf_by_isin[isin]['gain'] += pnl_eur
-                    else:
-                        etf_by_isin[isin]['loss'] += pnl_eur
-            else:
-                # Regular stock
-                if pnl_eur > 0:
-                    stocks_gain += pnl_eur
-                else:
-                    stocks_loss += pnl_eur
-        elif category in TOPF2_ASSET_CATEGORIES:
-            # FSFOP = Flex Single-Stock Futures Options, BILL = Treasury Bills,
-            # BOND = Bonds, WAR = Optionsscheine, CFD = Contracts for Difference
-            if pnl_eur > 0:
-                options_gain += pnl_eur
-            else:
-                options_loss += pnl_eur
-            add_topf2_detail(TOPF2_CAT_LABELS.get(category, category), pnl_eur)
-        else:
-            # Weder STK noch eine bekannte Topf-2-Kategorie: nicht still
-            # verschlucken, sondern als Prueffall melden (CASH ausgenommen,
-            # siehe KNOWN_UNROUTED_ASSET_CATEGORIES).
-            register_unrouted_category(
-                unrouted_asset_categories, category, pnl_eur,
-                symbol=t.get('symbol', ''), source='trades',
-            )
-
-        # Collect debug row
+        # Topf der Zeile. Summiert wird erst nach allen Korrekturen, einmal
+        # aus den fertigen Zeilen ("Töpfe aus den Trade-Zeilen").
         sub = t.get('subCategory', '')
         isin = t.get('isin', '').strip()
+        # Treat as ETF/ETP also when our classification table knows the ISIN even if
+        # IBKR does not flag subCategory="ETF" (Spot-Krypto-Trusts wie BSOL etc.).
         if category == 'STK' and isin and (sub == 'ETF' or is_known_etf(isin)):
             cls = _effective_classification(isin)
             if cls == 'anlage_so':
+                # Physical Gold-ETC with delivery claim → §23 EStG (not §20)
+                # Excluded from KAP entirely; holding period determines taxability
                 topf = 'Anlage SO'
+                info = get_etf_info(isin)
+                anlage_so_trades.append({
+                    'isin': isin,
+                    'ticker': info['ticker'] if info else isin[:12],
+                    'name': info['name'] if info else '',
+                    'pnl_eur': pnl_eur,
+                    'quantity': safe_float(t.get('quantity'), 0),
+                    'dateTime': t.get('dateTime', ''),
+                    'reportDate': t.get('reportDate', ''),
+                    'buySell': t.get('buySell', ''),
+                })
             elif cls in ('no_invstg', 'personengesellschaft'):
+                # Crypto/Commodity ETPs (§20 Abs. 2 S. 1 Nr. 7 EStG) und
+                # auslaendische LP/PTP wie USO/UNG (kein InvStG, §1 Abs. 3
+                # Nr. 2; pragmatisch §20 EStG mit K-1/K-3-Pruefhinweis)
                 topf = 'Topf2'
             else:
+                # InvStG fund → KAP-INV (not Topf 1)
                 topf = 'KAP-INV'
+                ensure_etf_fund_entry(isin, cls)
         elif category == 'STK':
             topf = 'Topf1'
         elif (category in TOPF2_ASSET_CATEGORIES
@@ -8109,9 +7920,13 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # CASH bleibt Topf2: das Ergebnis wird von der FX-Engine erfasst.
             topf = 'Topf2'
         else:
-            # Muss zur Hauptrechnung passen: was dort nicht geroutet wurde,
-            # darf im Export nicht als Topf 2 erscheinen.
+            # Weder STK noch eine bekannte Topf-2-Kategorie: nicht still
+            # verschlucken, sondern als Prueffall melden.
             topf = 'Nicht zugeordnet'
+            register_unrouted_category(
+                unrouted_asset_categories, category, pnl_eur,
+                symbol=t.get('symbol', ''), source='trades',
+            )
         debug_rows.append({
             'dateTime': t.get('dateTime', ''),
             'reportDate': t.get('reportDate', ''),
@@ -8136,7 +7951,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # Separates signed-cash EUR-Feld: negativ = Steuerbelastung. Der
             # IBKR-Rohwert fifoPnlRealized bleibt zur Abstimmung unveraendert.
             'transaction_tax_eur': 0.0,
-            'pnl_eur': round(pnl_eur, 5),
+            'pnl_eur': pnl_eur,
             'topf': topf,
             'strike': t.get('strike', ''),
             'expiry': t.get('expiry', ''),
@@ -8163,61 +7978,16 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             '_transaction_id': t.get('transactionID', ''),
         })
 
-    # TTAX wird erst nach dem normalen Trade-Routing angewandt. Dadurch kann
-    # ein Kostenbetrag einen Null-/Gewinn-Trade korrekt in den Verlust-Bucket
-    # verschieben, ohne Topf 1, Topf 2 und KAP-INV pauschal zu vermischen.
+    # TTAX erst nach dem Routing: Der Abzug wirkt auf die Zeile und damit auf
+    # genau deren Topf.
     for row in debug_rows:
         corrections = transaction_tax_adjustments.get(
             row.get('_trade_oid'), [])
         if not corrections:
             continue
         reduction_eur = sum(item['reduction_eur'] for item in corrections)
-        old_pnl = safe_float(row.get('pnl_eur'), 0.0)
-        new_pnl = old_pnl - reduction_eur
-        gain_delta = max(new_pnl, 0.0) - max(old_pnl, 0.0)
-        loss_delta = min(new_pnl, 0.0) - min(old_pnl, 0.0)
-        row['transaction_tax_eur'] = round(
-            safe_float(row.get('transaction_tax_eur'), 0.0) - reduction_eur,
-            5,
-        )
-        row['pnl_eur'] = round(new_pnl, 5)
-
-        topf = row.get('topf')
-        category = row.get('assetCategory')
-        isin = (row.get('isin') or '').strip()
-        if topf == 'Topf1':
-            stocks_gain += gain_delta
-            stocks_loss += loss_delta
-        elif topf == 'Topf2':
-            options_gain += gain_delta
-            options_loss += loss_delta
-            if category == 'STK':
-                if isin and _effective_classification(isin) == 'personengesellschaft':
-                    partnership_gain += gain_delta
-                    partnership_loss += loss_delta
-                    partnership_ttax_eur += reduction_eur
-                    label = PARTNERSHIP_TOPF2_LABEL
-                    p_item = ensure_partnership_tax_item(isin)
-                    p_item['observed_trade_pnl_eur'] -= reduction_eur
-                    p_item['observed_trade_gain_eur'] += gain_delta
-                    p_item['observed_trade_loss_eur'] += loss_delta
-                else:
-                    no_invstg_gain += gain_delta
-                    no_invstg_loss += loss_delta
-                    label = 'Crypto/Commodity ETPs'
-            else:
-                label = TOPF2_CAT_LABELS.get(category, category)
-            entry = topf2_by_category.setdefault(
-                label, {'gain': 0.0, 'loss': 0.0})
-            entry['gain'] += gain_delta
-            entry['loss'] += loss_delta
-        elif topf == 'KAP-INV' and isin:
-            etf_invstg_gain += gain_delta
-            etf_invstg_loss += loss_delta
-            entry = ensure_etf_fund_entry(
-                isin, _effective_classification(isin))
-            entry['gain'] += gain_delta
-            entry['loss'] += loss_delta
+        row['transaction_tax_eur'] = round(-reduction_eur, 5)
+        row['pnl_eur'] -= reduction_eur
 
     # Write debug CSV
     if debug_rows:
@@ -8436,23 +8206,20 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             premium_raw, commission_raw, premium_eur, base_currency, usd_to_eur_rates
         ))
 
-    # Move premiums from Topf 1 (stocks) / KAP-INV to Topf 2 (sonstiges)
-    # For CALL assignments: IBKR embeds premium in stock SELL PnL → subtract from stocks_gain
-    # For PUT assignments: premium is in stock cost basis → only subtract if stock was sold
-    #   in the same tax year (otherwise premium is NOT in stocks_gain yet)
-    etf_stillhalter_premium_eur = 0.0
+    # Prämie: ganz in Topf 2. IBKR verrechnet sie zusätzlich im Ergebnis der
+    # angedienten Aktie (Call: Verkaufserlös, Put: Kostenbasis); dort wird sie
+    # weiter unten aus der Verkaufszeile herausgerechnet. Bei Puts nur, soweit
+    # die Aktie im Steuerjahr verkauft wurde.
     put_nosell_premium_eur = 0.0
-    stk_gain_corr_cy = 0.0
-    stk_loss_corr_cy = 0.0
-    etf_gain_corr_cy = 0.0
-    etf_loss_corr_cy = 0.0
-    partnership_gain_corr_cy = 0.0
-    partnership_loss_corr_cy = 0.0
+    # Aus Aktien-, Fonds- und LP-Zeilen entfernte Prämien; IBKRs
+    # Kategoriesummen enthalten sie noch (Plausibilitätscheck).
+    stk_correction_cy = 0.0
+    etf_correction_cy = 0.0
+    partnership_correction_cy = 0.0
     # Exact CLOSED_LOT-proven put-basis restores for the later Tageskurs pass.
     # Kept separate from the option details because KAP-INV can require more
     # than the embedded premium to reach the gross strike basis (Issue #88).
     _cy_tageskurs_put_lots = {}
-    invstg_put_basis_adjustments = []
     # A full strike restore needs an unambiguous assignment↔lot link.  Multiple
     # puts of the same underlying on the same day share the same CLOSED_LOT open
     # date; without a stable lot/series identifier their individual basis gaps
@@ -8541,8 +8308,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             underlying_isin = symbol_to_isin.get(underlying, '')
             source_premium_eur = det['premium_eur']
 
-            # Put assignment: only subtract from stocks/ETF if stock was sold in tax_year
-            # (if not sold, premium is in cost basis only — not yet in stocks_gain)
+            # Unverkauft steckt die Prämie nur in der Kostenbasis der Aktie.
             if det['putCall'] == 'P':
                 total_shares = det['quantity'] * det.get('multiplier', 100)
                 cover_shares = sum(c['shares'] for c in put_covers[id(det)])
@@ -8570,10 +8336,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     continue
             stk_premium += source_premium_eur
 
-        # NOTE: stocks_gain/etf_invstg_gain are NOT subtracted here.
-        # The per-trade gain/loss split happens below in pending_stk_corrections,
-        # same pattern as cross-year (Issue #23).
-        etf_stillhalter_premium_eur = etf_premium
         put_nosell_premium_eur = put_nosell_premium
         options_gain += stillhalter_premium_eur  # total premium always to Topf 2
         add_topf2_detail('Stillhalterprämien', stillhalter_premium_eur)
@@ -8843,7 +8605,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         print(f"  (i) Stillhalter {underlying}: Short aus Call-Andienung "
                               f"({open_short_shares:g} Stück) am Jahresende noch offen — "
                               f"Aktien-PnL unrealisiert, keine Korrektur nötig. Beim "
-                              f"Folgejahr-Lauf dieses XML per --history laden, damit die "
+                              f"Folgejahr-Lauf dieses XML mit einlesen, damit die "
                               f"Prämie dort nicht doppelt versteuert wird.")
                     if unresolved_shares > 0:
                         # Keine Evidenz in Lots ODER trades (Anomalie) → bisheriger
@@ -8879,16 +8641,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Apply pending corrections to stock trade debug_rows
         # IBKR embeds the premium in the stock's cost basis → cost too low, G/V too high.
         # We add the premium back to cost and subtract from fifoPnlRealized.
-        # Also track gain/loss split per trade (same pattern as cross-year, Issue #23).
-        stk_gain_corr_cy = 0.0
-        stk_loss_corr_cy = 0.0
-        etf_gain_corr_cy = 0.0
-        etf_loss_corr_cy = 0.0
-        nv_gain_corr_cy = 0.0  # no_invstg ETP correction → Topf 2
-        nv_loss_corr_cy = 0.0
-        partnership_gain_corr_cy = 0.0  # LP/PTP correction → Topf 2
-        partnership_loss_corr_cy = 0.0
-        _etf_by_isin_corr_cy = {}
 
         for row in debug_rows:
             if row.get('source') != 'trades' or row.get('assetCategory') != 'STK':
@@ -8901,7 +8653,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             qty = abs(safe_float(row.get('quantity', '0'), 0))
             if qty <= 0:
                 continue
-            original_pnl_eur = row['pnl_eur']
             total_correction_raw = 0.0
             total_invstg_basis_extra_raw = 0.0
             # Put- (Kostenbasis-) und Call-Korrekturen (Erlösseite) zählen getrennte
@@ -8942,56 +8693,14 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         safe_float(row.get('invstg_basis_adjustment_raw'), 0.0)
                         + total_invstg_basis_extra_raw
                     )
-                    invstg_put_basis_adjustments.append({
-                        'symbol': row.get('symbol', ''),
-                        'isin': row.get('isin', ''),
-                        'report_date': (row.get('reportDate')
-                                        or row.get('dateTime') or '')[:10],
-                        'amount_raw': total_invstg_basis_extra_raw,
-                        'amount_eur': correction_eur * (
-                            total_invstg_basis_extra_raw
-                            / total_correction_raw
-                        ),
-                        'source': 'same_year_put',
-                    })
 
-                # Per-trade gain/loss split (Issue #23 pattern)
-                row_isin = row.get('isin', '')
-                _row_cls = _effective_classification(row_isin) if row_isin else None
-                bucket, from_gain, from_loss = _split_stillhalter_correction(
-                    correction_eur, original_pnl_eur, _row_cls,
-                    bool(row_isin and row_isin in etf_isins))
-                if bucket == 'anlage_so':
-                    # Anlage-SO-Override (Issue #51): Keine Aggregation auf
-                    # stocks/ETF-Pools. Die debug_row ist bereits korrigiert
-                    # (Zeilen oben); Anlage-SO-PnL-Korrektur läuft per Lot im
-                    # Anlage-SO-Build via _so_premium_lookup.
-                    pass
-                elif bucket == 'etf':
-                    etf_gain_corr_cy += from_gain
-                    etf_loss_corr_cy += from_loss
-                    if row_isin not in _etf_by_isin_corr_cy:
-                        _etf_by_isin_corr_cy[row_isin] = {'gain': 0.0, 'loss': 0.0}
-                    _etf_by_isin_corr_cy[row_isin]['gain'] += from_gain
-                    _etf_by_isin_corr_cy[row_isin]['loss'] += from_loss
-                elif bucket == 'no_invstg':
-                    # no_invstg-ETNs/Schuldverschreibungen wurden im Trade-Loop in
-                    # options_gain/loss gebucht (Topf 2). Der Prämie-Zusatz oben
-                    # addiert die Prämie erneut zu options_gain → hier raus-
-                    # korrigieren, sonst wäre Topf 2 doppelt erfasst und ohne
-                    # Zweig würde fälschlich Topf 1 (stocks) belastet.
-                    nv_gain_corr_cy += from_gain
-                    nv_loss_corr_cy += from_loss
-                elif bucket == 'partnership':
-                    partnership_gain_corr_cy += from_gain
-                    partnership_loss_corr_cy += from_loss
-                    p_item = ensure_partnership_tax_item(row_isin)
-                    p_item['observed_trade_pnl_eur'] -= correction_eur
-                    p_item['observed_trade_gain_eur'] -= from_gain
-                    p_item['observed_trade_loss_eur'] -= from_loss
-                else:
-                    stk_gain_corr_cy += from_gain
-                    stk_loss_corr_cy += from_loss
+                if row['topf'] == 'Topf1':
+                    stk_correction_cy += correction_eur
+                elif row['topf'] == 'KAP-INV':
+                    etf_correction_cy += correction_eur
+                elif (_effective_classification(row['isin'])
+                      == 'personengesellschaft'):
+                    partnership_correction_cy += correction_eur
 
         # Nicht zugeordnete Korrekturen sichtbar machen (Audit-Finding F1c): die
         # Prämie ist bereits in Topf 2 gebucht, aber im Aktien-/ETF-PnL noch
@@ -9014,34 +8723,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                       f"bleibt im Aktien-PnL eingebettet (potenzielle Doppelversteuerung) — "
                       f"bitte Trades des Underlyings prüfen.")
 
-        # Apply per-trade gain/loss split (replaces old pauschal: stocks_gain -= stk_premium)
-        stocks_gain -= stk_gain_corr_cy
-        stocks_loss -= stk_loss_corr_cy
-        etf_invstg_gain -= etf_gain_corr_cy
-        etf_invstg_loss -= etf_loss_corr_cy
-        options_gain -= nv_gain_corr_cy + partnership_gain_corr_cy
-        options_loss -= nv_loss_corr_cy + partnership_loss_corr_cy
-        # Shadow-Tracking (Plausibilitätscheck + Topf-2-Aufschlüsselung) synchron halten:
-        # no_invstg_gain/loss und partnership_gain/loss speisen den
-        # GUI-Plausibilitätscheck gegen pnl_summary.csv, topf2_by_category die
-        # „Aufschlüsselung Topf 2" im Report. Ohne diese Sync zeigt die
-        # Aufschlüsselung eine Summe, die den Topf-2-Saldo übersteigt.
-        no_invstg_gain -= nv_gain_corr_cy
-        no_invstg_loss -= nv_loss_corr_cy
-        partnership_gain -= partnership_gain_corr_cy
-        partnership_loss -= partnership_loss_corr_cy
-        if 'Crypto/Commodity ETPs' in topf2_by_category:
-            topf2_by_category['Crypto/Commodity ETPs']['gain'] -= nv_gain_corr_cy
-            topf2_by_category['Crypto/Commodity ETPs']['loss'] -= nv_loss_corr_cy
-        if PARTNERSHIP_TOPF2_LABEL in topf2_by_category:
-            topf2_by_category[PARTNERSHIP_TOPF2_LABEL]['gain'] -= partnership_gain_corr_cy
-            topf2_by_category[PARTNERSHIP_TOPF2_LABEL]['loss'] -= partnership_loss_corr_cy
-        for _isin, _adj in _etf_by_isin_corr_cy.items():
-            if _isin in etf_by_isin:
-                etf_by_isin[_isin]['gain'] -= _adj['gain']
-                etf_by_isin[_isin]['loss'] -= _adj['loss']
-
-        price_source = "tradePrice" if has_trade_price else "closePrice (Näherung)"
         parts = []
         if stk_premium > 0:
             parts.append(f"{stk_premium:,.2f} von Aktien")
@@ -9051,12 +8732,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             parts.append(f"{future_option_premium:,.2f} von Future-Optionen")
         if put_nosell_premium > 0:
             parts.append(f"{put_nosell_premium:,.2f} Put-Andienung (Aktie nicht verkauft)")
-        print(f"Stillhalterprämien: {stillhalter_count} Assignments, {stillhalter_premium_eur:,.2f} EUR → Topf 2 ({', '.join(parts)}) (Quelle: {price_source}).")
+        print(f"Stillhalterprämien: {stillhalter_count} Assignments, {stillhalter_premium_eur:,.2f} EUR → Topf 2 ({', '.join(parts)}).")
     if stillhalter_unmatched:
         print(f"  (!) WARNUNG: {len(stillhalter_unmatched)} Assignment(s) — der ursprüngliche Optionsverkauf "
               f"(ExchTrade SELL) wurde nicht gefunden. Vermutlich in einem Vorjahr eröffnet. "
               f"Ohne diesen kann die Stillhalterprämie nicht berechnet und von Topf 1 (Aktien) "
-              f"nach Topf 2 (Sonstiges) verschoben werden. Vorjahres-XMLs per --history laden.")
+              f"nach Topf 2 (Sonstiges) verschoben werden. Vorjahres-XMLs mit einlesen.")
 
     # --- Stillhalter-Zufluss: SELL-to-open Prämien (§11 EStG, BMF Rn. 25) ---
     # When a short option is SOLD to open, the premium is taxable income (Zufluss)
@@ -9066,12 +8747,11 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # Positions closed in the same year are already captured via fifoPnlRealized on the close.
 
     zufluss_premium_eur = 0.0
-    zufluss_count = 0
     zufluss_details = []
     prior_zufluss_details = []
 
     transfer_events = option_transfers['shorts_in'] + option_transfers['outs']
-    series_events, all_sell_open_keys = _collect_option_series_events(
+    series_events = _collect_option_series_events(
         trades, tax_year, transfer_events)
 
     current_zufluss_by_key = {}
@@ -9214,7 +8894,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
     # FIFO ueber die Series-Historie (Mechanik + Doku: _run_zufluss_fifo).
     # Effekte laufen ueber die beiden Closures; occ_rename_matches trackt
-    # Familien-Fallback-Zuordnungen fuer Konsole/GUI.
+    # Zuordnungen nach Kapitalmaßnahmen fuer Konsole/GUI.
     occ_rename_matches = _run_zufluss_fifo(
         series_events, tax_year,
         on_prior_close=_add_prior_zufluss_detail,
@@ -9269,7 +8949,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         sell_date = parse_date(sell.get('dateTime') or sell.get('tradeDate'))
 
         zufluss_premium_eur += premium_eur
-        zufluss_count += 1
 
         zufluss_details.append({
             'symbol': sell.get('symbol') or sell.get('description') or f"{key[1]} {key[2]} {key[3]} {key[4]}",
@@ -9295,7 +8974,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     if zufluss_premium_eur > 0:
         options_gain += zufluss_premium_eur
         add_topf2_detail('Stillhalterprämien', zufluss_premium_eur)
-        print(f"Stillhalter-Zufluss: {zufluss_count} offene Position(en), "
+        print(f"Stillhalter-Zufluss: {len(zufluss_details)} offene Position(en), "
               f"{zufluss_premium_eur:,.2f} EUR Prämien → Topf 2 (§11 EStG).")
 
         # Add zufluss premiums to trade details
@@ -9379,7 +9058,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
     # --- Fehlende Vorjahres-XMLs erkennen ---
     # BUY-close (Glattstellung/Verfall) ohne matching SELL-to-open = Vorjahr fehlt
-    # all_sell_open_keys contains current-year and prior-year openings from history.
 
     # --- Übertragene Shorts: Prämie beim abgebenden Konto zugeflossen ---
     # Abgezogen ist sie schon an der Schließung (_transfer_close_adjustments);
@@ -9441,7 +9119,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         })
 
     zufluss_unmatched = _detect_zufluss_unmatched(
-        trades, tax_year, all_sell_open_keys, transfer_events)
+        trades, tax_year, transfer_events)
     # Belege nur für tatsächlich zugeordnete Eröffnungen.
     unconsumed_ids = {id(sell) for _, sell, _ in unconsumed_openings}
     prior_openings_from_lots = [
@@ -9652,7 +9330,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         assignment_shares = consumed_qty * mult
         fx_to_base = fx_weighted / consumed_qty if consumed_qty else 1.0  # nur Display
 
-        premium_per_share_eur = premium_eur / assignment_shares if assignment_shares else 0
         a_date = parse_date(a.get('reportDate') or a.get('dateTime') or a.get('tradeDate'))
 
         premium_per_share_raw = net_premium_raw / assignment_shares if assignment_shares else 0
@@ -9728,7 +9405,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             entry = {
                 'date': a_date,
                 'shares_remaining': match['shares'] * split_factor,
-                'premium_per_share_eur': premium_per_share_eur / split_factor,
                 'premium_per_share_raw': premium_per_share_raw / split_factor,
                 'correction_per_share_raw':
                     correction_per_share_raw / split_factor,
@@ -9892,12 +9568,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     consumed = min(remaining, lot['shares_remaining'])
                     # correction_eur wird erst in der debug_rows-Schleife unten gesetzt:
                     # der tatsaechliche EUR-Betrag haengt vom FX-Kurs des Aktienverkaufs
-                    # ab, nicht vom Options-Verkaufskurs (premium_per_share_eur).
+                    # ab, nicht vom Options-Verkaufskurs.
                     cross_year_put_corrections.append({
                         'symbol': sym,
                         'shares': consumed,
-                        'premium_per_share': lot['premium_per_share_eur'],
-                        'premium_per_share_raw': lot['premium_per_share_raw'],
                         'correction_per_share_raw':
                             lot['correction_per_share_raw'],
                         'invstg_basis_extra_per_share_raw':
@@ -9916,25 +9590,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 sell['remaining'] = remaining
 
         if cross_year_put_corrections:
-            # Correct stock debug_rows in-place AND derive the pool adjustment from the
-            # actual per-row EUR delta — exact same pattern as the same-year
-            # pending_stk_corrections block (Issue #23). Earlier this block subtracted
-            # premium_per_share_eur (premium at the option-sell FX rate) from stocks_gain
-            # while the debug_row used premium_per_share_raw × fx_stock_sale. With a
-            # cross-year put those FX rates differ, so the Topf-1 saldo (GUI) drifted away
-            # from the Trade-Details sum (Excel). Deriving the pool adjustment from
-            # correction_eur = original_pnl_eur − row['pnl_eur'] keeps them identical.
-            # IBKR cost = strike×qty − premium (embedded). Restore to strike×qty.
-            stk_gain_corr = 0.0
-            stk_loss_corr = 0.0
-            etf_gain_corr = 0.0
-            etf_loss_corr = 0.0
-            nv_gain_corr = 0.0  # no_invstg ETP correction → Topf 2
-            nv_loss_corr = 0.0
-            partnership_gain_corr = 0.0  # LP/PTP correction → Topf 2
-            partnership_loss_corr = 0.0
-            _etf_by_isin_corr_xy = {}
-
+            # Verkaufszeilen zum Kurs des Aktienverkaufs korrigieren, nicht zum
+            # Kurs des Optionsverkaufs: nur so stimmen Topf und Detailtabelle
+            # überein. IBKR-Kostenbasis = Strike × Stück − Prämie; hier wieder
+            # auf Strike × Stück.
             _xy_pending = {}  # {symbol: [{correction_per_share_raw, remaining_shares, corr_ref}]}
             for c in cross_year_put_corrections:
                 _xy_pending.setdefault(c['symbol'], []).append({
@@ -9967,7 +9626,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 qty = abs(safe_float(row.get('quantity', '0'), 0))
                 if qty == 0:
                     continue
-                original_pnl_eur = row['pnl_eur']
                 total_correction_raw = 0.0
                 total_invstg_basis_extra_raw = 0.0
                 remaining = qty
@@ -9999,8 +9657,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     if remaining <= 0:
                         break
                 if total_correction_raw > 0:
-                    # Pool-Anpassung aus dem tatsächlichen Row-Delta ableiten
-                    # (gain/loss-Split-Logik identisch zum Same-Year-Block).
                     correction_eur = _apply_stillhalter_row_correction(
                         row, total_correction_raw, base_currency, usd_to_eur_rates,
                         cost_change=(-total_correction_raw if row_side == 'C'
@@ -10011,82 +9667,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                                 row.get('invstg_basis_adjustment_raw'), 0.0
                             ) + total_invstg_basis_extra_raw
                         )
-                        invstg_put_basis_adjustments.append({
-                            'symbol': row.get('symbol', ''),
-                            'isin': row.get('isin', ''),
-                            'report_date': (row.get('reportDate')
-                                            or row.get('dateTime') or '')[:10],
-                            'amount_raw': total_invstg_basis_extra_raw,
-                            'amount_eur': correction_eur * (
-                                total_invstg_basis_extra_raw
-                                / total_correction_raw
-                            ),
-                            'source': 'cross_year_put',
-                        })
-                    # Tatsaechlichen EUR-Korrekturbetrag (stock_fx) anteilig auf die
-                    # konsumierten cross_year_put_corrections-Eintraege verteilen, damit
-                    # Box-Gesamt, Einzelzeilen, Pool-Reduktion und Plausibilitaetscheck-
-                    # Add-Back exakt dieselbe Basis haben (Codex P2).
+                    # EUR-Betrag der Zeile anteilig auf die verbrauchten
+                    # Korrekturen verteilen (Anzeige und Plausibilitätscheck).
                     for _ref, _chunk_raw in _row_corr_refs:
                         _ref['correction_eur'] += correction_eur * (
                             _chunk_raw / total_correction_raw)
-                    row_isin = row.get('isin', '')
-                    _row_cls = _effective_classification(row_isin) if row_isin else None
-                    bucket, from_gain, from_loss = _split_stillhalter_correction(
-                        correction_eur, original_pnl_eur, _row_cls,
-                        bool(row_isin and row_isin in etf_isins))
-                    if bucket == 'anlage_so':
-                        # Anlage-SO-Override (Issue #51): Keine Aggregation auf
-                        # stocks/ETF-Pools. Korrektur läuft per Lot im Anlage-SO-Build.
-                        pass
-                    elif bucket == 'etf':
-                        etf_gain_corr += from_gain
-                        etf_loss_corr += from_loss
-                        if row_isin not in _etf_by_isin_corr_xy:
-                            _etf_by_isin_corr_xy[row_isin] = {'gain': 0.0, 'loss': 0.0}
-                        _etf_by_isin_corr_xy[row_isin]['gain'] += from_gain
-                        _etf_by_isin_corr_xy[row_isin]['loss'] += from_loss
-                    elif bucket == 'no_invstg':
-                        nv_gain_corr += from_gain
-                        nv_loss_corr += from_loss
-                    elif bucket == 'partnership':
-                        partnership_gain_corr += from_gain
-                        partnership_loss_corr += from_loss
-                        p_item = ensure_partnership_tax_item(row_isin)
-                        p_item['observed_trade_pnl_eur'] -= correction_eur
-                        p_item['observed_trade_gain_eur'] -= from_gain
-                        p_item['observed_trade_loss_eur'] -= from_loss
-                    else:
-                        stk_gain_corr += from_gain
-                        stk_loss_corr += from_loss
 
-            # NOT options_gain += ... (premium counts in the year of the option sale)
-            stocks_gain -= stk_gain_corr
-            stocks_loss -= stk_loss_corr
-            etf_invstg_gain -= etf_gain_corr
-            etf_invstg_loss -= etf_loss_corr
-            options_gain -= nv_gain_corr + partnership_gain_corr
-            options_loss -= nv_loss_corr + partnership_loss_corr
-            # Shadow-Tracking synchron halten (analog current-year, s. dortigen Kommentar).
-            no_invstg_gain -= nv_gain_corr
-            no_invstg_loss -= nv_loss_corr
-            partnership_gain -= partnership_gain_corr
-            partnership_loss -= partnership_loss_corr
-            if 'Crypto/Commodity ETPs' in topf2_by_category:
-                topf2_by_category['Crypto/Commodity ETPs']['gain'] -= nv_gain_corr
-                topf2_by_category['Crypto/Commodity ETPs']['loss'] -= nv_loss_corr
-            if PARTNERSHIP_TOPF2_LABEL in topf2_by_category:
-                topf2_by_category[PARTNERSHIP_TOPF2_LABEL]['gain'] -= partnership_gain_corr
-                topf2_by_category[PARTNERSHIP_TOPF2_LABEL]['loss'] -= partnership_loss_corr
-            for _isin, _adj in _etf_by_isin_corr_xy.items():
-                if _isin in etf_by_isin:
-                    etf_by_isin[_isin]['gain'] -= _adj['gain']
-                    etf_by_isin[_isin]['loss'] -= _adj['loss']
-
-            # cross_year_put_total = tatsaechlich von den Pools subtrahierter Betrag
-            # (stock_fx) — NICHT die Praemie zum Options-Verkaufskurs. app.py nutzt
-            # diesen Wert fuer die Cross-Year-Put-Box und den Plausibilitaetscheck-
-            # Add-Back; beide muessen exakt der Pool-/Trade-Details-Korrektur entsprechen.
             cross_year_put_total = sum(c['correction_eur'] for c in cross_year_put_corrections)
             print(f"Cross-Year Andienungskorrektur: {len(cross_year_put_corrections)} Positionen, "
                   f"{cross_year_put_total:,.2f} EUR von PnL abgezogen (Prämie bereits in Vorjahr versteuert).")
@@ -10557,11 +10143,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         isin = (lot.get('isin') or '').strip()
         if isin:
             tbill_maturity_pnl_base_by_isin[isin] += pnl_base
-        if pnl_eur > 0:
-            options_gain += pnl_eur
-        else:
-            options_loss += pnl_eur
-        add_topf2_detail(TOPF2_CAT_LABELS['BILL'], pnl_eur)
         debug_rows.append({
             # Fälligkeitstag; der DETAIL-Zeitstempel liegt am ET-Vorabend.
             'dateTime': lot.get('reportDate', ''),
@@ -10582,7 +10163,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             'fxRateToBase': fx_to_base,
             'ibCommission': 0.0,
             'transaction_tax_eur': 0.0,
-            'pnl_eur': round(pnl_eur, 5),
+            'pnl_eur': pnl_eur,
             'topf': 'Topf2',
             'strike': '', 'expiry': '', 'putCall': '', 'multiplier': '',
             'underlyingSymbol': lot.get('underlyingSymbol', ''),
@@ -10591,6 +10172,47 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     if tbill_maturity_events:
         print(f"T-Bill-Rückzahlungen: {len(tbill_maturity_events)} Fälligkeit(en) "
               f"mit {len(tbill_maturity_lots)} Kauf-Tranche(n) aus CorporateActions.")
+
+    # --- Töpfe aus den Trade-Zeilen ---
+    # Jede Zeile trägt Topf und fertiges Ergebnis (nach TTAX und
+    # Stillhalterkorrektur). Einmal summiert, damit Formularzeilen,
+    # Aufschlüsselung und Detailtabelle nicht auseinanderlaufen können.
+    for row in debug_rows:
+        category = row['assetCategory']
+        if (row['source'] not in ('trades', 'tbill_maturity')
+                or category in KNOWN_UNROUTED_ASSET_CATEGORIES):
+            continue
+        pnl_eur = row['pnl_eur']
+        gain, loss = max(pnl_eur, 0.0), min(pnl_eur, 0.0)
+        if row['topf'] == 'Topf1':
+            stocks_gain += gain
+            stocks_loss += loss
+        elif row['topf'] == 'KAP-INV':
+            etf_invstg_gain += gain
+            etf_invstg_loss += loss
+            etf_by_isin[row['isin']]['gain'] += gain
+            etf_by_isin[row['isin']]['loss'] += loss
+        elif row['topf'] == 'Topf2':
+            options_gain += gain
+            options_loss += loss
+            if category != 'STK':
+                label = TOPF2_CAT_LABELS.get(category, category)
+            elif (_effective_classification(row['isin'])
+                  == 'personengesellschaft'):
+                label = PARTNERSHIP_TOPF2_LABEL
+                partnership_gain += gain
+                partnership_loss += loss
+                partnership_ttax_eur -= row['transaction_tax_eur']
+                item = ensure_partnership_tax_item(row['isin'])
+                item['observed_trade_pnl_eur'] += pnl_eur
+                item['observed_trade_gain_eur'] += gain
+                item['observed_trade_loss_eur'] += loss
+                item['observed_transactions'] += 1
+            else:
+                label = 'Crypto/Commodity ETPs'
+                no_invstg_gain += gain
+                no_invstg_loss += loss
+            add_topf2_detail(label, pnl_eur)
 
     # --- Fallback: Realized PnL from Summary ---
     # Use ISIN to identify already-processed instruments (trades.csv lacks 'symbol')
@@ -11028,7 +10650,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         ledger = calculate_fx_ledger_results(
             load_csv(fx_ledger_path) if os.path.exists(fx_ledger_path) else [],
             fx_ledger_rate_lookup(conversion_rows, usd_to_eur_rates),
-            tax_year, statement_end)
+            tax_year)
         if ledger['problem']:
             fx_unresolved.append({
                 'reason': ('usd_base' if base_currency == 'USD'
@@ -11056,12 +10678,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         else:
             fx_source = 'ledger'
             fx_results = ledger['results']
-            fx_has_negative_balance = any(
-                data['days_negative'] for data in fx_results.values())
             fx_has_prior_data = not any(
                 detail['openings'] for detail in ledger['details'])
             for data in fx_results.values():
-                for key in ('gain', 'loss', 'net', 'disposals_count'):
+                for key in ('gain', 'loss', 'net'):
                     data['corrected_' + key] = data[key]
                     if not fx_margin_correction_enabled:
                         data[key] = data['raw_' + key]
@@ -11080,7 +10700,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'debt_repayment_pnl': sum(
                     data['debt_repayment_pnl'] for data in fx_results.values()),
                 'open_rows_with_pnl': [],
-                'has_negative_balance': fx_has_negative_balance,
                 'correction_enabled': fx_margin_correction_enabled,
                 'corrected_total': sum(
                     data['corrected_net'] for data in fx_results.values()),
@@ -11140,61 +10759,31 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             if is_debt_repayment:
                 debt_repayment_pnl += pnl_raw_eur
             if curr not in fx_by_curr:
-                fx_by_curr[curr] = {'gain': 0, 'loss': 0, 'net': 0, 'lots_remaining': 0, 'disposals_count': 0,
-                                    'raw_gain': 0.0, 'raw_loss': 0.0, 'raw_net': 0.0,
-                                    'raw_disposals_count': 0, 'days_negative': 0,
-                                    'final_balance': 0.0, 'starting_balance': 0.0}
+                fx_by_curr[curr] = {'gain': 0, 'loss': 0, 'net': 0,
+                                    'raw_gain': 0.0, 'raw_loss': 0.0, 'raw_net': 0.0}
             if pnl > 0:
                 fx_by_curr[curr]['gain'] += pnl
             elif pnl < 0:
                 fx_by_curr[curr]['loss'] += pnl
             fx_by_curr[curr]['net'] += pnl
-            if abs(pnl) > 0.001:
-                fx_by_curr[curr]['disposals_count'] += 1
             # Raw-Werte (ungefiltert) für Vergleich
             if pnl_raw_eur > 0:
                 fx_by_curr[curr]['raw_gain'] += pnl_raw_eur
             else:
                 fx_by_curr[curr]['raw_loss'] += pnl_raw_eur
             fx_by_curr[curr]['raw_net'] += pnl_raw_eur
-            fx_by_curr[curr]['raw_disposals_count'] += 1
-
-        # Negative-Tage-Counter pro Währung aus Timeline ableiten. Currencies mit
-        # Margin-Phasen, aber ohne eigene PnL-Zeile, bleiben so in der UI sichtbar.
-        for curr in set(fx_by_curr.keys()) | set(fx_balance_timeline.keys()):
-            final_bal = 0.0
-            for d, txid, amt, prev, after in fx_balance_timeline.get(curr, []):
-                final_bal = after
-            neg_days = _negative_days_from_balance_timeline(
-                fx_balance_timeline.get(curr, []),
-                _curr_sb_dates.get(curr, ''),
-                _curr_sbs.get(curr, 0.0),
-                tax_year, statement_end
-            )
-            if curr not in fx_by_curr and neg_days:
-                fx_by_curr[curr] = {'gain': 0, 'loss': 0, 'net': 0,
-                                    'lots_remaining': 0, 'disposals_count': 0,
-                                    'raw_gain': 0.0, 'raw_loss': 0.0, 'raw_net': 0.0,
-                                    'raw_disposals_count': 0, 'days_negative': 0,
-                                    'final_balance': 0.0, 'starting_balance': _curr_sbs.get(curr, 0.0)}
-            if curr not in fx_by_curr:
-                continue
-            fx_by_curr[curr]['days_negative'] = len(neg_days)
-            fx_by_curr[curr]['final_balance'] = final_bal
-            fx_by_curr[curr]['starting_balance'] = _curr_sbs.get(curr, 0.0)
 
         for data in fx_by_curr.values():
             data['corrected_gain'] = data.get('gain', 0.0)
             data['corrected_loss'] = data.get('loss', 0.0)
             data['corrected_net'] = data.get('net', 0.0)
-            data['corrected_disposals_count'] = data.get('disposals_count', 0)
             if not fx_margin_correction_enabled:
                 data['gain'] = data.get('raw_gain', data.get('gain', 0.0))
                 data['loss'] = data.get('raw_loss', data.get('loss', 0.0))
                 data['net'] = data.get('raw_net', data.get('net', 0.0))
-                data['disposals_count'] = data.get('raw_disposals_count', data.get('disposals_count', 0))
 
-        if fx_by_curr:
+        # Auch ohne Ergebnis: Eine Schuldphase belegt, dass die Sektion zählt.
+        if fx_by_curr or fx_has_negative_balance:
             fx_results = fx_by_curr
             fx_total_gain = sum(d['gain'] for d in fx_by_curr.values())
             fx_total_loss = sum(d['loss'] for d in fx_by_curr.values())
@@ -11203,7 +10792,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'debt_repayments': debt_repayments,
                 'debt_repayment_pnl': debt_repayment_pnl,
                 'open_rows_with_pnl': fx_open_with_pnl,
-                'has_negative_balance': fx_has_negative_balance,
                 'correction_enabled': fx_margin_correction_enabled,
                 'corrected_total': sum(d.get('corrected_net', d.get('net', 0.0)) for d in fx_by_curr.values()),
                 'raw_total': sum(d.get('raw_net', d.get('net', 0.0)) for d in fx_by_curr.values()),
@@ -11226,7 +10814,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # kann er nicht saldogetreu korrigiert werden. Standard: Option B ueberspringen
     # und Option C nutzen. Opt-out: CSV-Rohwert bewusst uebernehmen, aber die
     # Margin-Metadaten fuer die UI sichtbar halten.
-    if (not fx_dollar_view and not fx_results and fx_csv_path
+    if (not fx_dollar_view and fx_source == 'none' and fx_csv_path
             and os.path.exists(fx_csv_path) and base_currency == 'EUR'):
         if fx_has_negative_balance and fx_margin_correction_enabled:
             print(f"FX: IBKR-CSV-Bericht übersprungen — negativer Währungssaldo im Steuerjahr erkannt, "
@@ -11240,37 +10828,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 data.setdefault('raw_gain', data.get('gain', 0.0))
                 data.setdefault('raw_loss', data.get('loss', 0.0))
                 data.setdefault('raw_net', data.get('net', 0.0))
-                data.setdefault('raw_disposals_count', data.get('disposals_count', 0))
                 data.setdefault('corrected_gain', data.get('gain', 0.0))
                 data.setdefault('corrected_loss', data.get('loss', 0.0))
                 data.setdefault('corrected_net', data.get('net', 0.0))
-                data.setdefault('corrected_disposals_count', data.get('disposals_count', 0))
-                if curr in fx_balance_timeline:
-                    neg_days = _negative_days_from_balance_timeline(
-                        fx_balance_timeline.get(curr, []),
-                        _curr_sb_dates.get(curr, ''),
-                        _curr_sbs.get(curr, 0.0),
-                        tax_year, statement_end
-                    )
-                    data['days_negative'] = len(neg_days)
-            for curr, timeline in fx_balance_timeline.items():
-                neg_days = _negative_days_from_balance_timeline(
-                    timeline,
-                    _curr_sb_dates.get(curr, ''),
-                    _curr_sbs.get(curr, 0.0),
-                    tax_year, statement_end
-                )
-                if neg_days and curr not in fx_results:
-                    fx_results[curr] = {
-                        'gain': 0.0, 'loss': 0.0, 'net': 0.0,
-                        'raw_gain': 0.0, 'raw_loss': 0.0, 'raw_net': 0.0,
-                        'corrected_gain': 0.0, 'corrected_loss': 0.0, 'corrected_net': 0.0,
-                        'lots_remaining': 0, 'disposals_count': 0,
-                        'raw_disposals_count': 0, 'corrected_disposals_count': 0,
-                        'days_negative': len(neg_days),
-                        'final_balance': timeline[-1][4] if timeline else _curr_sbs.get(curr, 0.0),
-                        'starting_balance': _curr_sbs.get(curr, 0.0),
-                    }
             fx_total_gain = csv_data['fx_total_gain']
             fx_total_loss = csv_data['fx_total_loss']
             fx_source = 'csv'
@@ -11278,9 +10838,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 'debt_repayments': 0,
                 'debt_repayment_pnl': 0.0,
                 'open_rows_with_pnl': [],
-                'has_negative_balance': fx_has_negative_balance,
                 'correction_enabled': fx_margin_correction_enabled,
-                'csv_raw_only': fx_has_negative_balance and not fx_margin_correction_enabled,
                 'corrected_total': sum(d.get('corrected_net', d.get('net', 0.0)) for d in fx_results.values()),
                 'raw_total': sum(d.get('raw_net', d.get('net', 0.0)) for d in fx_results.values()),
             }
@@ -11291,7 +10849,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
     # Option C: FIFO approximation from fx_transactions.csv (mit Saldo-Korrektur)
     fx_path = os.path.join(ib_tax_dir, 'fx_transactions.csv')
-    if (not fx_dollar_view and not fx_results and os.path.exists(fx_path)
+    if (not fx_dollar_view and fx_source in ('none', 'csv') and not fx_results
+            and os.path.exists(fx_path)
             and base_currency == 'EUR'):
         fx_transactions = load_csv(fx_path)
         fx_results, fx_total_gain, fx_total_loss, fx_has_prior_data = calculate_fx_gains(
@@ -11301,12 +10860,10 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             data['corrected_gain'] = data.get('gain', 0.0)
             data['corrected_loss'] = data.get('loss', 0.0)
             data['corrected_net'] = data.get('net', 0.0)
-            data['corrected_disposals_count'] = data.get('disposals_count', 0)
             if not fx_margin_correction_enabled:
                 data['gain'] = data.get('raw_gain', data.get('gain', 0.0))
                 data['loss'] = data.get('raw_loss', data.get('loss', 0.0))
                 data['net'] = data.get('raw_net', data.get('net', 0.0))
-                data['disposals_count'] = data.get('raw_disposals_count', data.get('disposals_count', 0))
         if not fx_margin_correction_enabled:
             fx_total_gain = sum(d.get('gain', 0.0) for d in fx_results.values())
             fx_total_loss = sum(d.get('loss', 0.0) for d in fx_results.values())
@@ -11314,7 +10871,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             'debt_repayments': 0,
             'debt_repayment_pnl': 0.0,
             'open_rows_with_pnl': [],
-            'has_negative_balance': fx_has_negative_balance,
             'correction_enabled': fx_margin_correction_enabled,
             'corrected_total': sum(d.get('corrected_net', d.get('net', 0.0)) for d in fx_results.values()),
             'raw_total': sum(d.get('raw_net', d.get('net', 0.0)) for d in fx_results.values()),
@@ -11331,26 +10887,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             add_topf2_detail('Devisen', fx_total_loss)
         print(f"FX Währungsgewinne: {fx_total_gain:,.2f} EUR, Währungsverluste: {fx_total_loss:,.2f} EUR")
         for curr, data in sorted(fx_results.items()):
-            print(f"  {curr}: Gewinn {data['gain']:,.2f}, Verlust {data['loss']:,.2f}, Netto {data['net']:,.2f} EUR ({data['disposals_count']} Veräußerungen)")
-
-    # Load MTM summary for plausibility comparison. Both references are stated
-    # in the account base; next to EUR results only an EUR account can use them.
-    fx_mtm = {}
-    fx_mtm_path = os.path.join(ib_tax_dir, 'fx_mtm_summary.csv')
-    if base_currency == 'EUR' and os.path.exists(fx_mtm_path):
-        for row in load_csv(fx_mtm_path):
-            sym = row.get('symbol', '')
-            total = float(row.get('total', 0) or 0)
-            if sym:
-                fx_mtm[sym] = total
-
-    # Load IBKR's own fxTranslationGainLoss as reference
-    fx_translation = 0.0
-    fx_tgl_path = os.path.join(ib_tax_dir, 'fx_translation.csv')
-    if base_currency == 'EUR' and os.path.exists(fx_tgl_path):
-        tgl_rows = load_csv(fx_tgl_path)
-        if tgl_rows:
-            fx_translation = float(tgl_rows[0].get('fxTranslationGainLoss', 0) or 0)
+            print(f"  {curr}: Gewinn {data['gain']:,.2f}, Verlust {data['loss']:,.2f}, Netto {data['net']:,.2f} EUR")
 
     # --- Teilfreistellung (InvStG §20) ---
     # Apply partial exemption per ETF based on classification
@@ -11358,7 +10895,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     etf_loss_taxable = 0.0
     etf_div_taxable = 0.0
     etf_unknown_isins = []  # ISINs with subCategory=ETF but not in lookup table
-    for isin in etf_isins:
+    for isin in sorted(etf_isins):
         if _effective_classification(isin) is None and isin in etf_by_isin:
             etf_unknown_isins.append(isin)
 
@@ -11687,7 +11224,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                                 if _gap_to else None)
                     if ecb_rate:
                         fx_open, open_rate_ecb_day = ecb_rate
-                        ecb_rates_used = True
                     else:
                         open_rate_substitute_day = _used_day
 
@@ -12222,6 +11758,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         row.pop('_trade_oid', None)
         row.pop('_conid', None)
         row.pop('_transaction_id', None)
+        row['pnl_eur'] = round(row['pnl_eur'], 5)
     debug_rows.sort(key=lambda r: r.get('dateTime', '') or r.get('reportDate', '') or 'zzzz')
 
     # Alle je in diesem Report vorkommenden ETF-ISINs (unabhängig von Bucket) —
@@ -12249,13 +11786,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # Foreign tax on fund distributions is entered on Anlage KAP line 41,
     # not on KAP-INV. Keep the legacy non-fund field separate for reconciliation.
     zeile_41_withholding_tax_eur = withholding_tax_eur + etf_wht_anrechenbar
-    kap_inv_form = build_kap_inv_form(
-        etf_by_isin,
-        fx_correction_kap_inv_by_isin,
-        etf_unknown_isins,
-        include_tageskurs=True,
-    )
-    kap_inv_form['kap_line_41_creditable_tax_eur'] = etf_wht_anrechenbar
 
     report_data = {
         "zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur": domestic_taxed_dividends_eur,
@@ -12295,14 +11825,11 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         "fx_results": fx_results,
         "fx_total_gain": fx_total_gain,
         "fx_total_loss": fx_total_loss,
-        "fx_mtm": fx_mtm,
-        "fx_translation": fx_translation,
         "fx_has_prior_data": fx_has_prior_data,
         "fx_source": fx_source,
         "fx_unresolved": fx_unresolved,
         # Issue #59: Saldo-Korrektur-Metadaten (Margin-Schulden)
         "fx_option_a_meta": fx_option_a_meta,
-        "fx_has_negative_balance": fx_has_negative_balance,
         "fx_margin_correction_enabled": fx_margin_correction_enabled,
         "dba_wht_beta_enabled": bool(dba_wht_beta_enabled),
         "xml_has_fx_data": xml_has_fx_data,
@@ -12331,9 +11858,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "etf_net_taxable_eur": etf_net_taxable,
             "etf_by_isin": etf_by_isin,
             "etf_unknown_isins": etf_unknown_isins,
-            "etf_stillhalter_premium_eur": etf_stillhalter_premium_eur,
         },
-        "kap_inv_form": kap_inv_form,
         # Anlage SO (§23 EStG — physische Gold-ETCs)
         "anlage_so": anlage_so_result,
         # Alle ETF-ISINs, die im Report auftauchen (für GUI-Override-Auswahl)
@@ -12345,7 +11870,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Trade-level details for FA reporting (Issue #17)
         "trade_details": debug_rows,
         # Plausibility Metadata
-        "has_trade_price": has_trade_price,
         "audit": {
             "funds_processed": funds_processed,
             "funds_skipped_year": funds_skipped_year,
@@ -12356,8 +11880,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # dem 1. Januar: im Steuerjahr verrechnet, Jahr nicht belegt.
             "withholding_year_unresolved": withholding_year_unresolved,
             "added_from_summary": added_from_summary,
-            "usd_to_eur_rates_count": len(usd_to_eur_rates),
-            "ecb_rates_used": ecb_rates_used,
             "fx_rate_parse_failures": fx_rate_parse_failures,
             # Realisierte PnL ohne Topf-Zuordnung (unbekannte assetCategory).
             # Leer = alles zugeordnet; Eintraege sind ein Prueffall, kein Fehler.
@@ -12391,11 +11913,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "stillhalter_count": stillhalter_count,
             "stillhalter_premium_eur": stillhalter_premium_eur,
             "put_nosell_premium_eur": put_nosell_premium_eur,
-            "stk_correction_cy": stk_gain_corr_cy + stk_loss_corr_cy,
-            "etf_correction_cy": etf_gain_corr_cy + etf_loss_corr_cy,
-            "partnership_correction_cy": (
-                partnership_gain_corr_cy + partnership_loss_corr_cy
-            ),
+            "stk_correction_cy": stk_correction_cy,
+            "etf_correction_cy": etf_correction_cy,
+            "partnership_correction_cy": partnership_correction_cy,
             "stillhalter_unmatched": stillhalter_unmatched,
             "stillhalter_corrections_dropped": stillhalter_corrections_dropped,
             "stock_split_adjustments": stock_split_adjustments,
@@ -12413,7 +11933,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "partnership_ttax_eur": partnership_ttax_eur,
             "partnership_tax_items_count": len(partnership_tax_items),
             "zufluss_premium_eur": zufluss_premium_eur,
-            "zufluss_count": zufluss_count,
             "zufluss_details": zufluss_details,
             "open_short_lots": open_short_lots,
             "preview_distributions": [
@@ -12442,9 +11961,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
     # Keep unchanged reports byte-for-byte stable: the audit key only exists
     # when an additional KAP-INV basis reduction was actually repaired.
-    if invstg_put_basis_adjustments:
-        report_data['audit']['invstg_put_basis_adjustments'] = \
-            invstg_put_basis_adjustments
 
     if unrouted_asset_categories:
         total_unrouted = sum(e['pnl_eur'] for e in unrouted_asset_categories.values())
@@ -12516,15 +12032,11 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         print("-" * 60)
         print("FREMDWÄHRUNGS-GEWINNE/VERLUSTE (FIFO, §20 Abs. 2 S. 1 Nr. 7)")
         for curr, data in sorted(fx_results.items()):
-            mtm_val = fx_mtm.get(curr)
-            mtm_info = f"  (MTM: {mtm_val:,.2f})" if mtm_val is not None else ""
-            print(f"    {curr}: Gewinn {data['gain']:>10,.2f}  Verlust {data['loss']:>10,.2f}  Netto {data['net']:>10,.2f} EUR{mtm_info}")
+            print(f"    {curr}: Gewinn {data['gain']:>10,.2f}  Verlust {data['loss']:>10,.2f}  Netto {data['net']:>10,.2f} EUR")
         print(f"    ─────────────────────────────────────")
         print(f"    FX Gesamt Gewinn:      {fx_total_gain:>12,.2f} EUR")
         print(f"    FX Gesamt Verlust:     {fx_total_loss:>12,.2f} EUR")
         print(f"    FX Netto:              {fx_total_gain + fx_total_loss:>12,.2f} EUR")
-        if fx_translation != 0:
-            print(f"    IBKR Referenz (fxTranslationGainLoss): {fx_translation:>10,.2f} EUR")
         if not fx_has_prior_data:
             print(f"    (!) HINWEIS: Anfangsbestände zum 01.01.-Kurs angesetzt (Vereinfachung).")
             print(f"        Für exakte FIFO-Lots: Flex Query ab Kontoeröffnung laden.")
@@ -12625,10 +12137,6 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     print(f"Übersprungene Jahre (nicht {tax_year}):  {funds_skipped_year}")
     print(f"Instrumente aus PnL Summary:       {added_from_summary}")
     print(f"Gefundene Wechselkurse:            {len(usd_to_eur_rates)}")
-    if ecb_rates_used:
-        print(f"Kursquelle:                        IBKR + EZB-Referenzkurse")
-    elif usd_to_eur_rates:
-        print(f"Kursquelle:                        IBKR-Transaktionsdaten")
 
     # Check if exchange rates are in plausible range (roughly 0.9 - 1.0 for 2025)
     if usd_to_eur_rates:

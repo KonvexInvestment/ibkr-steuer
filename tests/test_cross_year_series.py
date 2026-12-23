@@ -8,8 +8,6 @@ den FIFO-Startpunkt auf die juengeren Sells.
 
 Mixed-Year-Konsum: Wenn eine Steuerjahr-Andienung Sells aus mehreren Jahren
 konsumiert, muss nur der Vorjahresanteil als cross-year gelten.
-
-Aufruf: python tests/test_cross_year_series.py
 """
 import os
 import sys
@@ -28,7 +26,6 @@ from calculate_tax_report import (
     _get_open_option_sells,
     _long_put_exercise_short_openings,
     calculate_tax,
-    safe_float,
 )
 
 
@@ -39,6 +36,8 @@ def make_sell(date, qty, price, strike="100", expiry="2024-12-20", pc="P",
         "assetCategory": a_cat,
         "transactionType": "ExchTrade",
         "buySell": "SELL",
+        "openCloseIndicator": "O",
+        "conid": f"{underlying} {strike} {expiry} {pc}",
         "putCall": pc,
         "strike": strike,
         "expiry": expiry,
@@ -64,6 +63,8 @@ def make_assignment(date, qty, strike="100", expiry="2024-12-20", pc="P",
         "assetCategory": a_cat,
         "transactionType": "BookTrade",
         "buySell": "BUY",
+        "openCloseIndicator": "C",
+        "conid": f"{underlying} {strike} {expiry} {pc}",
         "putCall": pc,
         "strike": strike,
         "expiry": expiry,
@@ -89,6 +90,8 @@ def make_buy_close(date, qty, price, pnl, strike="100", expiry="2024-12-20",
         "assetCategory": a_cat,
         "transactionType": "ExchTrade",
         "buySell": "BUY",
+        "openCloseIndicator": "C",
+        "conid": f"{underlying} {strike} {expiry} {pc}",
         "putCall": pc,
         "strike": strike,
         "expiry": expiry,
@@ -116,6 +119,8 @@ def make_expiry(date, qty, pnl, strike="100", expiry="2024-12-20", pc="P",
         "assetCategory": a_cat,
         "transactionType": "BookTrade",
         "buySell": "BUY",
+        "openCloseIndicator": "C",
+        "conid": f"{underlying} {strike} {expiry} {pc}",
         "putCall": pc,
         "strike": strike,
         "expiry": expiry,
@@ -161,158 +166,29 @@ def calculate_for_trades(trades, tax_year=2022, closed_lots=None, conversion_rat
             return calculate_tax(tmp)
 
 
-def simulate_pre_consume(trades, series_key, tax_year, base_currency="EUR",
-                         usd_to_eur_rates=None):
-    """Repliziert den Pre-consume-Block aus calculate_tax_report.py.
-
-    Liefert den State NACH Pre-consume zurueck. Same-Year-Iteration kann
-    dann auf diesem State fortsetzen.
-    """
-    a_cat, a_underlying, strike, expiry, pc = series_key
-    assign_qty_series = sum(
-        abs(int(safe_float(t.get("quantity"))))
-        for t in trades
-        if t.get("assetCategory") == a_cat
-        and t.get("transactionType") == "BookTrade"
-        and t.get("buySell") == "BUY"
-        and t.get("strike") == strike
-        and t.get("expiry") == expiry
-        and t.get("putCall") == pc
-        and t.get("underlyingSymbol", "") == a_underlying
-        and abs(safe_float(t.get("fifoPnlRealized"))) < 0.01
-    )
-    state = _get_open_option_sells(
-        trades, a_cat, strike, expiry, pc, assign_qty_series, underlying=a_underlying
-    )
-
-    from calculate_tax_report import parse_date
-    prior_assigns = sorted(
-        [t for t in trades
-         if t.get("assetCategory") == a_cat
-         and t.get("transactionType") == "BookTrade"
-         and t.get("buySell") == "BUY"
-         and t.get("strike") == strike
-         and t.get("expiry") == expiry
-         and t.get("putCall") == pc
-         and t.get("underlyingSymbol", "") == a_underlying
-         and abs(safe_float(t.get("fifoPnlRealized"))) < 0.01
-         and (pd_ := parse_date(t.get("reportDate") or t.get("dateTime") or t.get("tradeDate"))) is not None
-         and pd_.year < tax_year],
-        key=lambda t: (t.get("dateTime", "") or t.get("tradeDate", "") or t.get("reportDate", "") or "")
-    )
-    if prior_assigns and state:
-        first_open_pre = next((o for o in state if o.get("_open_qty", 0) > 0), None)
-        if first_open_pre and safe_float(first_open_pre.get("multiplier")) > 0:
-            mult_pre = int(safe_float(first_open_pre.get("multiplier"), 100))
-        else:
-            mult_pre = int(safe_float(prior_assigns[0].get("multiplier"), 100))
-        for pa in prior_assigns:
-            pa_qty = abs(int(safe_float(pa.get("quantity"))))
-            if pa_qty <= 0:
-                continue
-            _consume_open_sells_fifo(state, pa_qty, mult_pre, base_currency, usd_to_eur_rates)
-
-    return state
-
-
 def assert_close(actual, expected, tol=0.001, label=""):
     if abs(actual - expected) > tol:
         raise AssertionError(f"{label}: erwartet {expected}, aktuell {actual} (delta {actual - expected})")
 
 
-def test_cross_year_put_series():
-    """TC1: Put-Series mit Vorjahr- und Steuerjahr-Andienung.
+def test_prior_year_assignment_uses_up_the_oldest_sale():
+    """TC1/TC2: Dieselbe Serie wurde im Vorjahr und im Steuerjahr angedient.
 
-    Sells und Andienungen so konstruiert, dass close_qty = 0 (alle Sells offen).
-    Vor-Fix (ohne Pre-consume): Same-Year-Block startet bei aeltestem Sell ->
-    falsche Praemie. Mit Pre-consume: Vorjahres-Andienung verbraucht aeltesten
-    Sell, Same-Year-Block startet bei juengerem Sell -> korrekte Praemie.
+    Die Vorjahres-Andienung verbraucht den ältesten Verkauf. Sonst nähme die
+    Andienung des Steuerjahres dessen Prämie, die im Vorjahr schon versteuert
+    wurde, und ließe eine jüngere weg.
     """
-    trades = [
-        make_sell("2023-01-15", 10, 1.00),
-        make_sell("2023-06-15", 10, 3.00),
-        make_sell("2024-03-15", 10, 5.00),
-        make_assignment("2023-12-15", 10),
-        make_assignment("2024-04-15", 20),
-    ]
-    series_key = ("OPT", "TEST", "100", "2024-12-20", "P")
-    state = simulate_pre_consume(trades, series_key, tax_year=2024)
-
-    open_after_pre = [(o.get("dateTime"), o.get("_open_qty")) for o in state]
-    assert open_after_pre[0][1] == 0, f"2023-01-Sell muss nach Pre-consume 0 sein, ist {open_after_pre[0][1]}"
-    assert open_after_pre[1][1] == 10, f"2023-06-Sell muss 10 sein, ist {open_after_pre[1][1]}"
-    assert open_after_pre[2][1] == 10, f"2024-03-Sell muss 10 sein, ist {open_after_pre[2][1]}"
-
-    premium_raw, _comm, _fx, premium_eur, sells_consumed, consumed = _consume_open_sells_fifo(
-        state, a_qty=20, mult=100, base_currency="EUR"
-    )
-
-    assert consumed == 20, f"erwartet 20 ct konsumiert, aktuell {consumed}"
-    assert_close(premium_raw, 10 * 3 * 100 + 10 * 5 * 100, label="TC1 premium_raw")
-    consumed_dates = [o[0].get("dateTime") for o in sells_consumed]
-    assert "2023-06-15 10:00:00" in consumed_dates and "2024-03-15 10:00:00" in consumed_dates, \
-        f"erwartete Sells: 2023-06 + 2024-03, aktuell {consumed_dates}"
-    assert "2023-01-15 10:00:00" not in consumed_dates, "2023-01-Sell darf NICHT im Same-Year-Konsum sein"
-
-    print("  TC1 Cross-Year-Put-Series: OK")
-    print(f"    Same-Year-Praemie raw = {premium_raw:.2f} USD (erwartet 8000.00)")
-
-
-def test_cross_year_call_series():
-    """TC2: Call-Series mit Vorjahr- und Steuerjahr-Andienung.
-
-    Pre-consume gilt fuer Calls UND Puts (series_key enthaelt pc).
-    Vorjahres-Call-Praemie wird verworfen (im Vorjahres-Lauf bereits versteuert),
-    Same-Year-Block sieht nur die juengeren Sells.
-    """
-    trades = [
-        make_sell("2023-02-10", 5, 2.00, pc="C", underlying="AAPL"),
-        make_sell("2024-01-10", 5, 4.00, pc="C", underlying="AAPL"),
-        make_assignment("2023-12-15", 5, pc="C", underlying="AAPL"),
-        make_assignment("2024-05-15", 5, pc="C", underlying="AAPL"),
-    ]
-    series_key = ("OPT", "AAPL", "100", "2024-12-20", "C")
-    state = simulate_pre_consume(trades, series_key, tax_year=2024)
-
-    open_after_pre = [(o.get("dateTime"), o.get("_open_qty")) for o in state]
-    assert open_after_pre[0][1] == 0, f"2023-02-Sell muss 0 sein nach Pre-consume, ist {open_after_pre[0][1]}"
-    assert open_after_pre[1][1] == 5, f"2024-01-Sell muss 5 sein, ist {open_after_pre[1][1]}"
-
-    premium_raw, _comm, _fx, premium_eur, sells_consumed, consumed = _consume_open_sells_fifo(
-        state, a_qty=5, mult=100, base_currency="EUR"
-    )
-    assert consumed == 5, f"erwartet 5 ct konsumiert, aktuell {consumed}"
-    assert_close(premium_raw, 5 * 4 * 100, label="TC2 premium_raw")
-    consumed_dates = [o[0].get("dateTime") for o in sells_consumed]
-    assert "2024-01-10 10:00:00" in consumed_dates, \
-        f"erwartet 2024-01-Sell, aktuell {consumed_dates}"
-    assert "2023-02-10 10:00:00" not in consumed_dates, \
-        "2023-02-Sell darf nicht doppelt versteuert werden"
-
-    print("  TC2 Cross-Year-Call-Series: OK")
-    print(f"    Same-Year-Praemie raw = {premium_raw:.2f} USD (erwartet 2000.00)")
-
-
-def test_steueryahr_only_no_op():
-    """TC3: Series ohne Vorjahres-Andienung. Pre-consume ist no-op."""
-    trades = [
-        make_sell("2024-02-10", 10, 2.50),
-        make_sell("2024-08-10", 10, 4.00),
-        make_assignment("2024-09-15", 10),
-    ]
-    series_key = ("OPT", "TEST", "100", "2024-12-20", "P")
-    state = simulate_pre_consume(trades, series_key, tax_year=2024)
-
-    open_qtys = sum(o.get("_open_qty", 0) for o in state)
-    assert open_qtys == 10, f"State muss 10 OPEN qty haben (close_qty=10), ist {open_qtys}"
-
-    premium_raw, _comm, _fx, premium_eur, sells_consumed, consumed = _consume_open_sells_fifo(
-        state, a_qty=10, mult=100, base_currency="EUR"
-    )
-    assert consumed == 10
-    consumed_dates = [o[0].get("dateTime") for o in sells_consumed]
-    assert len(consumed_dates) == 1, f"erwartet 1 Sell konsumiert, aktuell {len(consumed_dates)}"
-    print(f"  TC3 Steuerjahr-only no-op: OK (consumed Sell {consumed_dates[0]})")
+    for pc in "PC":
+        report = calculate_for_trades([
+            make_sell("2023-01-15", 10, 1.00, pc=pc),
+            make_sell("2023-06-15", 10, 3.00, pc=pc),
+            make_sell("2024-03-15", 10, 5.00, pc=pc),
+            make_assignment("2023-12-15", 10, pc=pc),
+            make_assignment("2024-04-15", 20, pc=pc),
+        ], tax_year=2024)
+        assert [(d["orig_sell_year"], d["quantity"], round(d["premium_eur"], 2))
+                for d in report["audit"]["stillhalter_details"]] == [
+            (2023, 10, 2999.0), (2024, 10, 4999.0)], pc
 
 
 def test_mixed_year_assignment_splits_cross_year_premium():
@@ -1887,8 +1763,8 @@ def test_occ_renamed_series_close_matches_original_sell():
 
     Realfall (Solventum-Spinoff der 3M Company, 01.04.2024): Put
     verkauft unter MMM, nach der Kapitalmassnahme unter MMM1 zurueckgekauft.
-    Ohne Familien-Matching galt der SELL als offen -> Praemie doppelt erfasst
-    (Zufluss-Praemie UND Rueckkauf-PnL) plus falsche unmatched-Warnung.
+    Ohne Zuordnung ueber die conid galt der SELL als offen -> Praemie doppelt
+    erfasst (Zufluss-Praemie UND Rueckkauf-PnL) plus falsche unmatched-Warnung.
     """
     trades = [
         make_sell("2024-01-23", 1, 1.40, strike="80", expiry="2024-07-19",
@@ -1896,6 +1772,7 @@ def test_occ_renamed_series_close_matches_original_sell():
         make_buy_close("2024-04-11", 1, 0.25, 113.40, strike="80",
                        expiry="2024-07-19", underlying="MMM1"),
     ]
+    trades[1]["conid"] = trades[0]["conid"]  # IBKR behält den Kontrakt
     rd = calculate_for_trades(trades, tax_year=2024)
     audit = rd.get("audit", {})
 
@@ -1905,7 +1782,7 @@ def test_occ_renamed_series_close_matches_original_sell():
     assert unmatched == [], f"TC33: unerwartete unmatched-Warnung: {unmatched}"
     assert_close(rd.get("options_gain_eur", 0), 113.40,
                  label="TC33 options_gain (nur Rueckkauf-PnL, keine Doppelzaehlung)")
-    # Transparenz: Familien-Match wird als occ_rename_match getrackt (GUI-Hinweis)
+    # Transparenz: die Zuordnung wird als occ_rename_match getrackt (GUI-Hinweis)
     renames = audit.get("occ_rename_matches", [])
     assert len(renames) == 1, f"TC33: erwartet 1 occ_rename_match, aktuell {renames}"
     assert renames[0]["sell_underlying"] == "MMM"
@@ -1916,11 +1793,11 @@ def test_occ_renamed_series_close_matches_original_sell():
     print("    options_gain nur Rueckkauf-PnL, occ_rename_match getrackt")
 
 
-def test_occ_family_prefers_exact_series():
-    """TC34: Koexistieren Original- und adjusted Serie, gewinnt der exakte Key.
+def test_similar_ticker_is_no_rename():
+    """TC34: Koexistieren MMM und MMM1 als eigene Kontrakte, bleiben sie getrennt.
 
     Der MMM1-Close konsumiert den (juengeren) MMM1-SELL, NICHT den aelteren
-    MMM-SELL — der Familien-Fallback greift nur fuer sonst unmatchte Closes.
+    MMM-SELL: maßgeblich ist die conid, nicht der ähnliche Ticker.
     """
     trades = [
         make_sell("2024-02-01", 1, 2.00, strike="80", expiry="2024-07-19",
@@ -1940,16 +1817,16 @@ def test_occ_family_prefers_exact_series():
           if d.get("underlyingSymbol") == "MMM"]
     assert len(zd) == 1, \
         f"TC34: erwartet MMM als offenen Zufluss, aktuell {audit.get('zufluss_details')}"
-    # Exakter Match ist KEIN Rename-Fall: kein occ_rename_match, kein GUI-Hinweis
+    # Gleiche Serie ist KEIN Rename-Fall: kein occ_rename_match, kein GUI-Hinweis
     assert audit.get("occ_rename_matches", []) == [], \
         f"TC34: exakter Match darf kein occ_rename_match erzeugen: {audit.get('occ_rename_matches')}"
 
-    print("  TC34 Exact-Key-Prioritaet: MMM1-Close konsumiert MMM1-SELL zuerst: OK")
+    print("  TC34 Eigener Kontrakt: MMM1-Close konsumiert nur den MMM1-SELL: OK")
     print("    MMM-SELL bleibt offener Zufluss (200.00 EUR)")
 
 
 def test_fop_digit_suffix_not_grouped():
-    """TC35: FOP-Underlyings mit legitimen Ziffern-Suffixen (ESZ4/ESZ5) bleiben getrennt."""
+    """TC35: FOP auf verschiedene Futures-Monate (ESZ4/ESZ5) bleiben getrennt."""
     trades = [
         make_sell("2024-02-01", 1, 2.00, strike="5000", expiry="2024-06-21",
                   underlying="ESZ4", a_cat="FOP", multiplier="50", commission=0.0),
@@ -1960,7 +1837,7 @@ def test_fop_digit_suffix_not_grouped():
     rd = calculate_for_trades(trades, tax_year=2024)
     audit = rd.get("audit", {})
 
-    # Keine Familien-Zuordnung: ESZ4-SELL bleibt offener Zufluss (2.00 x 50),
+    # Verschiedene Kontrakte: ESZ4-SELL bleibt offener Zufluss (2.00 x 50),
     # der ESZ5-Close bleibt unmatched und wird gewarnt.
     assert_close(audit.get("zufluss_premium_eur", 0), 100.0,
                  label="TC35 zufluss_premium_eur (ESZ4 bleibt offen)")
@@ -1968,7 +1845,7 @@ def test_fop_digit_suffix_not_grouped():
     assert len(unmatched) == 1 and unmatched[0]["underlyingSymbol"] == "ESZ5", \
         f"TC35: erwartet ESZ5-unmatched-Warnung, aktuell {unmatched}"
 
-    print("  TC35 FOP-Ziffern-Suffix wird NICHT als OCC-Familie gruppiert: OK")
+    print("  TC35 FOP auf anderen Futures-Monat bleibt getrennt: OK")
     print("    ESZ4-Zufluss 100.00 EUR bleibt, ESZ5-Close warnt unmatched")
 
 
@@ -3168,64 +3045,3 @@ def test_future_assignment_fee_stays_in_future_basis():
     assert not rd["audit"]["stillhalter_corrections_dropped"]
 
     print("  TC57 Andienungsgebuehr bleibt Anschaffungsnebenkosten des Futures: OK")
-
-
-if __name__ == "__main__":
-    test_cross_year_put_series()
-    test_cross_year_call_series()
-    test_steueryahr_only_no_op()
-    test_mixed_year_assignment_splits_cross_year_premium()
-    test_issue_56_prior_year_correction_uses_underlying()
-    test_issue_56_current_year_zufluss_uses_underlying()
-    test_put_assignment_does_not_double_correct_strike_basis()
-    test_put_assignment_corrects_reduced_cost_basis()
-    test_same_day_put_assignment_does_not_double_correct_strike_basis()
-    test_prior_year_put_lot_sold_before_tax_year_does_not_touch_current_sale()
-    test_prior_year_put_lot_sold_in_tax_year_is_still_corrected()
-    test_same_year_put_requires_matching_closed_lot()
-    test_zufluss_fifo_current_close_consumes_prior_sell_first()
-    test_zufluss_fifo_prior_close_consumes_prior_sell_before_tax_year()
-    test_cross_year_put_topf1_consistent_across_fx_rates()
-    test_cross_year_put_correction_only_hits_sell_rows()
-    test_cross_year_put_correction_handles_spaced_underlying_symbol()
-    test_cross_year_worthless_expiry_gets_prior_zufluss_correction()
-    test_same_year_worthless_expiry_no_correction()
-    test_call_assignment_correction_only_hits_assignment_day_sale()
-    test_put_and_call_premium_stack_on_same_stock_row()
-    test_unapplied_correction_is_tracked_and_warned()
-    test_call_assignment_short_cover_correction_on_buy_row()
-    test_two_same_day_call_assignments_use_separate_cover_lots()
-    test_two_same_day_put_assignments_use_separate_lots()
-    test_call_short_cover_without_closed_lots_falls_back_to_trades()
-    test_call_cover_with_partial_closed_lots()
-    test_call_assignment_mixed_long_and_short_without_lots()
-    test_call_assignment_open_short_is_not_an_error()
-    test_call_correction_targets_assignment_row_not_unrelated_same_day_trade()
-    test_worthless_expiry_without_history_warns_unmatched()
-    test_prior_put_assignment_without_original_sell_warns_unmatched()
-    test_unrelated_prior_put_without_sell_does_not_warn_current_report()
-    test_cross_year_assignment_matches_prior_sell_across_date_formats()
-    test_put_correction_prefers_matching_lot_cost_row()
-    test_occ_renamed_series_close_matches_original_sell()
-    test_occ_family_prefers_exact_series()
-    test_fop_digit_suffix_not_grouped()
-    test_option_split_matches_by_conid_and_cost_basis()
-    test_split_call_assignment_reclassifies_premium_and_stock_pnl()
-    test_cross_year_split_put_assignment_uses_new_contract_quantity()
-    test_put_ratio_assignment_corrects_closed_short_slice()
-    test_same_day_independent_stock_short_keeps_strike_basis()
-    test_long_put_exercise_evidence_is_quantity_capped()
-    test_long_put_exercise_override_requires_embedded_premium()
-    test_correction_stage3_respects_target_direction()
-    test_future_option_assignments_correct_only_embedded_future_pnl()
-    test_future_assignment_requires_exact_open_timestamp()
-    test_cross_year_future_assignment_corrects_only_current_close()
-    test_future_assignment_without_closed_lot_warns_and_stays_unchanged()
-    test_cross_year_future_assignment_without_sell_history_warns()
-    test_historical_direct_future_close_not_reported_in_current_audit()
-    test_future_assignment_rejects_conflicting_lot_transaction_id()
-    test_deferred_fsfop_call_corrects_future_cover()
-    test_partial_future_assignment_warns_only_for_realized_remainder()
-    test_cross_year_future_assignment_missing_delivery_warns_from_lot()
-    test_future_assignment_fee_stays_in_future_basis()
-    print("\nOK: alle 57 TCs gruen")

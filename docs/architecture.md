@@ -14,7 +14,7 @@ Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_c
 
 ## View model (`ui_model.py`)
 
-`ui_model.py` is the pure view-model layer (no Streamlit imports): toggle inventory and availability, cache keys and the snapshot commit protocol, the shared final-value arithmetic (`build_final_values`), ETF classification overrides, per-account withholding-tax recalculation, and the notice system. Both `app.py` and `run_tests.py` compute user-facing values through this module, so the GUI and the regression tests share a single arithmetic.
+`ui_model.py` is the pure view-model layer (no Streamlit imports): toggle inventory and availability, cache keys and the snapshot commit protocol, the shared final-value arithmetic (`build_final_values`: six components, every form line derived from them), manual fund confirmations, and the notice system. `confirm_funds` applies a confirmation to each account's report before the merge, as if the catalog had known the fund, because creditable fund withholding tax is capped per account; everything after it reads one consistent report. Both `app.py` and `run_tests.py` compute user-facing values through this module, so the GUI and the regression tests share a single arithmetic.
 
 ## Year-to-date preview (`tax_preview.py`)
 
@@ -44,7 +44,7 @@ The Tageskurs rate series uses direct quotes to EUR only, never an inverted EUR 
 
 On USD-base accounts, and on EUR accounts whose `FxTransactions` report `functionalCurrency=USD` (seen after a change of the account base), IBKR measures FX results from the dollar's perspective (EUR as foreign currency). German tax looks at the foreign balance in EUR (BMF letter of 14 May 2025, margin number 131). IBKR's rows are checked (`_raise_fx_currency_error`) but never booked or converted; `fx_dollar_view` in `calculate_tax` switches to an own calculation (Issue #123).
 
-`extract_fx_ledger` writes `fx_ledger.csv` in every extraction path: all cash bookings of every currency except EUR, independent of the account base, with an opening row and the closing cash of the CashReport per statement. Because it is measured in EUR, a prior year with another account base connects without a break. `merge_fx_ledgers` counts a booking in the first statement that covers its day, so overlapping exports need no row key; a statement without a ledger covers nothing.
+`extract_fx_ledger` writes `fx_ledger.csv`: all cash bookings of every currency except EUR, independent of the account base, with an opening row and the closing cash of the CashReport per statement. Because it is measured in EUR, a prior year with another account base connects without a break.
 
 `calculate_fx_ledger_results` runs a FIFO over these bookings. Every credit is an acquisition and every debit a disposal at the rate of its trade day, also when the balance pays for securities; this matches IBKR's own FIFO on EUR accounts. An inflow first repays debt; the result of a repayment is kept apart (`raw_*`), as for the other sources. An exchange against EUR uses the executed rate of its two legs. `fx_ledger_rate_lookup` values a booking with the same rate series as the securities and income of its export, because a dollar earned and booked on one day must have one value in both results: IBKR's ConversionRates for an EUR-base export, `usd_to_eur_rates` first for a USD-base export.
 
@@ -64,9 +64,11 @@ Whether an option execution opens or closes a position comes from IBKR's `openCl
 
 A buyback or long sale at break-even (result 0) is a close; for `C;O` (closes the existing position and opens the rest in the opposite direction) the closed quantity comes from the execution's CLOSED_LOTs (`closingTransactionID`, `_annotate_close_open_lot_quantities`), otherwise from the execution's own `cost` and `fifoPnlRealized` (`_close_open_closing_quantity`; equal to the lot sum in every real case), so an opened short counts as premium inflow in its sale year.
 
-The old result rule applies only without the field; a `C;O` execution whose split cannot be established counts as a full close, and for sales (where an opened short may be missing) it becomes the critical review notice `option_close_open_unresolved`.
+A `C;O` execution whose split cannot be established counts as a full close, and for sales (where an opened short may be missing) it becomes the critical review notice `option_close_open_unresolved`.
 
-Used by the Zufluss FIFO, the missing-history warning and `_get_open_option_sells` (which now counts opening sales only, also when the field is missing); BookTrade buys still separate expiry (result = premium) from assignment (result 0) by the result, because both carry `C`.
+Opening and closing rows of a series are linked by account and IBKR's option `conid` (`_option_match_identity`), which stays the same when a corporate action renames the series (MMM to MMM1) or changes its strike and contract count.
+
+Used by the Zufluss FIFO, the missing-history warning and `_get_open_option_sells` (opening sales only); BookTrade buys still separate expiry (result = premium) from assignment (result 0) by the result, because both carry `C`.
 
 The Tageskurs correction skips option lots with result 0 only when the closing execution is not an exchange trade, so a break-even buyback keeps its rate difference. Covered by `tests/test_option_open_close_indicator.py`.
 
@@ -80,7 +82,7 @@ Any break in the evidence chain becomes a review item (`stillhalter_corrections_
 
 ### Option positions moved between accounts
 
-Option positions moved between accounts (Flex section `Transfers`, written to `transfers.csv` by every extraction path, including prior-year history files; `extract_option_transfers_from_root`, `merge_option_transfers`): IBKR carries the cost basis over, so a buyback or expiry of a transferred short in the receiving account still contains the premium that the delivering account already received in its sale year.
+Option positions moved between accounts (Flex section `Transfers`, written to `transfers.csv`, also from prior-year exports): IBKR carries the cost basis over, so a buyback or expiry of a transferred short in the receiving account still contains the premium that the delivering account already received in its sale year.
 
 `_option_transfer_events` turns the rows into openings and removals for the Zufluss FIFO (`_run_zufluss_fifo` callbacks `on_transfer_close`, `on_transfer_open`, `on_transfer_out`); an incoming short can be consumed only from the transfer onwards and never counts as inflow in the receiving account.
 
@@ -88,7 +90,7 @@ Option positions moved between accounts (Flex section `Transfers`, written to `t
 
 Review notices cover a delivering account missing from the computation, long transfers without lot data, a CLOSED_LOT that does not match the transfer, and assignments of transferred shorts, which are not corrected.
 
-Shares that another uploaded account received through a put assignment and that were sold here after a transfer carry a cost basis reduced by the premium; the app passes the put assignments of all other uploaded statements to each account (`extract_put_assignment_purchases`, `write_other_account_put_assignments`), `_transferred_assignment_sales` matches them to the closed lots by the purchase's `transactionID`, which a lot keeps through a transfer and a split, and the critical review notice `transferred_assigned_stock` names the premium (strike minus carried basis) where it is unambiguous. The result itself is not corrected, and the CLI has no such cross-account data.
+Shares that another uploaded account received through a put assignment and that were sold here after a transfer carry a cost basis reduced by the premium; the app passes the put assignments of all other uploaded statements to each account (`extract_put_assignment_purchases`, `other_put_assignments` of `extract`), `_transferred_assignment_sales` matches them to the closed lots by the purchase's `transactionID`, which a lot keeps through a transfer and a split, and the critical review notice `transferred_assigned_stock` names the premium (strike minus carried basis) where it is unambiguous. The result itself is not corrected, and the CLI has no such cross-account data.
 
 Both accounts are assumed to belong to the same taxpayer; partial transfers within a series are matched in FIFO order, not by lot identity. Covered by `tests/test_option_transfers.py`.
 
@@ -118,7 +120,7 @@ Only shares with a proven option sale are corrected; without it the premium is n
 
 The Tageskurs correction (CLOSED_LOT, §20 Abs. 4 S. 1 EStG) covers every non-EUR lot with a separate daily rate series per currency (per day: IBKR ConversionRate where the export has one, otherwise the trades' `fxRateToBase` of that day, excluding cancelled fills and currency conversions).
 
-In the app, days missing from an account's own exports are filled from the ConversionRates of every other uploaded statement with the same base currency, including accounts outside the tax year (`extract_ibkr_data.supplement_conversion_rates`, called in `_run_compute`; the account's own rows win), because a position moved in from another account keeps its original purchase day, whose rate only the delivering account's export has.
+In the app, days missing from an account's own exports are filled from the ConversionRates of every other uploaded statement with the same base currency, including accounts outside the tax year (`other_rates` of `extract`, passed in `_run_compute`; the account's own rows win), because a position moved in from another account keeps its original purchase day, whose rate only the delivering account's export has.
 
 The rate day is IBKR's `tradeDate` of the opening/closing fill, not the calendar day of the ET timestamp; the ET day is only a fallback when the export has no matching fill.
 
@@ -150,9 +152,7 @@ The premium correction is converted to the share count of the selling row and st
 
 Applied conversions are listed in `audit['stock_split_adjustments']` (concatenated in the merge) and shown in the methodology area and the TXT report. The Anlage SO lookup for prior-year put assignments is keyed by the opening day of the matched lots (the matcher accepts assignment and trade day), not the booking day.
 
-Corporate-action rows are deduplicated by the full row identity `corporate_action_key` (transactionID, actionID, dateTime, levelOfDetail, conid, quantity, type) in both the history and the quarterly merge, so the old and new conid of a split and SUMMARY rows without a transactionID survive.
-
-Every extraction path records `corporate_actions_section` in `account_info.csv` (a prior-year history file without the section marks it as missing); `audit['corporate_actions_coverage']` (summed in the merge) drives the review notice `corporate_actions_missing` when stock assignments exist without the section.
+`account_info.csv` records `corporate_actions_section` as missing if any of the exports, also a prior-year one, lacks the section; `audit['corporate_actions_coverage']` (summed in the merge) drives the review notice `corporate_actions_missing` when stock assignments exist without the section.
 
 Covered by `tests/test_stock_split_assignments.py`.
 
@@ -162,7 +162,7 @@ Foreign withholding tax is credited per distribution. Corrections that IBKR book
 
 They are identified by IBKR's `actionID` (no distribution with that actionID booked in the tax year, and a row of the group dated in a prior year or the group netting to a refund; without actionID: prior-year `date` and no current-year dividend with the same ISIN and date); they are listed in `audit['prior_year_withholding']` and shown as a review notice.
 
-Both rules apply only if the statements cover the tax year without gaps from 1 January (`statement_coverage_from` in `account_info.csv`, written by every extraction path via `ibkr_dates.coverage_start`; weekends and New Year's Day are no gap). Otherwise the distribution may have been booked in the tax year before the export start (also a 31 December dividend booked in January): the rows stay in the tax year and are listed in `audit['withholding_year_unresolved']` with their own review notice.
+Both rules apply only if the statements cover the tax year without gaps from 1 January (`statement_coverage_from` in `account_info.csv`, computed by `ibkr_dates.coverage_start`; weekends and New Year's Day are no gap). Otherwise the distribution may have been booked in the tax year before the export start (also a 31 December dividend booked in January): the rows stay in the tax year and are listed in `audit['withholding_year_unresolved']` with their own review notice.
 
 A dividend paid on 31 December and booked in January keeps its withholding in the booking year.
 
@@ -184,22 +184,26 @@ An export without any CLOSED_LOT row (Flex Query "Trades" without the "Closed Lo
 
 ## Extraction (`extract_ibkr_data.py`)
 
-`extract_ibkr_data.py` converts IBKR XML exports into CSV inputs. The quarterly merge (`extract_quarterly_xmls`) deduplicates trades without `tradeID`, CLOSED_LOTs and FX result rows by full-row occurrence count per statement period plus a document hash, never by composite keys such as timestamp/quantity/price (those collapsed real fills); `pnl_summary` rows are keyed by account, category, conid, ISIN, symbol and currency so that re-used symbols do not merge. Regression: `tests/test_quarterly_history_extraction.py`.
+`read_export` reads one XML file and `extract` writes all exports of one account as CSV inputs. There is one path: a single export, several exports of the tax year and prior-year exports differ only in which sections are taken. The latest end date is the tax year; earlier years supply only trades, corporate actions, option transfers, exchange rates and the currency ledger.
 
-Every extraction path writes `account_info.csv`: the tax year always comes from the FlexStatement period; a period spanning two calendar years is accepted only if nothing is booked before the end year (opening balances only, `_first_booking_before`), otherwise extraction raises `FlexExportError`; the base currency comes from AccountInformation, or, if IBKR omits that section, from the StmtFunds `BaseCurrency` rows (marked `account_info_source=derived`). If neither is available, extraction raises instead of falling back to a default year or currency; merged exports of one year must share their base currency.
+Exports of one account must not overlap, otherwise extraction raises `FlexExportError`. Therefore extraction deduplicates nothing: identical rows are separate fills, lots or bookings, and one `transactionID` can cover several bookings. A period that reaches back into the previous year counts from 1 January of its end year. `pnl_summary` rows of one year are summed per category, conid, ISIN, symbol and level, because a symbol can name several securities after a split. A section without rows writes no file. Regression: `tests/test_quarterly_history_extraction.py`.
 
-A prior-year history file may use the other base (EUR or USD, an account switched its base): its merged trade rows carry `__base_currency__` and are converted with that base (`_source_base_currency` in `calculate_tax_report.py`), so a prior-year premium is removed at the rate of its selling year; its FX ledger rows are not merged, and any other history base raises `FlexExportError`. Regression: `tests/test_history_base_currency.py`. The GUI's multi-account currency check (`classify_xmls` in `app.py`) uses the same `account_info_from_root`, so an account without AccountInformation is compared with its derived currency, not with a default.
+Every message of `read_export` and `extract` names the file and what to do. The app checks all accounts before it calculates the first one and shows every problem at once (`classify_xmls`, `order_exports`). Regression: `test_unusable_uploads_name_file_and_remedy` in `tests/test_app_ui.py`.
 
-Every extraction path (including prior-year history files) also calls `validate_trade_fields`: a Flex Query whose trade rows lack `symbol` or `conid` (or `underlyingSymbol` on option rows) is rejected, because assignments could not be linked to the delivered stock and premiums would be taxed twice. A missing CLOSED_LOT section stays a review notice, critical once put assignments exist.
+The tax year always comes from the FlexStatement period; a period spanning two calendar years is accepted only if nothing is booked before the end year (opening balances only, `_first_booking_before`). The base currency comes from AccountInformation, or, if IBKR omits that section, from the StmtFunds `BaseCurrency` rows, else from trades at rate 1 (`account_info`). If neither is available, extraction raises instead of falling back to a default currency; exports of one year must share their base currency.
+
+A prior-year export may use the other base (EUR or USD, an account switched its base): its trade rows carry `__base_currency__` and are converted with that base (`_source_base_currency` in `calculate_tax_report.py`), so a prior-year premium is removed at the rate of its selling year; its rows stay out of `fx_transactions.csv`, and any other prior-year base raises `FlexExportError`. Regression: `tests/test_history_base_currency.py`.
+
+`validate_trade_fields` checks every export, also of prior years: a Flex Query whose trade rows lack `symbol`, `conid`, `transactionID` or `tradePrice` (on option rows also `underlyingSymbol`, `underlyingConid` or `openCloseIndicator`) is rejected, because premiums could not be computed or assignments not linked to the delivered stock, and premiums would be taxed twice. The tax engine relies on these fields and has no fallback for them. A missing CLOSED_LOT section stays a review notice, critical once put assignments exist.
 
 An export of the tax year without StmtFunds rows has no itemized dividends, interest, withholding tax or transaction taxes: `funds_gap` writes one row per such export to `funds_gaps.csv` (account, period and the base-currency totals of the CashReport `BASE_SUMMARY` row; its `transactionTax` minus the tax already booked in `Trade.taxes`), the core passes it on as `audit['funds_gaps']`, and the UI shows the critical review notice `funds_section_missing`. The totals are evidence only and never enter a form value; a CashReport that proves nothing was booked suppresses the notice. Regression: `tests/test_missing_funds_section.py`.
 
-Every path writes `closingTransactionID` on CLOSED_LOT rows (`closing_transaction_id`: transactionID of the directly preceding EXECUTION of the same conid and timestamp, empty otherwise).
+CLOSED_LOT rows carry `closingTransactionID` (`closing_transaction_id`: transactionID of the directly preceding EXECUTION of the same conid and timestamp, empty otherwise).
 
 ### Fills without `tradeID`
 
-Trade rows without a nonempty `tradeID` must retain their multiplicity: identical timestamps, quantities, prices, or PnL do not prove a duplicate fill. Cross-file history deduplication uses full-row occurrence counts; the calculator must not collapse these preserved fills again. Cover changes through extraction, final values, and exports in the existing dedupe/history/UI tests.
+Trade rows without a nonempty `tradeID` must retain their multiplicity: identical timestamps, quantities, prices, or PnL do not prove a duplicate fill. The calculator must not collapse them either. Cover changes through extraction, final values, and exports in the existing dedupe/history/UI tests.
 
 ## Other modules and folders
 
-`etf_classification.py` maintains the InvStG fund classification table (Teilfreistellung rates) and documented treaty withholding-tax rates; `ecb_rates.py` and helper scripts provide FX, audit, and comparison utilities.
+`etf_classification.py` maintains the InvStG fund classification table (Teilfreistellung rates) and documented treaty withholding-tax rates; `ecb_rates.py` holds the static ECB reference rates for USD.

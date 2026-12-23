@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import calculate_tax_report as ct
 import ui_model
-from extract_ibkr_data import extract_fx_multi_xml, parse_ibkr_xml
+from tests.helpers import extract
 
 PUT = dict(assetCategory='OPT', conid='777', symbol='XYZ   260320P00050000',
            underlyingSymbol='XYZ', underlyingConid='77', strike='50', putCall='P',
@@ -82,12 +82,8 @@ def compute(main, *history):
             with open(paths[-1], 'w', encoding='utf-8') as f:
                 f.write(xml)
         out = os.path.join(tmp, 'out')
-        os.mkdir(out)
+        extract(paths, out)
         with contextlib.redirect_stdout(io.StringIO()):
-            if history:
-                extract_fx_multi_xml(paths, out)
-            else:
-                parse_ibkr_xml(paths[0], out)
             return ct.calculate_tax(out)
 
 
@@ -541,15 +537,6 @@ class PriorOpeningsFromLots(unittest.TestCase):
         self.assertAlmostEqual(report['audit']['prior_zufluss_correction_eur'],
                                PREMIUM * TRUE_OPEN_RATE, places=6)
 
-    def test_history_without_transaction_ids_counts_as_loaded(self):
-        # Älteres Feldset im Vorjahr: gleiche Sekunde, gleiche Kontraktdaten.
-        reduced = PRIOR_YEAR.replace('transactionID="S1"', 'transactionID=""')
-        report = compute(statement(buyback() + buyback_lot()), reduced)
-        self.assertEqual(report['audit']['prior_openings_from_lots'], [])
-        self.assertEqual(report['audit']['zufluss_unmatched'], [])
-        self.assertAlmostEqual(report['audit']['prior_zufluss_correction_eur'],
-                               PREMIUM * TRUE_OPEN_RATE, places=6)
-
     def test_reconstruction_adds_no_daily_rate(self):
         # Eine 2023 gekaufte Aktie (Jahr ohne EZB-Kurse) behält ihren
         # Ersatzkurs samt Prüffall; der EZB-Kurs der Option geht nicht in die
@@ -596,7 +583,3 @@ class OpeningDayRate(unittest.TestCase):
                          ('ecb', '2024-12-31'))
         self.assertIsNone(rate('JPY', date(2025, 1, 1), self.RATES))
         self.assertIsNone(rate('', date(2025, 1, 1), self.RATES))
-
-
-if __name__ == '__main__':
-    unittest.main()

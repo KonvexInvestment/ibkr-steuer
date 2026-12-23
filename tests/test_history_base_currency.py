@@ -19,11 +19,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import calculate_tax_report as ct
 from calculate_tax_report import calculate_tax
-from extract_ibkr_data import (
-    HISTORY_BASE_FIELD,
-    FlexExportError,
-    extract_fx_multi_xml,
-)
+from extract_ibkr_data import HISTORY_BASE_FIELD, FlexExportError
+from tests.helpers import extract
 from tests.test_tageskurs_gross_bucket import _write_csv
 
 PREMIUM_NET = 5 * 100 - 1.26  # tradePrice 5, multiplier 100, commission 1.26
@@ -55,7 +52,8 @@ def _option(trade_id, day, buy_sell, quantity, price, commission, pnl, fx,
         reportDate="{day}" buySell="{buy_sell}" openCloseIndicator="{open_close}"
         quantity="{quantity}" tradePrice="{price}" closePrice="{price}"
         ibCommission="{commission}" fifoPnlRealized="{pnl}"
-        fxRateToBase="{fx}" transactionType="ExchTrade" />"""
+        fxRateToBase="{fx}" transactionType="ExchTrade"
+        underlyingConid="5550" />"""
 
 
 def _rates(days, from_currency, to_currency, rate):
@@ -93,9 +91,8 @@ def _run(history_base, history_fx, main_base, main_fx, main_rates,
                        main_fx, 'C')}</Trades>
       <ConversionRates>{main_rates}</ConversionRates>""")
         out = os.path.join(tmp, 'out')
-        os.mkdir(out)
+        extract([history, main], out)
         with contextlib.redirect_stdout(io.StringIO()):
-            extract_fx_multi_xml([history, main], out)
             report = calculate_tax(out)
         trades = _read_csv(os.path.join(out, 'trades.csv'))
         fx_path = os.path.join(out, 'fx_transactions.csv')
@@ -253,9 +250,7 @@ class HistoryBaseCurrency(unittest.TestCase):
                      '<Trades></Trades>' + funds('FX26', '2026-01-01', 'USD')),
             ]
             out = os.path.join(tmp, 'out')
-            os.mkdir(out)
-            with contextlib.redirect_stdout(io.StringIO()):
-                extract_fx_multi_xml(files, out)
+            extract(files, out)
             fx_ids = {r.get('transactionID') for r in
                       _read_csv(os.path.join(out, 'fx_transactions.csv'))}
         self.assertEqual(fx_ids, {'FX26'})
@@ -266,11 +261,8 @@ class HistoryBaseCurrency(unittest.TestCase):
                            '<Trades></Trades>')
             main = _xml(tmp, 'm.xml', 'EUR', '2026-01-01', '2026-12-18',
                         '<Trades></Trades>')
-            out = os.path.join(tmp, 'out')
-            os.mkdir(out)
-            with contextlib.redirect_stdout(io.StringIO()), \
-                    self.assertRaises(FlexExportError):
-                extract_fx_multi_xml([history, main], out)
+            with self.assertRaisesRegex(FlexExportError, 'h.xml.*CHF'):
+                extract([history, main], os.path.join(tmp, 'out'))
 
     def test_tageskurs_purchase_rate_of_eur_history_row(self):
         # CHF stock bought 2024-12-02 in an EUR-base year (CHF->EUR 1.10),
@@ -336,7 +328,3 @@ class HistoryBaseCurrency(unittest.TestCase):
             [bought], 'USD', {date(2025, 12, 12): 0.9}, {})
         self.assertEqual(len(bases), 1)
         self.assertAlmostEqual(bases[0]['cost_eur'], 500 * 0.85)
-
-
-if __name__ == '__main__':
-    unittest.main()

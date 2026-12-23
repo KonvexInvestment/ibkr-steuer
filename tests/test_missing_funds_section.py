@@ -3,7 +3,6 @@ nur dort einzeln und fehlten bisher ohne Hinweis im Ergebnis. Der Cash Report
 liefert die Jahressummen als Beleg. Alle Werte sind erfunden."""
 import contextlib
 import copy
-import csv
 import io
 import os
 import sys
@@ -11,10 +10,10 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import extract_ibkr_data as extract
 import ui_model
-from calculate_tax_report import calculate_tax
-from test_merge_completeness import load_merge_report_data
+from calculate_tax_report import calculate_tax, merge_report_data
+from extract_ibkr_data import FUNDS_GAPS_CSV
+from tests.helpers import extract, read_csv
 
 ZERO_CASH = {
     'dividends': '0', 'paymentInLieu': '0', 'brokerInterest': '0',
@@ -59,19 +58,15 @@ def write_xml(tmp, name, body, start='2025-01-01', end='2025-12-31',
     return path
 
 
-def gaps(run, paths, tmp):
+def gaps(*paths, tmp):
     out = tempfile.mkdtemp(dir=tmp)
-    with contextlib.redirect_stdout(io.StringIO()):
-        run(paths[0] if run is extract.parse_ibkr_xml else list(paths), out)
-    with open(os.path.join(out, extract.FUNDS_GAPS_CSV), newline='',
-              encoding='utf-8') as f:
-        return list(csv.DictReader(f)), out
+    extract(paths, out)
+    return read_csv(out, FUNDS_GAPS_CSV)
 
 
-def report_for(*paths, tmp):
-    run = extract.parse_ibkr_xml if len(paths) == 1 \
-        else extract.extract_quarterly_xmls
-    _, out = gaps(run, paths, tmp)
+def report_for(*paths, tmp, out=None):
+    out = out or tempfile.mkdtemp(dir=tmp)
+    extract(paths, out)
     with contextlib.redirect_stdout(io.StringIO()):
         return calculate_tax(out)
 
@@ -83,7 +78,7 @@ def notice_of(report):
 def test_section_present_reports_no_gap():
     with tempfile.TemporaryDirectory() as tmp:
         path = write_xml(tmp, 'a.xml', FUNDS + cash_report(dividends='10'))
-        rows, _ = gaps(extract.parse_ibkr_xml, [path], tmp)
+        rows = gaps(path, tmp=tmp)
         assert rows == []
         report = report_for(path, tmp=tmp)
         assert report['audit']['funds_gaps'] == []
@@ -98,7 +93,7 @@ def test_missing_section_carries_base_currency_totals():
         bondInterest='5', withholdingTax='-150', withholding871m='-2.5')
     with tempfile.TemporaryDirectory() as tmp:
         path = write_xml(tmp, 'a.xml', body, '20250101', '20250630', 'USD')
-        (row,), _ = gaps(extract.parse_ibkr_xml, [path], tmp)
+        (row,) = gaps(path, tmp=tmp)
     assert row['fromDate'] == '2025-01-01' and row['toDate'] == '2025-06-30'
     assert row['currency'] == 'USD' and row['accountId'] == 'U123'
     assert row['cash_report'] == 'complete'
@@ -114,7 +109,7 @@ def test_no_gap_when_cash_report_proves_nothing_was_booked():
                            ('leer.xml', '<StmtFunds />' + cash_report()),
                            ('leer_ohne_cash.xml', '<StmtFunds />')):
             path = write_xml(tmp, name, body)
-            rows, _ = gaps(extract.parse_ibkr_xml, [path], tmp)
+            rows = gaps(path, tmp=tmp)
             assert rows == [], (name, rows)
 
 
@@ -122,7 +117,7 @@ def test_empty_section_with_booked_amounts_is_a_gap():
     with tempfile.TemporaryDirectory() as tmp:
         path = write_xml(tmp, 'a.xml',
                          '<StmtFunds />' + cash_report(brokerInterest='12'))
-        (row,), _ = gaps(extract.parse_ibkr_xml, [path], tmp)
+        (row,) = gaps(path, tmp=tmp)
         assert float(row['interest']) == 12
 
 
@@ -132,20 +127,21 @@ def test_transaction_tax_inside_trades_is_not_missing():
     wiederholen die Steuer der Ausführung und zählen nicht."""
     trades = ''.join(
         f'<Trade levelOfDetail="{level}" symbol="AAA" conid="1" tradeID="{i}" '
+        f'transactionID="{i}" tradePrice="10" '
         'assetCategory="STK" currency="USD" fxRateToBase="0.5" taxes="-8" />'
         for i, level in enumerate(('EXECUTION', 'ORDER')))
     with tempfile.TemporaryDirectory() as tmp:
         covered = write_xml(tmp, 'a.xml', f'<Trades>{trades}</Trades>'
                             + cash_report(transactionTax='-4'))
-        rows, _ = gaps(extract.parse_ibkr_xml, [covered], tmp)
+        rows = gaps(covered, tmp=tmp)
         assert rows == []
         rest = write_xml(tmp, 'b.xml', f'<Trades>{trades}</Trades>'
                          + cash_report(transactionTax='-7'))
-        (row,), _ = gaps(extract.parse_ibkr_xml, [rest], tmp)
+        (row,) = gaps(rest, tmp=tmp)
         assert float(row['transaction_tax']) == -3
         # Ohne Cash Report wird aus der Trade-Steuer kein Betrag.
         unknown = write_xml(tmp, 'c.xml', f'<Trades>{trades}</Trades>')
-        (row,), _ = gaps(extract.parse_ibkr_xml, [unknown], tmp)
+        (row,) = gaps(unknown, tmp=tmp)
         assert float(row['transaction_tax']) == 0
 
 
@@ -158,7 +154,7 @@ def test_missing_section_without_usable_cash_report_is_a_gap():
         for name, body, state in (('ohne.xml', '', 'missing'),
                                   ('teil.xml', partial, 'partial')):
             path = write_xml(tmp, name, body)
-            (row,), _ = gaps(extract.parse_ibkr_xml, [path], tmp)
+            (row,) = gaps(path, tmp=tmp)
             assert row['cash_report'] == state, (name, row)
             notice = notice_of(report_for(path, tmp=tmp))
             assert notice and 'Statement of Funds' in notice['body']
@@ -177,7 +173,7 @@ def test_partial_merge_names_only_the_incomplete_export():
                           '2025-01-01', '2025-06-30')
         second = write_xml(tmp, 'h2.xml', cash_report(dividends='20'),
                            '2025-07-01', '2025-12-31')
-        (row,), _ = gaps(extract.extract_quarterly_xmls, [second, first], tmp)
+        (row,) = gaps(second, first, tmp=tmp)
         assert row['fromDate'] == '2025-07-01'
         assert float(row['dividends']) == 20
         body = notice_of(report_for(first, second, tmp=tmp))['body']
@@ -191,10 +187,10 @@ def test_prior_year_export_without_section_is_no_gap():
         prior = write_xml(tmp, 'v.xml', cash_report(dividends='50'),
                           '2024-01-01', '2024-12-31')
         year = write_xml(tmp, 'j.xml', FUNDS + cash_report(dividends='10'))
-        rows, _ = gaps(extract.extract_fx_multi_xml, [prior, year], tmp)
+        rows = gaps(prior, year, tmp=tmp)
         assert rows == []
         year_missing = write_xml(tmp, 'j2.xml', cash_report(dividends='10'))
-        (row,), _ = gaps(extract.extract_fx_multi_xml, [prior, year_missing], tmp)
+        (row,) = gaps(prior, year_missing, tmp=tmp)
         assert float(row['dividends']) == 10
 
 
@@ -202,10 +198,9 @@ def test_rerun_replaces_an_old_gap():
     with tempfile.TemporaryDirectory() as tmp:
         bad = write_xml(tmp, 'a.xml', cash_report(dividends='10'))
         good = write_xml(tmp, 'b.xml', FUNDS)
-        _, out = gaps(extract.parse_ibkr_xml, [bad], tmp)
-        with contextlib.redirect_stdout(io.StringIO()):
-            extract.parse_ibkr_xml(good, out)
-            assert calculate_tax(out)['audit']['funds_gaps'] == []
+        out = os.path.join(tmp, 'out')
+        assert report_for(bad, tmp=tmp, out=out)['audit']['funds_gaps']
+        assert report_for(good, tmp=tmp, out=out)['audit']['funds_gaps'] == []
 
 
 def test_notice_names_amounts_lines_and_fix():
@@ -256,24 +251,16 @@ def test_fx_notice_says_that_the_fx_result_is_missing():
 
 
 def test_merge_keeps_the_gap_of_each_account():
-    merge = load_merge_report_data()
     with tempfile.TemporaryDirectory() as tmp:
         clean = report_for(write_xml(tmp, 'a.xml', FUNDS, account='U1'), tmp=tmp)
         gap_a = report_for(write_xml(tmp, 'b.xml', cash_report(dividends='20'),
                                      account='U2'), tmp=tmp)
         gap_b = report_for(write_xml(tmp, 'c.xml', cash_report(dividends='30'),
                                      account='U3'), tmp=tmp)
-    merged = merge([copy.deepcopy(r) for r in (clean, gap_a, gap_b)])
+    merged = merge_report_data([copy.deepcopy(r) for r in (clean, gap_a, gap_b)])
     assert [g['account_id'] for g in merged['audit']['funds_gaps']] == ['U2', 'U3']
     notice = notice_of(merged)
     assert notice['count'] == 2
     for part in ('U2', 'U3', '20,00 EUR', '30,00 EUR'):
         assert part in notice['body']
     assert 'U1,' not in notice['body']
-
-
-if __name__ == '__main__':
-    for name, test in list(globals().items()):
-        if name.startswith('test_') and callable(test):
-            test()
-            print(f'OK: {name}')

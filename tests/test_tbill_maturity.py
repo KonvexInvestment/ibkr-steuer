@@ -278,7 +278,3 @@ class TbillMaturityTax(unittest.TestCase):
         self.assertAlmostEqual(final['zeile_22'], -CORRECT_EUR)
         _, final_off = calculate(base='USD', toggles={'tageskurs': False})
         self.assertAlmostEqual(final_off['zeile_19'], IBKR_EUR)
-
-
-if __name__ == '__main__':
-    unittest.main()

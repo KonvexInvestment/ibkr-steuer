@@ -26,15 +26,10 @@ from calculate_tax_report import (
     IncompleteReportError,
     _transferred_assignment_sales,
     calculate_tax,
+    merge_report_data,
 )
-from extract_ibkr_data import (
-    extract_fx_multi_xml,
-    extract_option_transfers_from_root,
-    extract_put_assignment_purchases,
-    merge_option_transfers,
-    parse_ibkr_xml,
-)
-from tests.test_merge_completeness import load_merge_report_data
+from extract_ibkr_data import extract_put_assignment_purchases
+from tests.helpers import extract
 
 CONTRACT = dict(
     assetCategory='OPT', conid='777', symbol='XYZ   270319P00050000',
@@ -146,12 +141,8 @@ def compute(*xmls):
                 f.write(xml)
             paths.append(path)
         out = os.path.join(tmp, 'out')
-        os.mkdir(out)
+        extract(paths, out)
         with contextlib.redirect_stdout(io.StringIO()):
-            if len(paths) > 1:
-                extract_fx_multi_xml(paths, out)
-            else:
-                parse_ibkr_xml(paths[0], out)
             return calculate_tax(out)
 
 
@@ -179,13 +170,6 @@ def account_b(body='', end='2026-12-31', lots=1, cost='-499', **transfer_args):
 
 class Extraction(unittest.TestCase):
     def test_lot_rows_of_one_export_stay_separate(self):
-        root = ET.fromstring(statement('UB', '2026-01-01', '2026-12-31',
-                                       transfer('UB', 'UA', 'IN', lots=2)))
-        rows = extract_option_transfers_from_root(root)
-        self.assertEqual(len([r for r in rows if r['levelOfDetail'] == 'LOT']), 2)
-        # Zwei gleiche Lots eines Exports bleiben, derselbe Export doppelt nicht.
-        self.assertEqual(len(merge_option_transfers([rows])), 3)
-        self.assertEqual(len(merge_option_transfers([rows, rows])), 3)
         b = compute(statement('UB', '2026-01-01', '2026-12-31',
                               '<Trades></Trades>' + transfer('UB', 'UA', 'IN', lots=2)))
         self.assertEqual(sum(lot['quantity'] for lot in b['audit']['open_short_lots']), 2)
@@ -212,7 +196,7 @@ class TransferredShort(unittest.TestCase):
         self.assertEqual(b['audit']['zufluss_unmatched'], [])
         # Tageskurs: Prämie zum Verkaufskurs, Rückkauf zum Rückkaufkurs.
         self.assertAlmostEqual(zeile_19(b), -BUYBACK_EUR, places=2)
-        merged = load_merge_report_data()([a, b])
+        merged = merge_report_data([a, b])
         self.assertAlmostEqual(zeile_19(merged), SALE_EUR - BUYBACK_EUR, places=2)
         self.assertAlmostEqual(merged['audit']['transfer_premium_correction_eur'],
                                BOOKED_CORRECTION_EUR, places=2)
@@ -388,7 +372,7 @@ class TransferredShort(unittest.TestCase):
         self.assertIn('option_transfer_assigned', ids)
         # Kein zweiter Prüffall, der ein Vorjahres-XML verlangt.
         self.assertNotIn('stillhalter_unmatched', ids)
-        merged = load_merge_report_data()([compute(account_a()), b])
+        merged = merge_report_data([compute(account_a()), b])
         self.assertEqual(len(merged['audit']['option_transfer_assignments']), 1)
         self.assertIn('option_transfer_assigned',
                       {n['id'] for n in ui_model.collect_notices(merged)})
@@ -403,7 +387,7 @@ class TransferredShort(unittest.TestCase):
         alone = {n['id'] for n in ui_model.collect_notices(b)}
         self.assertIn('option_transfers', alone)
         self.assertIn('option_transfer_source_missing', alone)
-        merged = load_merge_report_data()([a, b])
+        merged = merge_report_data([a, b])
         self.assertEqual(len(merged['audit']['option_transfers_in']), 1)
         both = {n['id'] for n in ui_model.collect_notices(merged)}
         self.assertIn('option_transfers', both)
@@ -565,7 +549,7 @@ class TransferredAssignedStock(unittest.TestCase):
             self.sales([stock_lot()], [put_assignment()], account='UB')
         other['audit']['transferred_assignment_sales'] = \
             self.sales([stock_lot()], [put_assignment('')], account='UC')
-        merged = load_merge_report_data()([report, other])
+        merged = merge_report_data([report, other])
         body = ui_model._transferred_assignment_notice(merged['audit'])['body']
         self.assertIn('2 Verkaufsposition(en) (XYZ) im Konto UB, UC', body)
         self.assertIn('rund 200,00 USD (bei 1 Position(en) lässt sich der Betrag '
@@ -596,7 +580,3 @@ class Preview(unittest.TestCase):
         latest_a = dict(latest, open_options=[])
         ctx = tax_preview.build_context({'UA': [latest_a], 'UB': [latest]}, [a, b])
         self.assertFalse(any('von UA übertragen' in w for w in ctx['warnings']))
-
-
-if __name__ == '__main__':
-    unittest.main(verbosity=2)

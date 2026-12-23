@@ -8,90 +8,23 @@ Damit decken die Tests genau das ab, was der User ohne Beta-Opt-in sieht.
 Ohne test_data/ (frischer Klon, CI) laufen nur die synthetischen Tests.
 
 Usage:
-    python run_tests.py              # alle verfügbaren Szenarien
+    python run_tests.py                 # Audit-Szenarien und alle Dateien in tests/
+    python run_tests.py test_dedupe     # nur diese Testdatei(en)
 """
-import json, os, shlex, subprocess, sys, tempfile
+import glob, importlib, json, os, sys, tempfile, unittest
 
 SCENARIOS = {
-    "audit1_haupt": {
-        "source": "test_data/audit1_2024.xml",
-        "extract": [
-            "extract_ibkr_data.py", "test_data/audit1_2024.xml", "{out}",
-            "--history", "test_data/audit1_2023_history.xml",
-        ],
-    },
-    "audit1_zusatz": {
-        "source": "test_data/audit1_2024_zusatzkonto.xml",
-        "extract": [
-            "extract_ibkr_data.py", "test_data/audit1_2024_zusatzkonto.xml", "{out}",
-        ],
-    },
-    "audit2": {
-        "source": "test_data/audit2_2022.xml",
-        "extract": [
-            "extract_ibkr_data.py", "test_data/audit2_2022.xml", "{out}",
-            "--history", "test_data/audit2_2021.xml",
-        ],
-    },
+    "audit1_haupt": ["audit1_2024.xml", "audit1_2023_history.xml"],
+    "audit1_zusatz": ["audit1_2024_zusatzkonto.xml"],
+    "audit2": ["audit2_2022.xml", "audit2_2021.xml"],
     # Echte franzoesische Finanztransaktionssteuer als Tagesaggregat ueber
     # zwei Kauf-Fills derselben Sekunde, Verkauf am Folgetag in zwei Fills
     # derselben Sekunde mit vollstaendigen CLOSED_LOTs (Issue #89).
-    "ftt_tagesaggregat_2024": {
-        "source": "test_data/ftt_tagesaggregat_2024.xml",
-        "extract": [
-            "extract_ibkr_data.py", "test_data/ftt_tagesaggregat_2024.xml",
-            "{out}",
-        ],
-    },
+    "ftt_tagesaggregat_2024": ["ftt_tagesaggregat_2024.xml"],
 }
 
 FIELDS = ['zeile_19', 'zeile_20', 'zeile_22', 'zeile_23', 'zeile_41',
           'etf_net_taxable', 'etf_wht', 'kap_inv_tageskurs']
-
-SYNTHETIC_TESTS = [
-    ("Teiljahr-und-Optionsvergleich", "tests/test_tax_preview.py"),
-    ("Teiljahr-Gegenbuchungen", "tests/test_preview_regressions.py"),
-    ("Tageskurs-alle-Fremdwaehrungen", "tests/test_nonusd_tageskurs.py"),
-    ("Kontoinformation-Fallback", "tests/test_account_info_fallback.py"),
-    ("Pflichtfelder-Trades", "tests/test_required_trade_fields.py"),
-    ("Export-ohne-Kontobewegungen", "tests/test_missing_funds_section.py"),
-    ("Tageskurs-Bruttozuordnung", "tests/test_tageskurs_gross_bucket.py"),
-    ("Cross-Year-Series-Tests", "tests/test_cross_year_series.py"),
-    ("Vorjahres-Shorts-aus-Closed-Lots", "tests/test_prior_openings_from_lots.py"),
-    ("EZB-Eroeffnungskurse", "tests/test_opening_rate_ecb.py"),
-    ("Vorjahres-Call-Shorts", "tests/test_cross_year_call_short.py"),
-    ("Put-Andienung-deckt-Short", "tests/test_put_assignment_covers_short.py"),
-    ("Aktiensplit-bei-Andienungen", "tests/test_stock_split_assignments.py"),
-    ("Quarterly-History-Extraction", "tests/test_quarterly_history_extraction.py"),
-    ("Vorjahr-mit-anderer-Basiswaehrung", "tests/test_history_base_currency.py"),
-    ("KAP-INV-WHT", "tests/test_kap_inv_wht.py"),
-    ("KAP-INV-Tageskurs-TFS", "tests/test_kap_inv_tageskurs.py"),
-    ("KAP-INV-Put-ROC-Basis", "tests/test_kap_inv_put_roc_basis.py"),
-    ("QYLD-und-Sonderprodukte", "tests/test_qyld_and_special_products.py"),
-    ("Produktklassifikation-und-ISIN-Evidenz", "tests/test_product_classification_evidence.py"),
-    ("German-Dividend-Tax", "-m unittest tests/test_german_dividend_tax.py"),
-    ("FX-Margin-Negative-Balance", "tests/test_fx_negative_balance.py"),
-    ("Stillhalter-Row-Korrektur", "tests/test_stillhalter_row_correction.py"),
-    ("Trade-Funds-Dedupe", "tests/test_dedupe.py"),
-    ("FX-Rate-Parse-Ausfaelle", "tests/test_fx_rate_parse_failures.py"),
-    ("FX-USD-Basiskonto", "tests/test_fx_usd_base.py"),
-    ("FX-Ergebnis-aus-Kontoledger", "tests/test_fx_ledger.py"),
-    ("Options-Event-Sammlung", "tests/test_option_event_collection.py"),
-    ("Options-Eroeffnung-Schliessung", "tests/test_option_open_close_indicator.py"),
-    ("Options-Uebertraege-zwischen-Konten", "tests/test_option_transfers.py"),
-    ("Tageskurs-Korrektur-Maps", "tests/test_tageskurs_adjustment_maps.py"),
-    ("T-Bill-Faelligkeit-Tageskurs", "tests/test_tbill_maturity.py"),
-    ("Underlying-Symbol-Aliasse", "tests/test_underlying_symbol_matching.py"),
-    ("Instrumentenkategorie-Routing", "tests/test_asset_category_routing.py"),
-    ("Transaktionssteuern-TTAX", "tests/test_transaction_tax.py"),
-    ("Merge-Completeness", "tests/test_merge_completeness.py"),
-    ("Plausibilitaetscheck", "tests/test_plausibility.py"),
-    ("UI-Eintragungsuebersicht", "tests/test_ui_result_summary.py"),
-    ("UI-Model-Schicht", "tests/test_ui_model.py"),
-    ("App-Verhalten (AppTest)", "tests/test_app_ui.py"),
-    ("Repo-Regeln", "tests/test_repo_rules.py"),
-]
-
 
 def compute_user_facing(rd):
     """Duenner Adapter auf den GEMEINSAMEN Builder (ui_model.build_final_values).
@@ -254,40 +187,33 @@ def tageskurs_rate_mismatches(rd, out_dir):
 
 
 def run_audit_scenarios(audit_path):
-    """Audit-Szenarien gegen echte Exporte; beendet den Lauf bei Abweichungen."""
+    """Audit-Szenarien gegen echte Exporte; False bei einer Abweichung."""
     with open(audit_path) as f:
         expectations = json.load(f)
 
     from calculate_tax_report import calculate_tax
+    from extract_ibkr_data import FlexExportError, extract, read_export
 
     passed = 0
     failed = 0
     skipped = 0
 
-    for name, scenario in SCENARIOS.items():
+    for name, files in SCENARIOS.items():
         exp = expectations.get(name)
         if not exp:
             continue
 
-        # Check if source files exist
-        src_file = scenario['source']
-        if not os.path.exists(src_file):
+        files = [os.path.join('test_data', file) for file in files]
+        if not all(map(os.path.exists, files)):
             print(f"  SKIP  {name:20s} ({exp['description']}) — Datei nicht vorhanden")
             skipped += 1
             continue
 
-        # Extract
         with tempfile.TemporaryDirectory(prefix=f'test_{name}_') as out_dir:
-            cmd = [
-                sys.executable,
-                *(arg.format(out=out_dir) for arg in scenario['extract']),
-            ]
-            completed = subprocess.run(
-                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            if completed.returncode != 0:
-                print(f"  FAIL  {name:20s} ({exp['description']}) — Extraktion fehlgeschlagen")
+            try:
+                extract(map(read_export, files), out_dir)
+            except FlexExportError as exc:
+                print(f"  FAIL  {name:20s} ({exp['description']}) — {exc}")
                 failed += 1
                 continue
 
@@ -349,47 +275,66 @@ def run_audit_scenarios(audit_path):
 
     print(f"\n{'='*60}")
     print(f"Ergebnis: {passed} OK, {failed} FAIL, {skipped} SKIP")
-    if failed > 0:
-        sys.exit(1)
+    return not failed
 
 
-def run_synthetic_tests():
+def load_tests(names):
+    """Testfunktionen und unittest-Klassen aus tests/, alle in einem Prozess."""
+    sys.path.insert(0, os.path.abspath('tests'))
+    suite = unittest.TestSuite()
+    for name in names:
+        module = importlib.import_module(name)
+        found = unittest.defaultTestLoader.loadTestsFromModule(module)
+        # setup_function/teardown_function räumen auf, was für den ganzen
+        # Prozess gilt (Farbschema von Streamlit).
+        found.addTests(
+            unittest.FunctionTestCase(
+                function, getattr(module, 'setup_function', None),
+                getattr(module, 'teardown_function', None),
+                f'tests/{name}.py')
+            for key, function in vars(module).items()
+            if key.startswith(('test_', 'tc')) and callable(function)
+            and function.__module__ == name)
+        if not found.countTestCases():
+            sys.exit(f"tests/{name}.py enthält keine Tests.")
+        suite.addTests(found)
+    return suite
+
+
+def run_synthetic_tests(names):
     # Synthetische Regressionen: echte Audit-Daten decken nicht alle Edge-Cases ab.
     print(f"\n{'-'*60}")
-    print("Synthetische Regressionstests")
-    for label, test_cmd in SYNTHETIC_TESTS:
-        print(f"  RUN   {label}")
-        sys.stdout.flush()
-        completed = subprocess.run(
-            [sys.executable, *shlex.split(test_cmd)], check=False,
-        )
-        if completed.returncode != 0:
-            print(f"  FAIL  {label}")
-            sys.exit(1)
+    print("Synthetische Regressionstests", flush=True)
+    return unittest.TextTestRunner(buffer=True).run(
+        load_tests(names)).wasSuccessful()
 
 
-def run_tests():
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    os.chdir(script_dir)
+def main(names):
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))
+    if names:
+        return run_synthetic_tests(names)
 
     # Ohne die gitignorierten Audit-Daten laufen nur die synthetischen Tests.
     # Das steht am Anfang und am Ende, damit Gruen nicht nach Vollabdeckung
     # aussieht.
-    audit_path = os.path.join(script_dir, 'test_data', 'audit_expectations.json')
-    audit_available = os.path.exists(audit_path)
-    without_audit = (
-        "HINWEIS: test_data/audit_expectations.json fehlt; die "
-        "Audit-Szenarien gegen echte IBKR-Exporte sind NICHT gelaufen."
-    )
-    if audit_available:
-        run_audit_scenarios(audit_path)
+    audit_path = os.path.join('test_data', 'audit_expectations.json')
+    if os.path.exists(audit_path):
+        audit_ok = run_audit_scenarios(audit_path)
+        summary = '' if audit_ok else "FAIL: Audit-Szenarien, Einzelheiten oben."
     else:
-        print(without_audit)
-
-    run_synthetic_tests()
-    if not audit_available:
-        print(without_audit)
+        audit_ok = True
+        summary = (
+            "HINWEIS: test_data/audit_expectations.json fehlt; die "
+            "Audit-Szenarien gegen echte IBKR-Exporte sind NICHT gelaufen."
+        )
+        print(summary)
+    tests_ok = run_synthetic_tests(sorted(
+        os.path.basename(path)[:-3] for path in glob.glob('tests/test_*.py')))
+    if summary:
+        print(summary)
+    return audit_ok and tests_ok
 
 
 if __name__ == '__main__':
-    run_tests()
+    ok = main([os.path.basename(arg).replace('.py', '') for arg in sys.argv[1:]])
+    sys.exit(not ok)

@@ -1,22 +1,10 @@
-#!/usr/bin/env python3
-"""Regeln für das Repo selbst, die sonst nur als Text in der Doku stünden.
-
-- Jede Testdatei in tests/ steht genau einmal in run_tests.SYNTHETIC_TESTS,
-  sonst läuft sie im Gesamtlauf still nicht mit.
-- Texte der Oberfläche, der Exporte und der Fehlermeldungen enthalten keine
-  Em-Dashes.
-"""
+"""Regeln für das ganze Repo: keine Em-Dashes in Texten für Nutzer, und die
+Web-Fassung lädt jedes Modul der App."""
 import ast
-import glob
 import os
 import re
-import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-
-import run_tests
-
 EM_DASH = '\u2014'
 # Diese Module liefern Texte für Oberfläche und Exporte.
 UI_MODULES = ('app.py', 'ui_model.py', 'tax_preview.py')
@@ -60,19 +48,6 @@ def _violations(name, tree):
                    for line in _em_dash_lines(ast.walk(node))})
 
 
-def test_every_test_file_is_registered_once():
-    registered = [re.search(r'tests/\S+\.py', command).group(0)
-                  for _label, command in run_tests.SYNTHETIC_TESTS]
-    files = ['tests/' + os.path.basename(path)
-             for path in glob.glob(os.path.join(ROOT, 'tests', 'test_*.py'))]
-    missing = sorted(set(files) - set(registered))
-    stale = sorted(set(registered) - set(files))
-    twice = sorted({name for name in registered if registered.count(name) > 1})
-    assert not missing, f"nicht in SYNTHETIC_TESTS registriert: {missing}"
-    assert not stale, f"registriert, aber nicht vorhanden: {stale}"
-    assert not twice, f"doppelt registriert: {twice}"
-
-
 def test_no_em_dash_in_user_facing_text():
     problems = [f"{name}:{line}" for name in UI_MODULES + CORE_MODULES
                 for line in _violations(name, _parse(name))]
@@ -92,9 +67,24 @@ def test_em_dash_check_detects_violations():
     assert _violations('calculate_tax_report.py', tree) == [4]
 
 
-if __name__ == '__main__':
-    for test in (test_every_test_file_is_registered_once,
-                 test_no_em_dash_in_user_facing_text,
-                 test_em_dash_check_detects_violations):
-        test()
-        print(f"  {test.__name__}: OK")
+def test_web_version_mounts_exactly_the_modules_of_the_app():
+    """Fehlt ein Modul in index.html, bricht nur die Web-Fassung."""
+    with open(os.path.join(ROOT, 'index.html'), encoding='utf-8') as handle:
+        mounts = re.findall(r'"([^"]+)": \{ url: "\./([^"]+)" \}', handle.read())
+    assert mounts and all(
+        name == url and os.path.exists(os.path.join(ROOT, url))
+        for name, url in mounts), mounts
+    needed, queue = set(), ['app']
+    while queue:
+        module = queue.pop()
+        if module in needed or not os.path.exists(
+                os.path.join(ROOT, f'{module}.py')):
+            continue
+        needed.add(module)
+        for node in ast.walk(_parse(f'{module}.py')):
+            if isinstance(node, ast.Import):
+                queue += [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                queue.append(node.module)
+    assert {f'{module}.py' for module in needed} == {
+        name for name, _ in mounts if name.endswith('.py')}

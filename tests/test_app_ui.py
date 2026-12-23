@@ -17,6 +17,7 @@ import ast
 import os
 import re
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -32,8 +33,8 @@ INDEX_PATH = os.path.join(os.path.dirname(APP_PATH), "index.html")
 
 SYNTHETIC_BODY = """
       <Trades>
-        <Trade accountId="U123" assetCategory="STK" subCategory="COMMON" symbol="AAPL" description="APPLE" conid="1" isin="US0378331005" tradeID="t1" reportDate="2025-03-10" dateTime="2025-03-10 10:00:00" buySell="SELL" openClose="C" quantity="-10" tradePrice="200" closePrice="200" proceeds="2000" cost="-1800" fifoPnlRealized="200" fxRateToBase="0.9" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
-        <Trade accountId="U123" assetCategory="STK" subCategory="ETF" symbol="FAKE" description="FAKE ETF" conid="2" isin="XX0000000001" tradeID="t2" reportDate="2025-04-10" dateTime="2025-04-10 10:00:00" buySell="SELL" openClose="C" quantity="-5" tradePrice="50" closePrice="50" proceeds="250" cost="-200" fifoPnlRealized="50" fxRateToBase="0.9" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
+        <Trade accountId="U123" assetCategory="STK" subCategory="COMMON" symbol="AAPL" description="APPLE" conid="1" isin="US0378331005" tradeID="t1" transactionID="t1" reportDate="2025-03-10" dateTime="2025-03-10 10:00:00" buySell="SELL" openCloseIndicator="C" quantity="-10" tradePrice="200" closePrice="200" proceeds="2000" cost="-1800" fifoPnlRealized="200" fxRateToBase="0.9" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
+        <Trade accountId="U123" assetCategory="STK" subCategory="ETF" symbol="FAKE" description="FAKE ETF" conid="2" isin="XX0000000001" tradeID="t2" transactionID="t2" reportDate="2025-04-10" dateTime="2025-04-10 10:00:00" buySell="SELL" openCloseIndicator="C" quantity="-5" tradePrice="50" closePrice="50" proceeds="250" cost="-200" fifoPnlRealized="50" fxRateToBase="0.9" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
       </Trades>
       <StmtFunds>
         <StatementOfFundsLine accountId="U123" currency="EUR" fxRateToBase="1" assetCategory="STK" symbol="AAPL" isin="US0378331005" reportDate="2025-05-15" date="2025-05-15" activityCode="DIV" activityDescription="AAPL Cash Dividend" amount="100" transactionID="f1" levelOfDetail="BaseCurrency" />
@@ -137,13 +138,6 @@ def test_start_screen_without_dataset():
     assert 'href="https://konvexinvestment.de/impressum/"' in rendered
     assert 'href="https://konvexinvestment.de/datenschutz/#ibkr-steuerrechner"' in rendered
     assert all(button.label != "Beispielbericht ansehen" for button in at.button)
-
-
-def test_stlite_bundle_includes_date_normalizer():
-    with open(INDEX_PATH, encoding='utf-8') as handle:
-        index_html = handle.read()
-    assert '"ibkr_dates.py": { url: "./ibkr_dates.py" }' in index_html
-    assert '"tax_preview.py": { url: "./tax_preview.py" }' in index_html
 
 
 def test_preview_comparison_navigation_and_provisional_exports():
@@ -651,34 +645,61 @@ def test_quarterly_fx_fills_reach_final_values():
     assert at.session_state['snapshot']['schema_version'] == ui_model.SCHEMA_VERSION
 
 
-def test_mixed_valid_and_non_flex_xml_is_a_hard_error():
-    dataset = make_dataset([
-        ("valid.xml", make_xml()),
-        ("not-flex.xml", "<?xml version='1.0'?><root><value>42</value></root>"),
-    ])
-    at = run_app(dataset)
-    assert_no_exception(at, "gemischter Upload")
-    rendered = all_markdown(at)
-    assert "Ungültige Upload-Datei(en)" in rendered
-    assert "not-flex.xml" in rendered
-    assert 'snapshot' not in at.session_state, \
-        "Keine ausgewählte XML darf still aus dem Steuerreport fallen"
-
-
-def test_incomplete_flex_query_is_a_plain_error_without_snapshot():
-    """F3a: fehlen symbol/conid/underlyingSymbol, lehnt die Extraktion den
-    Export ab. Die App zeigt das als Nutzerfehler, nicht als Absturz."""
-    reduced = SYNTHETIC_BODY.replace(' symbol="AAPL"', '').replace(
+def test_unusable_uploads_name_file_and_remedy():
+    """Jede ausgewählte XML muss verwendbar sein, sonst fehlte ein Teil still
+    im Steuerreport. Die Meldung nennt die Datei und die Lösung."""
+    valid = make_xml()
+    start = valid.index('    <FlexStatement')
+    end = valid.index('  </FlexStatements>')
+    two_accounts = valid[:end] + valid[start:end].replace(
+        'U123', 'U999') + valid[end:]
+    # F3a: symbol/conid nicht in der Flex Query ausgewählt.
+    reduced = make_xml(body=SYNTHETIC_BODY.replace(' symbol="AAPL"', '').replace(
         ' symbol="FAKE"', '').replace(' conid="1"', '').replace(
-        ' conid="2"', '')
-    at = run_app(make_dataset([("reduced.xml", make_xml(body=reduced))]))
-    assert_no_exception(at, "unvollständige Flex Query")
-    rendered = all_markdown(at)
-    assert "Berechnung nicht möglich" in rendered
-    assert "Flex Query unvollständig" in rendered
-    assert "Symbol, Conid" in rendered
-    assert "(reduced.xml)" in rendered, "Meldung nennt den Originalnamen"
-    assert 'snapshot' not in at.session_state
+        ' conid="2"', ''))
+    cases = {
+        "kein Export, kaputte Datei": (
+            [("valid.xml", valid),
+             ("not-flex.xml", "<?xml version='1.0'?><root><value>42</value></root>"),
+             ("broken.xml", valid[:-40])],
+            ["not-flex.xml ist kein Flex-Query-Export von IBKR",
+             "Activity Flex Query im Format XML",
+             "broken.xml ist keine lesbare XML-Datei",
+             "Query neu ausführen"]),
+        "mehrere Konten in einer Datei": (
+            [("two-accounts.xml", two_accounts)],
+            ["two-accounts.xml enthält mehrere Konten (U123, U999)",
+             "pro Konto eine eigene Flex Query"]),
+        "fehlende Felder": (
+            [("reduced.xml", reduced)],
+            ["Flex Query unvollständig (reduced.xml)", "Symbol, Conid",
+             "alle Felder auswählen"]),
+        "Überlappung": (
+            [("anderes-konto.xml", make_xml(account="U001")),
+             ("h1.xml", make_xml(to_date="2025-06-30")),
+             ("h2.xml", make_xml(from_date="2025-04-01"))],
+            ["Überlappende Berichtszeiträume: h1.xml "
+             "(2025-01-01 bis 2025-06-30) und h2.xml",
+             "ohne Überschneidung hochladen"]),
+        "kein Zeitraum": (
+            [("offen.xml", make_xml(to_date=""))],
+            ["offen.xml hat keinen gültigen Berichtszeitraum",
+             "festen Zeitraum und das Datumsformat yyyy-MM-dd"]),
+        "Basiswährung unbekannt": (
+            [("ohne-konto.xml", make_xml(body="<StmtFunds />").replace(
+                'currency="EUR" />', '/>'))],
+            ["Basiswährung nicht bestimmbar (ohne-konto.xml)",
+             "Account Information"]),
+    }
+    for label, (files, expected) in cases.items():
+        with patch('calculate_tax_report.calculate_tax') as calculate:
+            at = run_app(make_dataset(files))
+        assert not calculate.called, (label, 'vor der Meldung gerechnet')
+        assert_no_exception(at, label)
+        rendered = all_markdown(at)
+        for text in ["Berechnung nicht möglich", *expected]:
+            assert text in rendered, (label, text)
+        assert 'snapshot' not in at.session_state, label
 
 
 def test_anonymous_fills_reach_ui_and_exports():
@@ -689,9 +710,10 @@ def test_anonymous_fills_reach_ui_and_exports():
     fill = '''<Trade accountId="U123" assetCategory="STK" subCategory="ETF"
         symbol="VWOB" conid="4" isin="US9219468850" currency="USD"
         dateTime="2025-03-03 10:00:00"
-        buySell="SELL" openClose="C" quantity="-100" closePrice="60.37"
+        buySell="SELL" openCloseIndicator="C" quantity="-100" closePrice="60.37"
         fifoPnlRealized="-129.014815" fxRateToBase="0.91973"
-        transactionType="ExchTrade" multiplier="1" />'''
+        transactionType="ExchTrade" multiplier="1"
+        transactionID="9001" tradePrice="60.37" />'''
     at = run_app(make_dataset([
         ('fills.xml', make_xml(body='<Trades>' + fill * 3 + '</Trades>')),
     ]), nav='kap_inv')
@@ -714,41 +736,12 @@ def test_anonymous_fills_reach_ui_and_exports():
     assert exports['n_details'] == 3
 
 
-def test_multi_statement_xml_is_a_hard_error():
-    xml = make_xml()
-    start = xml.index('    <FlexStatement')
-    end = xml.index('  </FlexStatements>')
-    second_statement = xml[start:end].replace('U123', 'U999')
-    multi_xml = xml.replace('count="1"', 'count="2"', 1).replace(
-        '  </FlexStatements>', second_statement + '  </FlexStatements>', 1)
-
-    at = run_app(make_dataset([("two-accounts.xml", multi_xml)]))
-    assert_no_exception(at, "Multi-Statement-Upload")
-    rendered = all_markdown(at)
-    assert "Mehrere Konten innerhalb derselben XML" in rendered
-    assert "U123, U999" in rendered
-    assert 'snapshot' not in at.session_state, \
-        "Ein Teilreport aus nur dem ersten FlexStatement ist unzulässig"
-
-
-def test_overlapping_periods_are_a_hard_error():
-    xml_h1 = make_xml(from_date="2025-01-01", to_date="2025-06-30")
-    xml_h2 = make_xml(from_date="2025-04-01", to_date="2025-12-31")
-    dataset = make_dataset([("h1.xml", xml_h1), ("h2.xml", xml_h2)])
-    at = run_app(dataset)
-    assert_no_exception(at, "Ueberlappung")
-    rendered = all_markdown(at)
-    assert "Überlappende Berichtszeiträume" in rendered
-    assert 'snapshot' not in at.session_state, \
-        "Ueberlappende Zeitraeume duerfen keinen Snapshot committen"
-
-
 def make_usd_xml(account, with_account_info):
     """USD-Konto; ohne AccountInformation nur aus den BaseCurrency-Buchungen
     als USD erkennbar."""
     body = f"""
       <Trades>
-        <Trade accountId="{account}" assetCategory="STK" subCategory="COMMON" symbol="AAPL" description="APPLE" conid="1" isin="US0378331005" tradeID="t{account}" reportDate="2025-03-10" dateTime="2025-03-10 10:00:00" buySell="SELL" openClose="C" quantity="-10" tradePrice="200" closePrice="200" proceeds="2000" cost="-1800" fifoPnlRealized="200" fxRateToBase="1" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
+        <Trade accountId="{account}" assetCategory="STK" subCategory="COMMON" symbol="AAPL" description="APPLE" conid="1" isin="US0378331005" tradeID="t{account}" transactionID="t{account}" reportDate="2025-03-10" dateTime="2025-03-10 10:00:00" buySell="SELL" openCloseIndicator="C" quantity="-10" tradePrice="200" closePrice="200" proceeds="2000" cost="-1800" fifoPnlRealized="200" fxRateToBase="1" ibCommission="-1" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
       </Trades>
       <StmtFunds>
         <StatementOfFundsLine accountId="{account}" currency="USD" fxRateToBase="1" assetCategory="STK" symbol="AAPL" isin="US0378331005" reportDate="2025-05-15" date="2025-05-15" activityCode="DIV" activityDescription="AAPL Cash Dividend" amount="100" transactionID="f{account}" levelOfDetail="BaseCurrency" />
@@ -790,7 +783,7 @@ def test_base_currency_conflict_is_found_without_account_information():
 
 TRANSFERRED_STOCK_BODY = """
       <Trades>
-        <Trade accountId="U902" assetCategory="STK" subCategory="COMMON" symbol="XSTK" description="X STOCK" conid="555" isin="US0000005550" tradeID="t9" transactionID="e9" reportDate="2025-10-01" tradeDate="2025-10-01" dateTime="2025-10-01 10:00:00" buySell="SELL" openClose="C" openCloseIndicator="C" quantity="-10" tradePrice="100" closePrice="100" proceeds="1000" cost="-900" fifoPnlRealized="100" fxRateToBase="0.85" ibCommission="0" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
+        <Trade accountId="U902" assetCategory="STK" subCategory="COMMON" symbol="XSTK" description="X STOCK" conid="555" isin="US0000005550" tradeID="t9" transactionID="e9" reportDate="2025-10-01" tradeDate="2025-10-01" dateTime="2025-10-01 10:00:00" buySell="SELL" openCloseIndicator="C" quantity="-10" tradePrice="100" closePrice="100" proceeds="1000" cost="-900" fifoPnlRealized="100" fxRateToBase="0.85" ibCommission="0" currency="USD" levelOfDetail="EXECUTION" transactionType="ExchTrade" multiplier="1" />
         <Trade accountId="U902" assetCategory="STK" subCategory="COMMON" symbol="XSTK" description="X STOCK" conid="555" isin="US0000005550" tradeID="" transactionID="l9" reportDate="2025-10-01" tradeDate="2025-10-01" dateTime="2025-10-01 10:00:00" openDateTime="2024-07-01 10:00:00" buySell="SELL" quantity="10" cost="900" fifoPnlRealized="100" fxRateToBase="0.85" currency="USD" multiplier="1" levelOfDetail="CLOSED_LOT" />
       </Trades>
       <ConversionRates>
@@ -951,10 +944,10 @@ def test_partnership_trade_is_included_in_topf2_with_notice_and_export():
 
 FUTURE_OPTION_BODY = """
       <Trades>
-        <Trade accountId="U123" assetCategory="FOP" symbol="FUTP P100" description="FUTP JUN25 100 P" conid="5001" underlyingConid="7001" underlyingSymbol="FUTP" tradeID="s1" transactionID="s1" reportDate="2025-06-01" dateTime="2025-06-01 10:00:00" buySell="SELL" openClose="O" openCloseIndicator="O" quantity="-1" tradePrice="2" closePrice="2" proceeds="200" cost="-197.53" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-2.47" currency="EUR" strike="100" expiry="2025-06-20" putCall="P" multiplier="100" levelOfDetail="EXECUTION" transactionType="ExchTrade" />
-        <Trade accountId="U123" assetCategory="FOP" symbol="FUTP P100" description="FUTP JUN25 100 P" conid="5001" underlyingConid="7001" underlyingSymbol="FUTP" tradeID="a1" transactionID="a1" reportDate="2025-06-20" dateTime="2025-06-20 16:20:00" buySell="BUY" openClose="C" openCloseIndicator="C" quantity="1" tradePrice="0" closePrice="0" proceeds="0" cost="197.53" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-2.47" currency="EUR" strike="100" expiry="2025-06-20" putCall="P" multiplier="100" notes="A" levelOfDetail="EXECUTION" transactionType="BookTrade" />
-        <Trade accountId="U123" assetCategory="FUT" symbol="FUTP" description="FUTP SEP25" conid="7001" tradeID="d1" transactionID="d1" reportDate="2025-06-20" dateTime="2025-06-20 16:20:00" buySell="BUY" openClose="O" openCloseIndicator="O" quantity="1" tradePrice="100" closePrice="100" proceeds="-10000" cost="10000" fifoPnlRealized="0" fxRateToBase="1" ibCommission="0" currency="EUR" multiplier="100" notes="A" levelOfDetail="EXECUTION" transactionType="BookTrade" />
-        <Trade accountId="U123" assetCategory="FUT" symbol="FUTP" description="FUTP SEP25" conid="7001" tradeID="c1" transactionID="c1" reportDate="2025-08-01" dateTime="2025-08-01 10:00:00" buySell="SELL" openClose="C" openCloseIndicator="C" quantity="-1" tradePrice="98.5" closePrice="98.5" proceeds="9850" cost="-9804.94" fifoPnlRealized="45.06" fxRateToBase="1" ibCommission="0" currency="EUR" multiplier="100" levelOfDetail="EXECUTION" transactionType="ExchTrade" />
+        <Trade accountId="U123" assetCategory="FOP" symbol="FUTP P100" description="FUTP JUN25 100 P" conid="5001" underlyingConid="7001" underlyingSymbol="FUTP" tradeID="s1" transactionID="s1" reportDate="2025-06-01" dateTime="2025-06-01 10:00:00" buySell="SELL" openCloseIndicator="O" quantity="-1" tradePrice="2" closePrice="2" proceeds="200" cost="-197.53" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-2.47" currency="EUR" strike="100" expiry="2025-06-20" putCall="P" multiplier="100" levelOfDetail="EXECUTION" transactionType="ExchTrade" />
+        <Trade accountId="U123" assetCategory="FOP" symbol="FUTP P100" description="FUTP JUN25 100 P" conid="5001" underlyingConid="7001" underlyingSymbol="FUTP" tradeID="a1" transactionID="a1" reportDate="2025-06-20" dateTime="2025-06-20 16:20:00" buySell="BUY" openCloseIndicator="C" quantity="1" tradePrice="0" closePrice="0" proceeds="0" cost="197.53" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-2.47" currency="EUR" strike="100" expiry="2025-06-20" putCall="P" multiplier="100" notes="A" levelOfDetail="EXECUTION" transactionType="BookTrade" />
+        <Trade accountId="U123" assetCategory="FUT" symbol="FUTP" description="FUTP SEP25" conid="7001" tradeID="d1" transactionID="d1" reportDate="2025-06-20" dateTime="2025-06-20 16:20:00" buySell="BUY" openCloseIndicator="O" quantity="1" tradePrice="100" closePrice="100" proceeds="-10000" cost="10000" fifoPnlRealized="0" fxRateToBase="1" ibCommission="0" currency="EUR" multiplier="100" notes="A" levelOfDetail="EXECUTION" transactionType="BookTrade" />
+        <Trade accountId="U123" assetCategory="FUT" symbol="FUTP" description="FUTP SEP25" conid="7001" tradeID="c1" transactionID="c1" reportDate="2025-08-01" dateTime="2025-08-01 10:00:00" buySell="SELL" openCloseIndicator="C" quantity="-1" tradePrice="98.5" closePrice="98.5" proceeds="9850" cost="-9804.94" fifoPnlRealized="45.06" fxRateToBase="1" ibCommission="0" currency="EUR" multiplier="100" levelOfDetail="EXECUTION" transactionType="ExchTrade" />
         <Trade accountId="U123" assetCategory="FUT" symbol="FUTP" description="FUTP SEP25" conid="7001" tradeID="" transactionID="d1" reportDate="2025-08-01" dateTime="2025-08-01 10:00:00" openDateTime="2025-06-20 16:20:00" buySell="SELL" quantity="1" cost="9804.94" fifoPnlRealized="45.06" fxRateToBase="1" currency="EUR" multiplier="100" levelOfDetail="CLOSED_LOT" />
       </Trades>
 """
@@ -1014,13 +1007,13 @@ def test_future_option_assignment_is_transparent_in_ui():
 
 PRIOR_SHORT_OPEN = """
       <Trades>
-        <Trade accountId="U123" assetCategory="OPT" conid="123" underlyingSymbol="SYN" symbol="SYN 251219P00100000" description="SYN 19DEC25 100 P" strike="100" putCall="P" expiry="2025-12-19" currency="EUR" tradeID="o1" transactionID="o1" reportDate="2024-12-20" tradeDate="2024-12-20" dateTime="2024-12-20 10:00:00" buySell="SELL" openCloseIndicator="O" quantity="-1" tradePrice="2" closePrice="2" proceeds="200" cost="-199" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-1" transactionType="ExchTrade" multiplier="100" levelOfDetail="EXECUTION" />
+        <Trade accountId="U123" assetCategory="OPT" conid="123" underlyingConid="1230" underlyingSymbol="SYN" symbol="SYN 251219P00100000" description="SYN 19DEC25 100 P" strike="100" putCall="P" expiry="2025-12-19" currency="EUR" tradeID="o1" transactionID="o1" reportDate="2024-12-20" tradeDate="2024-12-20" dateTime="2024-12-20 10:00:00" buySell="SELL" openCloseIndicator="O" quantity="-1" tradePrice="2" closePrice="2" proceeds="200" cost="-199" fifoPnlRealized="0" fxRateToBase="1" ibCommission="-1" transactionType="ExchTrade" multiplier="100" levelOfDetail="EXECUTION" />
       </Trades>
 """
 
 PRIOR_SHORT_CLOSE = """
       <Trades>
-        <Trade accountId="U123" assetCategory="OPT" conid="123" underlyingSymbol="SYN" symbol="SYN 251219P00100000" description="SYN 19DEC25 100 P" strike="100" putCall="P" expiry="2025-12-19" currency="EUR" tradeID="c1" transactionID="c1" reportDate="2025-02-10" tradeDate="2025-02-10" dateTime="2025-02-10 10:00:00" buySell="BUY" openCloseIndicator="C" quantity="1" tradePrice="0.5" closePrice="0.5" proceeds="-50" cost="199" fifoPnlRealized="148" fxRateToBase="1" ibCommission="-1" transactionType="ExchTrade" multiplier="100" levelOfDetail="EXECUTION" />
+        <Trade accountId="U123" assetCategory="OPT" conid="123" underlyingConid="1230" underlyingSymbol="SYN" symbol="SYN 251219P00100000" description="SYN 19DEC25 100 P" strike="100" putCall="P" expiry="2025-12-19" currency="EUR" tradeID="c1" transactionID="c1" reportDate="2025-02-10" tradeDate="2025-02-10" dateTime="2025-02-10 10:00:00" buySell="BUY" openCloseIndicator="C" quantity="1" tradePrice="0.5" closePrice="0.5" proceeds="-50" cost="199" fifoPnlRealized="148" fxRateToBase="1" ibCommission="-1" transactionType="ExchTrade" multiplier="100" levelOfDetail="EXECUTION" />
       </Trades>
 """
 
@@ -1241,6 +1234,7 @@ def test_guidance_copy_and_rechenwege_grouping():
     kap_body = SYNTHETIC_BODY.replace(
         'assetCategory="STK" subCategory="COMMON" symbol="AAPL"',
         'assetCategory="OPT" subCategory="" underlyingSymbol="AAPL" '
+        'underlyingConid="10" '
         'symbol="AAPL  250620C00200000"',
         1,
     )
@@ -1283,15 +1277,16 @@ def _split_history_bodies(split_text):
 
     option = dict(assetCategory="OPT", putCall="P", strike="60",
                   expiry="2024-06-21", underlyingSymbol="HXY",
-                  symbol="HXY 240621P60", conid="990", multiplier="100")
+                  symbol="HXY 240621P60", conid="990", underlyingConid="901",
+                  multiplier="100")
     history = f"""<Trades>
 {trade(tradeID="h1", transactionID="h1", transactionType="ExchTrade",
-       buySell="SELL", quantity="-1", tradePrice="1.5",
+       buySell="SELL", openCloseIndicator="O", quantity="-1", tradePrice="1.5",
        dateTime="2024-05-01 10:00:00", tradeDate="2024-05-01",
        reportDate="2024-05-01", fifoPnlRealized="0", **option)}
 {trade(tradeID="h2", transactionID="h2", transactionType="BookTrade",
-       buySell="BUY", quantity="1", tradePrice="0",
-       dateTime="2024-06-21 16:20:00", tradeDate="2024-06-21",
+       buySell="BUY", openCloseIndicator="C", quantity="1", tradePrice="0",
+       cost="150", dateTime="2024-06-21 16:20:00", tradeDate="2024-06-21",
        reportDate="2024-06-21", fifoPnlRealized="0", **option)}
 {trade(tradeID="h3", transactionID="h3", assetCategory="STK", symbol="HXY",
        conid="901", transactionType="BookTrade", buySell="BUY",
@@ -1317,7 +1312,8 @@ def _split_history_bodies(split_text):
        tradeDate="2025-04-10", reportDate="2025-04-10",
        fifoPnlRealized="1650")}
 <Lot accountId="U123" levelOfDetail="CLOSED_LOT" assetCategory="STK" symbol="HXY"
-  conid="902" currency="EUR" fxRateToBase="1" quantity="300" buySell="SELL"
+  conid="902" transactionID="h3" currency="EUR" fxRateToBase="1"
+  quantity="300" buySell="SELL"
   cost="5850" fifoPnlRealized="1650" openDateTime="2024-06-21 16:20:00"
   dateTime="2025-04-10 10:00:00" tradeDate="2025-04-10"
   reportDate="2025-04-10" />
@@ -1462,7 +1458,7 @@ def _set_native_theme_options(options):
 
 def native_theme_snapshot():
     """Die theme.*-Optionen gelten prozessweit; jeder AppTest stellt Wert und
-    Herkunft danach wieder her (siehe __main__)."""
+    Herkunft danach wieder her (siehe setup_function)."""
     return {name: (st_config.get_option(f"theme.{name}"),
                    st_config.get_where_defined(f"theme.{name}"))
             for name in THEME_OPTION_NAMES}
@@ -1476,12 +1472,12 @@ def restore_native_theme(snapshot):
 _THEME_BEFORE_TEST = []
 
 
-def setup_function(_function=None):
-    """Auch fuer pytest und Einzelaufrufe: theme.*-Optionen sichern."""
+def setup_function():
+    """Ruft der Testlaeufer vor jedem Test auf: theme.*-Optionen sichern."""
     _THEME_BEFORE_TEST.append(native_theme_snapshot())
 
 
-def teardown_function(_function=None):
+def teardown_function():
     if _THEME_BEFORE_TEST:
         restore_native_theme(_THEME_BEFORE_TEST.pop())
 
@@ -1737,66 +1733,3 @@ def _palette_contrast_failures(design):
     if _contrast(pal['on-accent'], pal['accent']) < 4.5:
         failures.append(('on-accent', pal['accent'], round(_contrast(pal['on-accent'], pal['accent']), 2)))
     return failures
-
-
-if __name__ == '__main__':
-    tests = [
-        test_manual_no_invstg_assignment_moves_unknown_etp_to_topf2,
-        test_start_screen_without_dataset,
-        test_stlite_bundle_includes_date_normalizer,
-        test_preview_comparison_navigation_and_provisional_exports,
-        test_preview_history_account_separation_and_missing_fx,
-        test_preview_year_end_checkboxes_and_further_groups_share_one_selection,
-        test_preview_fx_gap_keeps_short_warning,
-        test_preview_usd_without_bundled_ecb_rates,
-        test_preview_only_after_fund_confirmation,
-        test_preview_invalid_periods_and_untrusted_values,
-        test_all_pages_render_and_nav_normalizes,
-        test_compact_dates_and_optional_csv_preserve_expected_values,
-        test_widget_persistence_fund_confirmation_survives_navigation,
-        test_compute_cache_hits_on_navigation_and_recomputes_on_compute_toggle,
-        test_dataset_switch_resets_domain_state_and_nav,
-        test_failed_compute_commits_no_snapshot,
-        test_incompatible_fx_currency_keeps_marked_partial_snapshot,
-        test_fx_partial_single_account_has_no_zero_fx_result,
-        test_own_fx_result_next_to_an_ibkr_result,
-        test_fx_currency_guidance_escapes_xml_content,
-        test_quarterly_fx_fills_reach_final_values,
-        test_mixed_valid_and_non_flex_xml_is_a_hard_error,
-        test_incomplete_flex_query_is_a_plain_error_without_snapshot,
-        test_anonymous_fills_reach_ui_and_exports,
-        test_multi_statement_xml_is_a_hard_error,
-        test_overlapping_periods_are_a_hard_error,
-        test_base_currency_check_derives_missing_account_information,
-        test_base_currency_conflict_is_found_without_account_information,
-        test_transferred_stock_uses_purchase_day_rate_of_other_account,
-        test_unknown_premium_is_not_shown_as_zero,
-        test_transferred_assigned_stock_is_a_review_case,
-        test_partnership_trade_is_included_in_topf2_with_notice_and_export,
-        test_future_option_assignment_is_transparent_in_ui,
-        test_prior_year_short_without_prior_year_xml,
-        test_zufluss_toggle_covers_prior_year_closings,
-        test_transaction_tax_daily_aggregate_is_transparent_in_ui,
-        test_stock_split_assignment_is_transparent_in_ui,
-        test_guidance_copy_and_rechenwege_grouping,
-        test_dark_design_matches_streamlit_config_and_stlite_bundle,
-        test_design_switch_on_start_screen,
-        test_design_switch_keeps_report_state_and_restores_dark,
-        test_unknown_design_value_falls_back_to_dark,
-        test_design_followup_reruns_are_capped,
-        test_palettes_meet_wcag_aa_contrast,
-    ]
-    failures = 0
-    for fn in tests:
-        setup_function(fn)
-        try:
-            fn()
-            print(f"  {fn.__name__}: OK")
-        except AssertionError as exc:
-            failures += 1
-            print(f"  {fn.__name__}: FAIL - {exc}")
-        finally:
-            teardown_function(fn)
-    if failures:
-        raise SystemExit(1)
-    print("OK: AppTest-Verhalten (Seam, Nav, Persistenz, Cache, Reset)")

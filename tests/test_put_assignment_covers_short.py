@@ -278,7 +278,3 @@ class PutAssignmentCoversShort(unittest.TestCase):
                                    + put_assigned(stock=FUND))
         dropped, = report['audit']['stillhalter_corrections_dropped']
         self.assertAlmostEqual(dropped['leftover_raw'], PREMIUM, places=6)
-
-
-if __name__ == '__main__':
-    unittest.main()

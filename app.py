@@ -41,7 +41,6 @@ from etf_classification import (
     get_etf_info,
     is_anlage_so,
 )
-from ibkr_dates import is_supported_ibkr_date, normalize_ibkr_date
 
 st.set_page_config(
     page_title="IBKR Steuerbericht",
@@ -1219,612 +1218,45 @@ def build_tax_result_summary_html(
     </div>
     """
 
-def classify_xmls(xml_files):
-    """Parse XMLs to extract accountId and date range, group by account.
-    Returns accounts, multi-statement files and invalid XML diagnostics.
+def classify_xmls(files):
+    """Exports of the upload per account, the latest one (tax year) last.
 
-    Latest XML per account = tax year, older = history.  Every selected file
-    must be an IBKR Flex export; callers fail closed when a file is invalid or
-    bundles several FlexStatements, because either case would otherwise create
-    a plausible-looking partial tax report.
+    Every selected file must be usable; otherwise a plausible-looking partial
+    report would result.
     """
-    import xml.etree.ElementTree as ET
-    accounts = {}
-    multi_stmt_files = []
-    invalid_files = []
-    for xml_file in xml_files:
+    accounts, errors = {}, []
+    for file in files:
         try:
-            content = xml_file.getvalue()
-            root = ET.fromstring(content)
-            all_stmts = root.findall('.//FlexStatement')
-            if not all_stmts:
-                invalid_files.append({
-                    'name': xml_file.name,
-                    'reason': 'kein FlexStatement gefunden',
-                })
-                continue
-            if len(all_stmts) > 1:
-                multi_stmt_files.append({
-                    'name': xml_file.name,
-                    'account_ids': [s.get('accountId', '?') for s in all_stmts],
-                })
-                continue
-            stmt = all_stmts[0]
-            acct = stmt.find('.//AccountInformation')
-            account_id = stmt.get('accountId', 'unknown')
-            raw_from_date = stmt.get('fromDate', '')
-            raw_to_date = stmt.get('toDate', '')
-            invalid_period_fields = [
-                field for field, value in (
-                    ('fromDate', raw_from_date), ('toDate', raw_to_date)
-                )
-                if not value.strip() or not is_supported_ibkr_date(value)
-            ]
-            if invalid_period_fields:
-                invalid_files.append({
-                    'name': xml_file.name,
-                    'reason': (
-                        'fehlendes oder nicht unterstütztes Datumsformat in '
-                        + ', '.join(invalid_period_fields)
-                    ),
-                })
-                continue
-            if normalize_ibkr_date(raw_from_date) > normalize_ibkr_date(raw_to_date):
-                invalid_files.append({
-                    'name': xml_file.name,
-                    'reason': 'fromDate liegt nach toDate',
-                })
-                continue
-            # Same base currency as the extraction: AccountInformation,
-            # otherwise derived from the bookings. If it cannot be
-            # determined, the extraction rejects the file with its message.
-            try:
-                currency = extract_ibkr_data.account_info_from_root(
-                    root, xml_file.name)['currency']
-            except extract_ibkr_data.FlexExportError:
-                currency = ''
-            entry = {
-                'file': xml_file,
-                'from_date': normalize_ibkr_date(raw_from_date),
-                'to_date': normalize_ibkr_date(raw_to_date),
-                'name': xml_file.name,
-                'account_name': acct.get('name', '') if acct is not None else '',
-                'opened': acct.get('dateOpened', '') if acct is not None else '',
-                'funded': acct.get('dateFunded', '') if acct is not None else '',
-                'closed': acct.get('dateClosed', '') if acct is not None else '',
-                'currency': currency,
-                'open_options': extract_ibkr_data.extract_open_options(stmt),
-                'short_sales': extract_ibkr_data.extract_option_short_sales(stmt),
-                # USD/EUR-Kurse der Vorschau (USD-Basis) und Kurspool für
-                # andere Konten derselben Basiswährung (_run_compute).
-                'rates': extract_ibkr_data.extract_conversion_rates(stmt),
-                # Für Verkäufe in anderen Konten nach einem Depotübertrag.
-                'put_assignments':
-                    extract_ibkr_data.extract_put_assignment_purchases(stmt),
-            }
-            accounts.setdefault(account_id, []).append(entry)
-        except Exception as exc:
-            invalid_files.append({
-                'name': xml_file.name,
-                'reason': f'XML nicht lesbar: {exc}',
-            })
-    # Sort each account's XMLs by to_date (latest = tax year)
-    for account_id in accounts:
-        accounts[account_id].sort(key=lambda x: x['to_date'])
-    # Detect quarterly mode: multiple XMLs for same account, all within the same year
-    for account_id in accounts:
-        xmls = accounts[account_id]
-        if len(xmls) > 1:
-            years = set()
-            for x in xmls:
-                if x['from_date']:
-                    years.add(x['from_date'][:4])
-                if x['to_date']:
-                    years.add(x['to_date'][:4])
-            if len(years) == 1:
-                for x in xmls:
-                    x['is_quarterly'] = True
-    return accounts, multi_stmt_files, invalid_files
+            export = extract_ibkr_data.read_export(
+                io.BytesIO(file['data']), file['name'])
+        except extract_ibkr_data.FlexExportError as exc:
+            errors.append(str(exc))
+            continue
+        stmt, info = export['stmt'], export['info']
+        accounts.setdefault(export['account_id'], []).append({
+            **export,
+            'account_name': info.get('name', ''),
+            'opened': info.get('dateOpened', ''),
+            'funded': info.get('dateFunded', ''),
+            'closed': info.get('dateClosed', ''),
+            'open_options': extract_ibkr_data.extract_open_options(stmt),
+            'short_sales': extract_ibkr_data.extract_option_short_sales(stmt),
+            # USD/EUR-Kurse der Vorschau (USD-Basis) und Kurspool für
+            # andere Konten derselben Basiswährung (_run_compute).
+            'rates': extract_ibkr_data.extract_conversion_rates(stmt),
+            # Für Verkäufe in anderen Konten nach einem Depotübertrag.
+            'put_assignments':
+                extract_ibkr_data.extract_put_assignment_purchases(stmt),
+        })
+    for account_id, exports in accounts.items():
+        try:
+            accounts[account_id] = extract_ibkr_data.order_exports(exports)
+        except extract_ibkr_data.FlexExportError as exc:
+            errors.append(str(exc))
+    if errors:
+        raise UploadValidationError('\n\n'.join(errors))
+    return accounts
 
-def merge_report_data(reports):
-    """Merge multiple report_data dicts (one per account) by summing numeric fields."""
-    if not reports:
-        return {}
-    if len(reports) == 1:
-        return reports[0]
-
-    merged = {}
-
-    # Simple sum fields
-    for field in ['stocks_gain_eur', 'stocks_loss_eur', 'dividends_eur', 'interest_eur',
-                  'domestic_taxed_dividends_eur', 'domestic_withholding_tax_eur',
-                  'debit_interest_eur', 'other_fees_eur', 'options_gain_eur', 'options_loss_eur',
-                  'withholding_tax_eur', 'fx_total_gain', 'fx_total_loss', 'fx_translation',
-                  'fx_correction_total', 'fx_correction_kap_inv_taxable']:
-        merged[field] = sum(r.get(field, 0) for r in reports)
-
-    # Recalculated fields
-    merged['stocks_net_eur'] = merged['stocks_gain_eur'] + merged['stocks_loss_eur']
-    merged['options_net_eur'] = merged['options_gain_eur'] + merged['options_loss_eur']
-    merged['topf_1_aktien_netto'] = sum(r.get('topf_1_aktien_netto', 0) for r in reports)
-    merged['topf_2_sonstiges_netto'] = sum(r.get('topf_2_sonstiges_netto', 0) for r in reports)
-    merged['zeile_19_netto_eur'] = merged['topf_1_aktien_netto'] + merged['topf_2_sonstiges_netto']
-    merged['zeile_20_stock_gains_eur'] = sum(r.get('zeile_20_stock_gains_eur', 0) for r in reports)
-    merged['zeile_22_other_losses_eur'] = sum(r.get('zeile_22_other_losses_eur', 0) for r in reports)
-    merged['zeile_23_stock_losses_eur'] = sum(r.get('zeile_23_stock_losses_eur', 0) for r in reports)
-    merged['zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur'] = merged['domestic_taxed_dividends_eur']
-    merged['zeile_37_kapitalertragsteuer_eur'] = sum(r.get('zeile_37_kapitalertragsteuer_eur', 0) for r in reports)
-    merged['zeile_38_solidaritaetszuschlag_eur'] = sum(r.get('zeile_38_solidaritaetszuschlag_eur', 0) for r in reports)
-    merged['zeile_41_withholding_tax_eur'] = sum(
-        r.get('zeile_41_withholding_tax_eur', r.get('withholding_tax_eur', 0))
-        for r in reports
-    )
-
-    # Scalars (from first report)
-    merged['base_currency'] = reports[0].get('base_currency', 'EUR')
-    merged['tax_year'] = reports[0].get('tax_year', 2025)
-
-    # Booleans
-    merged['has_trade_price'] = all(r.get('has_trade_price', False) for r in reports)
-    merged['xml_has_fx_data'] = all(r.get('xml_has_fx_data', True) for r in reports)
-    merged['fx_has_prior_data'] = all(r.get('fx_has_prior_data', False) for r in reports)
-    merged['fx_has_negative_balance'] = any(r.get('fx_has_negative_balance', False) for r in reports)
-    merged['fx_margin_correction_enabled'] = all(
-        r.get('fx_margin_correction_enabled', True) for r in reports
-    )
-    merged['dba_wht_beta_enabled'] = all(
-        r.get('dba_wht_beta_enabled', False) for r in reports
-    )
-
-    # FX source
-    sources = set(r.get('fx_source', 'none') for r in reports)
-    merged['fx_source'] = sources.pop() if len(sources) == 1 else 'mixed'
-    merged['fx_unresolved'] = [
-        copy.deepcopy(item) for r in reports for item in r.get('fx_unresolved', [])
-    ]
-
-    # fx_results (by currency)
-    merged_fx = {}
-    fx_sum_keys = (
-        'gain', 'loss', 'net',
-        'raw_gain', 'raw_loss', 'raw_net',
-        'corrected_gain', 'corrected_loss', 'corrected_net',
-        'disposals_count', 'raw_disposals_count', 'corrected_disposals_count',
-    )
-    for r in reports:
-        for curr, data in r.get('fx_results', {}).items():
-            if curr not in merged_fx:
-                merged_fx[curr] = {k: 0 for k in fx_sum_keys}
-                merged_fx[curr].update({
-                    'lots_remaining': 0,
-                    'days_negative': 0,
-                    'final_balance': 0,
-                    'starting_balance': 0,
-                })
-            for k in fx_sum_keys:
-                merged_fx[curr][k] += data.get(k, 0)
-            merged_fx[curr]['lots_remaining'] += data.get('lots_remaining', 0)
-            merged_fx[curr]['days_negative'] = max(
-                merged_fx[curr].get('days_negative', 0),
-                data.get('days_negative', 0)
-            )
-            merged_fx[curr]['final_balance'] += data.get('final_balance', 0)
-            merged_fx[curr]['starting_balance'] += data.get('starting_balance', 0)
-    merged['fx_results'] = merged_fx
-
-    # Issue #59/#84 metadata for multi-account UI.
-    meta_sum_keys = ('debt_repayments', 'debt_repayment_pnl')
-    merged_meta = {k: 0 for k in meta_sum_keys}
-    merged_meta.update({
-        'has_negative_balance': merged['fx_has_negative_balance'],
-        'correction_enabled': merged['fx_margin_correction_enabled'],
-        'corrected_total': 0.0,
-        'raw_total': 0.0,
-        'csv_raw_only': False,
-        'open_rows_with_pnl': [],
-    })
-    for r in reports:
-        meta = r.get('fx_option_a_meta', {}) or {}
-        for k in meta_sum_keys:
-            merged_meta[k] += meta.get(k, 0)
-        merged_meta['open_rows_with_pnl'].extend(meta.get('open_rows_with_pnl', []) or [])
-        merged_meta['corrected_total'] += meta.get(
-            'corrected_total',
-            sum(d.get('corrected_net', d.get('net', 0.0)) for d in r.get('fx_results', {}).values())
-        )
-        merged_meta['raw_total'] += meta.get(
-            'raw_total',
-            sum(d.get('raw_net', d.get('net', 0.0)) for d in r.get('fx_results', {}).values())
-        )
-        merged_meta['csv_raw_only'] = merged_meta['csv_raw_only'] or meta.get('csv_raw_only', False)
-    merged['fx_option_a_meta'] = merged_meta
-
-    # fx_mtm
-    merged_mtm = {}
-    for r in reports:
-        for curr, val in r.get('fx_mtm', {}).items():
-            merged_mtm[curr] = merged_mtm.get(curr, 0) + (val or 0)
-    merged['fx_mtm'] = merged_mtm
-
-    # Dict sum fields
-    for dict_field in ['fx_correction_by_topf', 'fx_corr_gain_adj', 'fx_corr_loss_adj']:
-        merged_dict = {}
-        for r in reports:
-            for k, v in r.get(dict_field, {}).items():
-                merged_dict[k] = merged_dict.get(k, 0) + v
-        merged[dict_field] = merged_dict
-
-    merged_kap_inv_fx = {}
-    for r in reports:
-        for isin, data in r.get('fx_correction_kap_inv_by_isin', {}).items():
-            if isin not in merged_kap_inv_fx:
-                merged_kap_inv_fx[isin] = dict(data)
-            else:
-                existing = merged_kap_inv_fx[isin]
-                existing['raw_delta'] = existing.get('raw_delta', 0) + data.get('raw_delta', 0)
-                existing['taxable_delta'] = existing.get('taxable_delta', 0) + data.get('taxable_delta', 0)
-    merged['fx_correction_kap_inv_by_isin'] = merged_kap_inv_fx
-
-    # FX correction details (list concat)
-    merged['fx_correction_details'] = []
-    for r in reports:
-        merged['fx_correction_details'].extend(r.get('fx_correction_details', []))
-
-    # csv_category_totals (nested dict)
-    merged_csv = {}
-    for r in reports:
-        for cat, data in r.get('csv_category_totals', {}).items():
-            if cat not in merged_csv:
-                merged_csv[cat] = {}
-            for k, v in data.items():
-                merged_csv[cat][k] = merged_csv[cat].get(k, 0) + v
-    merged['csv_category_totals'] = merged_csv
-
-    # csv_income_totals
-    merged_income = {}
-    for r in reports:
-        for k, v in r.get('csv_income_totals', {}).items():
-            merged_income[k] = merged_income.get(k, 0) + v
-    merged['csv_income_totals'] = merged_income
-
-    # KAP-INV merge
-    merged_kap = {
-        'etf_gain_raw_eur': 0, 'etf_loss_raw_eur': 0,
-        'etf_gain_taxable_eur': 0, 'etf_loss_taxable_eur': 0,
-        'etf_dividends_raw_eur': 0, 'etf_dividends_taxable_eur': 0,
-        'etf_wht_eur': 0, 'etf_wht_anrechenbar_eur': 0, 'etf_net_taxable_eur': 0,
-        'etf_by_isin': {}, 'etf_unknown_isins': [],
-        'wht_events': [], 'wht_review_items': [],
-        'etf_stillhalter_premium_eur': 0,
-    }
-    for r in reports:
-        ki = r.get('kap_inv', {})
-        for k in ['etf_gain_raw_eur', 'etf_loss_raw_eur', 'etf_gain_taxable_eur',
-                   'etf_loss_taxable_eur', 'etf_dividends_raw_eur', 'etf_dividends_taxable_eur',
-                   'etf_wht_eur', 'etf_wht_anrechenbar_eur', 'etf_net_taxable_eur',
-                   'etf_stillhalter_premium_eur']:
-            if k != 'etf_wht_anrechenbar_eur':
-                merged_kap[k] += ki.get(k, 0)
-        for isin, data in ki.get('etf_by_isin', {}).items():
-            if isin not in merged_kap['etf_by_isin']:
-                merged_kap['etf_by_isin'][isin] = dict(data)
-                merged_kap['etf_by_isin'][isin]['wht_events'] = list(
-                    data.get('wht_events', [])
-                )
-            else:
-                existing = merged_kap['etf_by_isin'][isin]
-                for nk in ['gain', 'loss', 'div', 'div_received', 'div_paid',
-                           'wht', 'wht_anrechenbar',
-                           'gain_taxable', 'loss_taxable', 'div_taxable']:
-                    existing[nk] = existing.get(nk, 0) + data.get(nk, 0)
-                existing.setdefault('wht_events', []).extend(data.get('wht_events', []))
-        merged_kap['wht_events'].extend(ki.get('wht_events', []))
-        merged_kap['wht_review_items'].extend(ki.get('wht_review_items', []))
-        for isin in ki.get('etf_unknown_isins', []):
-            if isin not in merged_kap['etf_unknown_isins']:
-                merged_kap['etf_unknown_isins'].append(isin)
-    merged_kap['etf_wht_anrechenbar_eur'] = (
-        calculate_tax_report.merge_kap_inv_wht_for_reporting(
-            [r.get('kap_inv', {}) for r in reports]
-        )
-    )
-    merged['kap_inv'] = merged_kap
-    merged['kap_inv_form'] = calculate_tax_report.build_kap_inv_form(
-        merged_kap['etf_by_isin'],
-        merged.get('fx_correction_kap_inv_by_isin', {}),
-        merged_kap['etf_unknown_isins'],
-        include_tageskurs=True,
-    )
-    merged['kap_inv_form']['kap_line_41_creditable_tax_eur'] = merged_kap[
-        'etf_wht_anrechenbar_eur'
-    ]
-
-    # no_invstg income merge (Ausschüttungen/Quellensteuer je ISIN)
-    merged_no_invstg_income = {}
-    for r in reports:
-        for isin, data in (r.get('no_invstg_income_by_isin') or {}).items():
-            if isin not in merged_no_invstg_income:
-                merged_no_invstg_income[isin] = dict(data)
-            else:
-                existing = merged_no_invstg_income[isin]
-                existing['div'] = existing.get('div', 0) + data.get('div', 0)
-                existing['wht'] = existing.get('wht', 0) + data.get('wht', 0)
-    merged['no_invstg_income_by_isin'] = merged_no_invstg_income
-
-    # Auslaendische Personengesellschaften (LP/PTP): pragmatisch in Topf 2
-    # enthalten; je ISIN separat fuer Pruefhinweis und Export zusammenfuehren.
-    merged_partnership_items = {}
-    partnership_numeric_fields = (
-        'observed_trade_pnl_eur', 'observed_trade_gain_eur',
-        'observed_trade_loss_eur', 'observed_distributions_eur',
-        'observed_withholding_tax_eur', 'observed_other_cash_eur',
-        'observed_tageskurs_delta_eur', 'observed_tageskurs_gain_adj_eur',
-        'observed_tageskurs_loss_adj_eur', 'observed_transactions',
-    )
-    for r in reports:
-        for isin, data in (r.get('partnership_tax_items') or {}).items():
-            if isin not in merged_partnership_items:
-                merged_partnership_items[isin] = copy.deepcopy(data)
-                continue
-            existing = merged_partnership_items[isin]
-            for field in partnership_numeric_fields:
-                existing[field] = existing.get(field, 0) + data.get(field, 0)
-            for field in ('required_documents', 'sources'):
-                existing[field] = list(dict.fromkeys(
-                    list(existing.get(field) or []) + list(data.get(field) or [])
-                ))
-    merged['partnership_tax_items'] = merged_partnership_items
-
-    # Anlage SO merge
-    merged_so = {
-        'total_gain': 0, 'total_loss': 0,
-        'taxable_gain': 0, 'taxable_loss': 0,
-        'tax_free_gain': 0, 'tax_free_loss': 0,
-        'unknown_gain': 0, 'unknown_loss': 0,
-        'details': [], 'by_isin': {},
-    }
-    for r in reports:
-        so = r.get('anlage_so', {})
-        for k in ['total_gain', 'total_loss', 'taxable_gain', 'taxable_loss',
-                   'tax_free_gain', 'tax_free_loss', 'unknown_gain', 'unknown_loss']:
-            merged_so[k] += so.get(k, 0)
-        merged_so['details'].extend(so.get('details', []))
-        for isin, data in so.get('by_isin', {}).items():
-            if isin not in merged_so['by_isin']:
-                merged_so['by_isin'][isin] = dict(data)
-            else:
-                existing = merged_so['by_isin'][isin]
-                for nk in ['taxable', 'tax_free', 'total']:
-                    existing[nk] = existing.get(nk, 0) + data.get(nk, 0)
-    merged['anlage_so'] = merged_so
-
-    # all_traded_etf_isins: Union aller Accounts (Issue #51 - für Override-UI)
-    merged_all_etfs = set()
-    for r in reports:
-        merged_all_etfs.update(r.get('all_traded_etf_isins', []))
-    merged['all_traded_etf_isins'] = sorted(merged_all_etfs)
-    merged['anlage_so_overrides_applied'] = list(reports[0].get('anlage_so_overrides_applied', []))
-    # Jedes Konto bekommt dieselbe Eingabe; Union statt reports[0], damit ein
-    # Konto ohne den Eintrag die Zuordnung nicht verschluckt.
-    merged['no_invstg_overrides_applied'] = sorted({
-        isin for r in reports
-        for isin in (r.get('no_invstg_overrides_applied') or [])
-    })
-    merged_review_items = {}
-    for r in reports:
-        for item in r.get('classification_review_items', []) or []:
-            isin = item.get('isin', '')
-            if isin:
-                merged_review_items[isin] = dict(item)
-    merged['classification_review_items'] = list(merged_review_items.values())
-
-    # Audit merge
-    merged_audit = {
-        'funds_processed': sum(r.get('audit', {}).get('funds_processed', 0) for r in reports),
-        'funds_skipped_year': sum(r.get('audit', {}).get('funds_skipped_year', 0) for r in reports),
-        'raw_div_base': sum(r.get('audit', {}).get('raw_div_base', 0) for r in reports),
-        'raw_tax_base': sum(r.get('audit', {}).get('raw_tax_base', 0) for r in reports),
-        'added_from_summary': sum(r.get('audit', {}).get('added_from_summary', 0) for r in reports),
-        'usd_to_eur_rates_count': max(r.get('audit', {}).get('usd_to_eur_rates_count', 0) for r in reports),
-        'ecb_rates_used': any(r.get('audit', {}).get('ecb_rates_used', False) for r in reports),
-        'stillhalter_count': sum(r.get('audit', {}).get('stillhalter_count', 0) for r in reports),
-        'stillhalter_premium_eur': sum(r.get('audit', {}).get('stillhalter_premium_eur', 0) for r in reports),
-        'stillhalter_unmatched': [],
-        'stillhalter_details': [],
-        'cross_year_premium_eur': sum(r.get('audit', {}).get('cross_year_premium_eur', 0) for r in reports),
-        'cross_year_by_year': {},
-        'cross_year_put_corrections': [],
-        'invstg_put_basis_adjustments': [],
-        'cross_year_put_total': sum(r.get('audit', {}).get('cross_year_put_total', 0) for r in reports),
-        'no_invstg_gain': sum(r.get('audit', {}).get('no_invstg_gain', 0) for r in reports),
-        'no_invstg_loss': sum(r.get('audit', {}).get('no_invstg_loss', 0) for r in reports),
-        'partnership_gain': sum(r.get('audit', {}).get('partnership_gain', 0) for r in reports),
-        'partnership_loss': sum(r.get('audit', {}).get('partnership_loss', 0) for r in reports),
-        'partnership_ttax_eur': sum(r.get('audit', {}).get('partnership_ttax_eur', 0) for r in reports),
-        'partnership_tax_items_count': len(merged_partnership_items),
-        'zufluss_premium_eur': sum(r.get('audit', {}).get('zufluss_premium_eur', 0) for r in reports),
-        'zufluss_count': sum(r.get('audit', {}).get('zufluss_count', 0) for r in reports),
-        'zufluss_details': [],
-        'open_short_lots': [],
-        'preview_distributions': [],
-        'long_option_bases': [],
-        'prior_zufluss_correction_eur': sum(r.get('audit', {}).get('prior_zufluss_correction_eur', 0) for r in reports),
-        'prior_zufluss_details': [],
-        'transfer_premium_correction_eur': sum(
-            r.get('audit', {}).get('transfer_premium_correction_eur', 0) for r in reports),
-        'transfer_zufluss_details': [],
-        'funds_gaps': [],
-        'fx_ledger': [],
-        'option_transfers_in': [],
-        'option_transfer_assignments': [],
-        'transferred_assignment_sales': [],
-        'prior_assignments_suspected': [],
-        'account_ids': [],
-        'zufluss_unmatched': [],
-        'prior_openings_from_lots': [],
-        'option_close_open_unresolved': [],
-        'occ_rename_matches': [],
-        'stock_split_adjustments': [],
-        'stillhalter_corrections_dropped': [],
-        'future_assignment_corrections': [],
-        'stillhalter_open_short': [],
-        'prior_year_withholding': [],
-        'withholding_year_unresolved': [],
-        'stk_correction_cy': sum(r.get('audit', {}).get('stk_correction_cy', 0) for r in reports),
-        'etf_correction_cy': sum(r.get('audit', {}).get('etf_correction_cy', 0) for r in reports),
-        'partnership_correction_cy': sum(
-            r.get('audit', {}).get('partnership_correction_cy', 0) for r in reports
-        ),
-        'put_nosell_premium_eur': sum(r.get('audit', {}).get('put_nosell_premium_eur', 0) for r in reports),
-        'underlying_symbol_aliases': {},
-        'unrouted_asset_categories': [],
-        'cfd_interest_income_eur': sum(r.get('audit', {}).get('cfd_interest_income_eur', 0) for r in reports),
-        'cfd_financing_cost_eur': sum(r.get('audit', {}).get('cfd_financing_cost_eur', 0) for r in reports),
-        'fee_by_activity_code': {},
-        'transaction_tax': {
-            key: sum(
-                r.get('audit', {}).get('transaction_tax', {}).get(key, 0)
-                for r in reports
-            )
-            for key in (
-                'found_count', 'applied_count', 'applied_eur',
-                'deferred_count', 'deferred_eur',
-                'already_in_trade_count', 'historical_count',
-                'distributed_count', 'net_aggregate_count', 'unmatched_count',
-            )
-        },
-        'unhandled_activity_codes': [],
-        'fx_rate_parse_failures': {
-            'funds': sum(r.get('audit', {}).get('fx_rate_parse_failures', {}).get('funds', 0) for r in reports),
-            'trades': sum(r.get('audit', {}).get('fx_rate_parse_failures', {}).get('trades', 0) for r in reports),
-        },
-        # CLOSED_LOT-Abdeckung je Konto summiert; die Notice greift, sobald
-        # ein Konto Schliessungen ohne jede Lot-Zeile hat (lot_rows kontoweise
-        # 0). Nach dem Merge ist das nur noch als Summe sichtbar; deshalb
-        # zaehlt closing_trades_without_lots die betroffenen Schliessungen.
-        'closed_lot_coverage': {
-            'lot_rows': sum(r.get('audit', {}).get('closed_lot_coverage', {}).get('lot_rows', 0) for r in reports),
-            'closing_trades': sum(r.get('audit', {}).get('closed_lot_coverage', {}).get('closing_trades', 0) for r in reports),
-            'closing_trades_without_lots': sum(r.get('audit', {}).get('closed_lot_coverage', {}).get('closing_trades_without_lots', 0) for r in reports),
-            'lots_without_closing_execution': sum(r.get('audit', {}).get('closed_lot_coverage', {}).get('lots_without_closing_execution', 0) for r in reports),
-        },
-        # Kontoweise gezählt: ein Konto mit Kapitalmaßnahmen-Sektion darf die
-        # fehlende Sektion eines anderen nicht verdecken (Issue #98).
-        'corporate_actions_coverage': {
-            'section_missing': sum((r.get('audit', {}).get('corporate_actions_coverage') or {}).get('section_missing', 0) for r in reports),
-            'stock_assignments_without_section': sum((r.get('audit', {}).get('corporate_actions_coverage') or {}).get('stock_assignments_without_section', 0) for r in reports),
-        },
-    }
-    _fees_by_code = {}
-    _unhandled_by_code = {}
-    for r in reports:
-        for _c, _v in (r.get('audit', {}).get('fee_by_activity_code') or {}).items():
-            _fees_by_code[_c] = _fees_by_code.get(_c, 0.0) + _v
-        for _e in r.get('audit', {}).get('unhandled_activity_codes', []):
-            _code = _e.get('code', '(leer)')
-            _agg = _unhandled_by_code.setdefault(
-                _code, {'code': _code, 'count': 0, 'amount_eur': 0.0, 'descriptions': []}
-            )
-            _agg['count'] += _e.get('count', 0)
-            _agg['amount_eur'] += _e.get('amount_eur', 0.0)
-            for _d in _e.get('descriptions', []):
-                if _d not in _agg['descriptions'] and len(_agg['descriptions']) < 3:
-                    _agg['descriptions'].append(_d)
-    merged_audit['fee_by_activity_code'] = dict(sorted(_fees_by_code.items()))
-    merged_audit['unhandled_activity_codes'] = sorted(
-        _unhandled_by_code.values(), key=lambda e: e['code']
-    )
-    _unrouted_by_cat = {}
-    for r in reports:
-        for _e in r.get('audit', {}).get('unrouted_asset_categories', []):
-            _cat = _e.get('category', '(leer)')
-            _agg = _unrouted_by_cat.setdefault(
-                _cat, {'category': _cat, 'count': 0, 'pnl_eur': 0.0, 'symbols': [], 'sources': []}
-            )
-            _agg['count'] += _e.get('count', 0)
-            _agg['pnl_eur'] += _e.get('pnl_eur', 0.0)
-            for _s in _e.get('symbols', []):
-                if _s not in _agg['symbols']:
-                    _agg['symbols'].append(_s)
-            for _src in _e.get('sources', []):
-                if _src not in _agg['sources']:
-                    _agg['sources'].append(_src)
-    merged_audit['unrouted_asset_categories'] = sorted(
-        _unrouted_by_cat.values(), key=lambda e: e['category']
-    )
-    for r in reports:
-        a = r.get('audit', {})
-        for _canon, _members in a.get('underlying_symbol_aliases', {}).items():
-            _existing = merged_audit['underlying_symbol_aliases'].setdefault(_canon, [])
-            for _m in _members:
-                if _m not in _existing:
-                    _existing.append(_m)
-        merged_audit['stillhalter_unmatched'].extend(a.get('stillhalter_unmatched', []))
-        merged_audit['stillhalter_details'].extend(a.get('stillhalter_details', []))
-        merged_audit['cross_year_put_corrections'].extend(a.get('cross_year_put_corrections', []))
-        merged_audit['invstg_put_basis_adjustments'].extend(
-            a.get('invstg_put_basis_adjustments', [])
-        )
-        merged_audit['zufluss_details'].extend(a.get('zufluss_details', []))
-        merged_audit['open_short_lots'].extend(a.get('open_short_lots', []))
-        merged_audit['preview_distributions'].extend(a.get('preview_distributions', []))
-        merged_audit['long_option_bases'].extend(a.get('long_option_bases', []))
-        merged_audit['prior_zufluss_details'].extend(a.get('prior_zufluss_details', []))
-        merged_audit['transfer_zufluss_details'].extend(
-            a.get('transfer_zufluss_details', []) or [])
-        merged_audit['funds_gaps'].extend(a.get('funds_gaps', []) or [])
-        merged_audit['fx_ledger'].extend(a.get('fx_ledger', []) or [])
-        merged_audit['option_transfers_in'].extend(a.get('option_transfers_in', []) or [])
-        merged_audit['option_transfer_assignments'].extend(
-            a.get('option_transfer_assignments', []) or [])
-        merged_audit['transferred_assignment_sales'].extend(
-            a.get('transferred_assignment_sales', []) or [])
-        merged_audit['prior_assignments_suspected'].extend(
-            a.get('prior_assignments_suspected', []) or [])
-        for account in a.get('account_ids', []) or []:
-            if account not in merged_audit['account_ids']:
-                merged_audit['account_ids'].append(account)
-        merged_audit['zufluss_unmatched'].extend(a.get('zufluss_unmatched', []))
-        merged_audit['prior_openings_from_lots'].extend(
-            a.get('prior_openings_from_lots', []) or [])
-        merged_audit['option_close_open_unresolved'].extend(
-            a.get('option_close_open_unresolved', []) or [])
-        merged_audit['occ_rename_matches'].extend(a.get('occ_rename_matches', []))
-        merged_audit['stock_split_adjustments'].extend(
-            a.get('stock_split_adjustments', []) or [])
-        merged_audit['stillhalter_corrections_dropped'].extend(a.get('stillhalter_corrections_dropped', []))
-        merged_audit['future_assignment_corrections'].extend(
-            a.get('future_assignment_corrections', []))
-        merged_audit['stillhalter_open_short'].extend(a.get('stillhalter_open_short', []))
-        merged_audit['prior_year_withholding'].extend(
-            a.get('prior_year_withholding', []) or [])
-        merged_audit['withholding_year_unresolved'].extend(
-            a.get('withholding_year_unresolved', []) or [])
-        merged_audit['transaction_tax'].setdefault('details', []).extend(
-            a.get('transaction_tax', {}).get('details', [])
-        )
-        for year, val in a.get('cross_year_by_year', {}).items():
-            merged_audit['cross_year_by_year'][year] = merged_audit['cross_year_by_year'].get(year, 0) + val
-    merged['audit'] = merged_audit
-
-    # Trade details merge (concatenate lists from all accounts)
-    merged['trade_details'] = []
-    for r in reports:
-        merged['trade_details'].extend(r.get('trade_details', []))
-    merged['trade_details'].sort(key=lambda r: r.get('dateTime', '') or r.get('reportDate', '') or 'zzzz')
-
-    # Aufschluesselung Topf 2 (Label -> gain/loss): per Kategorie summieren.
-    # Ohne diese Regel fiel das Feld beim Multi-Account-Merge still heraus und
-    # der Expander "Aufschluesselung Topf 2" verschwand komplett.
-    merged_topf2_cats = {}
-    for r in reports:
-        for label, vals in (r.get('topf2_by_category') or {}).items():
-            entry = merged_topf2_cats.setdefault(label, {'gain': 0.0, 'loss': 0.0})
-            entry['gain'] += vals.get('gain', 0.0)
-            entry['loss'] += vals.get('loss', 0.0)
-    merged['topf2_by_category'] = merged_topf2_cats
-
-    return merged
 
 def render_classification_catalog(
         catalog_rows, key_prefix, show_filters=True, offer_download=False):
@@ -1978,21 +1410,6 @@ def render_classification_catalog(
 
 
 # ── Upload-Snapshot ──────────────────────────────────────────────────────────
-
-class _MemUpload:
-    """Minimales File-Objekt ueber gesnapshotteten Bytes (classify_xmls und
-    die Extraktion arbeiten nur mit .name/.getvalue()/.getbuffer())."""
-
-    def __init__(self, name, data):
-        self.name = name
-        self._data = data
-
-    def getvalue(self):
-        return self._data
-
-    def getbuffer(self):
-        return self._data
-
 
 def _upload_widget_keys(scope):
     """Separate widget identities for start screen and persistent sidebar.
@@ -2352,52 +1769,11 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
     Allowlist-Zusammenfassung."""
     started = time.time()
     logbuf = io.StringIO()
-    mem_files = [_MemUpload(f['name'], f['data']) for f in dataset['files']]
 
     with ui_model.REDIRECT_LOCK:
         with contextlib.redirect_stdout(logbuf), \
                 contextlib.redirect_stderr(logbuf):
-            accounts, multi_stmt_files, invalid_files = classify_xmls(mem_files)
-            if invalid_files:
-                details = "; ".join(
-                    f"{item['name']}: {item['reason']}"
-                    for item in invalid_files
-                )
-                raise UploadValidationError(
-                    "Ungültige Upload-Datei(en). Jede ausgewählte XML muss "
-                    f"ein IBKR-Flex-Query-Export sein: {details}."
-                )
-            if multi_stmt_files:
-                details = "; ".join(
-                    f"{item['name']} ({', '.join(item['account_ids'])})"
-                    for item in multi_stmt_files
-                )
-                raise UploadValidationError(
-                    "Mehrere Konten innerhalb derselben XML werden nicht "
-                    f"teilweise verarbeitet: {details}. Bitte pro Konto eine "
-                    "eigene Flex Query exportieren und alle Dateien gemeinsam "
-                    "hochladen."
-                )
-            if not accounts:
-                raise UploadValidationError(
-                    "Keine der Dateien enthält ein lesbares FlexStatement."
-                )
-
-            overlaps = ui_model.find_period_overlaps(accounts)
-            if overlaps:
-                lines = "; ".join(
-                    f"Konto {o['account_id']} ({o['year']}): "
-                    f"{o['files'][0]} und {o['files'][1]} überschneiden sich "
-                    f"({o['periods'][0]} / {o['periods'][1]})"
-                    for o in overlaps
-                )
-                raise UploadValidationError(
-                    "Überlappende Berichtszeiträume desselben Kontos im "
-                    f"selben Jahr: {lines}. Der Quartalsmodus akzeptiert nur "
-                    "disjunkte Zeiträume, sonst würden Ergebnisse doppelt "
-                    "gezählt. Bitte die Exporte korrigieren."
-                )
-
+            accounts = classify_xmls(dataset['files'])
             all_to_dates = [x['to_date'] for xs in accounts.values() for x in xs]
             global_tax_year = max(all_to_dates)[:4]
 
@@ -2419,7 +1795,7 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
             if len(accounts_to_process) > 1:
                 currencies = {
                     xs[-1]['currency'] for xs in accounts_to_process.values()
-                } - {''}
+                }
                 if len(currencies) > 1:
                     raise UploadValidationError(
                         "Unterschiedliche Basiswährungen erkannt: "
@@ -2436,15 +1812,13 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
             quarterly_infos = []
             for acct_id, xmls in sorted(accounts_to_process.items()):
                 main_xml = xmls[-1]
-                history_xmls = xmls[:-1]
-                is_quarterly = (
-                    all(x.get('is_quarterly') for x in xmls) and len(xmls) > 1
-                )
+                years = {x[field][:4] for x in xmls
+                         for field in ('from_date', 'to_date')}
                 acct_label = main_xml['account_name'] or acct_id
-                if is_quarterly:
+                if len(xmls) > 1 and len(years) == 1:
                     periods = [
                         f"{x['from_date'][5:7]}-{x['to_date'][5:7]}"
-                        for x in xmls if x['from_date'] and x['to_date']
+                        for x in xmls
                     ]
                     quarterly_infos.append({
                         'account': acct_label,
@@ -2459,57 +1833,19 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                         with open(csv_report_path, "wb") as fh:
                             fh.write(csv_entry['data'])
 
-                    def _materialize(folder, entry):
-                        # Eigener Unterordner je Datei: Fehlermeldungen der
-                        # Extraktion nennen so den Originalnamen des Uploads,
-                        # ohne dass gleichnamige Dateien kollidieren.
-                        folder = os.path.join(tmp, folder)
-                        os.makedirs(folder, exist_ok=True)
-                        name = os.path.basename(entry.get('name') or '')
-                        if name in ('', '.', '..'):
-                            name = 'upload.xml'
-                        path = os.path.join(folder, name)
-                        with open(path, "wb") as fh:
-                            fh.write(entry['file'].getbuffer())
-                        return path
-
-                    if is_quarterly:
-                        xml_paths = [
-                            _materialize(f"quarter_{i}", qxml)
-                            for i, qxml in enumerate(xmls)
-                        ]
-                        extract_ibkr_data.extract_quarterly_xmls(xml_paths, tmp)
-                    else:
-                        xml_path = _materialize("input", main_xml)
-                        history_paths = [
-                            _materialize(f"history_{i}", hxml)
-                            for i, hxml in enumerate(history_xmls)
-                        ]
-                        if history_paths:
-                            extract_ibkr_data.extract_fx_multi_xml(
-                                sorted(history_paths) + [xml_path], tmp
-                            )
-                        else:
-                            extract_ibkr_data.parse_ibkr_xml(xml_path, tmp)
-
-                    # IBKRs ConversionRates sind in jedem Export derselben
-                    # Basiswährung dieselben Tageskurse. Tage, die diesem
-                    # Konto fehlen, kommen aus allen hochgeladenen Dateien,
-                    # auch aus Konten außerhalb des Steuerjahres: Eine per
-                    # Depotübertrag gekommene Position behält ihren Kauftag,
-                    # dessen Kurs nur der Export des abgebenden Kontos hat.
-                    extract_ibkr_data.supplement_conversion_rates(tmp, [
-                        row for xs in accounts.values() for x in xs
-                        if x['currency'] == main_xml['currency']
-                        for row in x['rates']
-                    ])
-                    # Angediente Aktien der übrigen Konten: Nach einem Übertrag
-                    # hierher steckt ihre Prämie noch in der Kostenbasis.
-                    extract_ibkr_data.write_other_account_put_assignments(tmp, [
-                        row for other_id, xs in accounts.items()
-                        if other_id != acct_id
-                        for x in xs for row in x['put_assignments']
-                    ])
+                    # Kurstage und angediente Aktien, die diesem Konto fehlen
+                    # (Depotübertrag), liefern die übrigen Exporte des Uploads,
+                    # auch die von Konten außerhalb des Steuerjahres.
+                    extract_ibkr_data.extract(
+                        xmls, tmp,
+                        other_rates=[
+                            row for xs in accounts.values() for x in xs
+                            if x['currency'] == main_xml['currency']
+                            for row in x['rates']],
+                        other_put_assignments=[
+                            row for other_id, xs in accounts.items()
+                            if other_id != acct_id
+                            for x in xs for row in x['put_assignments']])
 
                     d_acct = calculate_tax_report.calculate_tax(
                         tmp,
@@ -2532,11 +1868,7 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                     reports.append(d_acct)
                     account_names.append(acct_label)
 
-            per_account_wht_pools = [
-                copy.deepcopy(r.get('kap_inv', {}).get('etf_by_isin', {}) or {})
-                for r in reports
-            ]
-            merged = merge_report_data(reports)
+            merged = calculate_tax_report.merge_report_data(reports)
             if len(reports) == 1:
                 # merge_report_data gibt bei Einzelkonto das Original zurueck —
                 # die Snapshot-Grenze kapselt defensiv per Deep-Copy, damit
@@ -2557,9 +1889,7 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
             'reports': reports,
             'account_names': account_names,
             'merged': merged,
-            'per_account_wht_pools': per_account_wht_pools,
             'accounts_skipped': accounts_skipped,
-            'multi_stmt_files': multi_stmt_files,
             'quarterly_infos': quarterly_infos,
             'csv_enabled': csv_enabled,
             'csv_present': csv_entry is not None,
@@ -2609,9 +1939,11 @@ if not _cache_hit:
 _payload = _snapshot['payload']
 d = _payload['merged']
 reports = _payload['reports']
+if _dom['etf_overrides']:
+    reports = [ui_model.confirm_funds(r, _dom['etf_overrides']) for r in reports]
+    d = calculate_tax_report.merge_report_data(reports)
 account_names = _payload['account_names']
 n_accounts = _payload['n_accounts']
-per_account_wht_pools = _payload['per_account_wht_pools']
 steuerjahr = d.get('tax_year', 2025)
 created_at = _snapshot['computed_at']
 
@@ -2772,7 +2104,6 @@ plaus = build_plausibility(d, _eff_toggles)
 _vm_context = {
     'input_key': _requested_key,
     'preview': _payload['preview'],
-    'multi_stmt_files': _payload['multi_stmt_files'],
     'accounts_skipped': _payload['accounts_skipped'],
     'dropped_duplicates': _dataset.get('dropped_duplicates', []),
     'csv_disabled_multi_account': (
@@ -2781,26 +2112,19 @@ _vm_context = {
     'plausibility_mismatch': bool(plaus) and not plaus['all_match'],
 }
 vm = ui_model.build_view_model(
-    d, per_account_wht_pools,
+    d,
     {
         'preview': _dom.setdefault('preview', {}),
         'toggles': _dom['toggles'],
         'etf_overrides': _dom['etf_overrides'],
-        'dba_beta_enabled': _dom['toggles'].get('dba_beta', False),
     },
     _vm_context,
 )
 final = vm['final']
 preview = vm['preview']
-per_account_finals = ui_model.build_per_account_finals(
-    reports,
-    per_account_wht_pools,
-    {
-        'toggles': _dom['toggles'],
-        'etf_overrides': _dom['etf_overrides'],
-        'dba_beta_enabled': _dom['toggles'].get('dba_beta', False),
-    },
-) if n_accounts > 1 else []
+per_account_finals = (
+    ui_model.build_per_account_finals(reports, _dom['toggles'])
+    if n_accounts > 1 else [])
 toggles = vm['toggles']
 audit = d.get('audit', {}) or {}
 
@@ -2968,9 +2292,9 @@ with _toggle_slot:
 
 # ── Gemeinsame Ableitungen fuer die Renderer (nur Lesezugriff auf vm/d) ──────
 
-kap_inv = vm['kap_inv']
-etf_by_isin = vm['etf_by_isin']
-has_etf_data = vm['has_etf_data']
+kap_inv = d['kap_inv']
+etf_by_isin = kap_inv['etf_by_isin']
+has_etf_data = bool(etf_by_isin)
 kap_inv_form = vm['kap_inv_form']
 no_invstg_summary = vm['no_invstg_summary']
 partnership_summary = vm['partnership_summary']
@@ -2981,7 +2305,7 @@ invstg_aktiv = toggles['invstg']
 tageskurs_aktiv = toggles['tageskurs']
 zuflussprinzip_aktiv = toggles['zufluss']
 de_kest_variante_b = toggles['variante_b']
-dba_wht_beta_enabled = vm['dba_beta_enabled']
+dba_wht_beta_enabled = toggles['dba_beta']
 
 cross_year_premium = audit.get('cross_year_premium_eur', 0)
 cross_year_by_year = audit.get('cross_year_by_year', {})
@@ -3022,13 +2346,10 @@ tk_gain_adj = d.get('fx_corr_gain_adj', {}) or {}
 tk_loss_adj = d.get('fx_corr_loss_adj', {}) or {}
 tageskurs_kapinv_corr = final.get('tageskurs_kapinv_corr', 0)
 tageskurs_kapinv_corr_raw = final.get('tageskurs_kapinv_corr_raw', 0)
-adj_cross = final.get('adj_cross', 0)
-adj_prior_close = final.get('adj_prior_close', 0)
 
 fx_results = d.get('fx_results', {}) or {}
 fx_total_gain = d.get('fx_total_gain', 0)
 fx_total_loss = d.get('fx_total_loss', 0)
-fx_mtm = d.get('fx_mtm', {}) or {}
 fx_source = d.get('fx_source', 'none')
 
 so_taxable = anlage_so.get('taxable_gain', 0) + anlage_so.get('taxable_loss', 0)
@@ -3050,7 +2371,7 @@ if topf2_cats:
         ),
         # An: Vorjahres-Prämien aus Andienungen heraus. Aus: die vom Core
         # abgezogene Prämie glattgestellter Vorjahres-Shorts zurück.
-        zufluss_adjustment=(adj_prior_close - adj_cross),
+        zufluss_adjustment=final['zufluss_shift'],
     )
 
 prueffall_notices = [
@@ -3738,7 +3059,6 @@ def _render_kap_fx_section():
         metric_card("FX Netto", fx_total_gain + fx_total_loss, "saldo"),
     ), unsafe_allow_html=True)
 
-    fx_has_neg = d.get('fx_has_negative_balance', False)
     fx_opt_a_meta = d.get('fx_option_a_meta', {}) or {}
     correction_enabled = d.get(
         'fx_margin_correction_enabled',
@@ -3755,9 +3075,6 @@ def _render_kap_fx_section():
         data.get('corrected_net', data.get('net', 0.0))
         for data in fx_results.values()))
     diff_corr_raw = corrected_total - raw_total
-    total_neg_days = max(
-        (data.get('days_negative', 0) for data in fx_results.values()),
-        default=0)
     debt_repayments = fx_opt_a_meta.get('debt_repayments', 0)
     debt_repayment_pnl = fx_opt_a_meta.get('debt_repayment_pnl', 0.0)
     corrected_gain_total = sum(
@@ -3776,22 +3093,13 @@ def _render_kap_fx_section():
     diff_loss = corrected_loss_total - raw_loss_total
 
     if (has_raw_data or has_corrected_data) and (
-            fx_has_neg or debt_repayments or abs(diff_corr_raw) > 0.01
+            debt_repayments or abs(diff_corr_raw) > 0.01
             or abs(diff_gain) > 0.01 or abs(diff_loss) > 0.01):
         comparison_label = ("gegenüber IBKR" if fx_source == 'xml'
                             else "gegenüber dem Rohwert")
         raw_label = ("IBKR-Rohwert vor Saldo-Prüfung" if fx_source == 'xml'
                      else "Rohwert vor Saldo-Prüfung")
         unchanged_label = "IBKR-Wert" if fx_source == 'xml' else "Rohwert"
-        neg_currs = [c for c, dt in fx_results.items()
-                     if dt.get('days_negative', 0) > 0]
-        if len(neg_currs) == 1:
-            curr_label = f"{neg_currs[0]}-Konto"
-        elif neg_currs:
-            curr_label = f"{' / '.join(neg_currs)}-Konten"
-        else:
-            curr_label = "Fremdwährungskonto"
-
         if abs(diff_corr_raw) > 0.005:
             effect_word = "erhöht" if diff_corr_raw > 0 else "reduziert"
             if correction_enabled:
@@ -3842,13 +3150,6 @@ def _render_kap_fx_section():
                     "des gedeckten Teils aus."
                 )
 
-        situation = (
-            f"An {total_neg_days} Tagen im Steuerjahr war der "
-            "Fremdwährungssaldo negativ. "
-            if total_neg_days else
-            f"{debt_repayments} Buchungen haben eine Fremdwährungs-Schuld "
-            "geschlossen. "
-        )
         stance = (
             "Deshalb rechnet das Tool Tilgungen einer Fremdwährungs-Schuld "
             "heraus." if correction_enabled else
@@ -3860,7 +3161,8 @@ def _render_kap_fx_section():
             f"Wert mit Saldo-Prüfung: {fmt_de(corrected_total)} EUR."
         )
         body = (
-            f"{situation}Das ist steuerlich Margin-Schuld, kein "
+            "Ein Fremdwährungssaldo war zeitweise negativ. Das ist steuerlich "
+            "Margin-Schuld, kein "
             "Fremdwährungsguthaben (§20 Abs. 2 S. 1 Nr. 7 i.V.m. Abs. 4 S. 1 "
             f"EStG, BMF Rn. 131). {stance} In Topf 2 übernommen: "
             f"{fmt_de(active_total)} EUR. {compare_line} {correction_text} "
@@ -3868,11 +3170,8 @@ def _render_kap_fx_section():
         )
         st.markdown(notice_html({
             'class': 'transparenz', 'severity': 'normal',
-            'title': (
-                f"FX-Saldo-Korrektur: {curr_label} war zeitweise im Minus"
-                if total_neg_days else
-                "FX-Saldo-Korrektur: Fremdwährungs-Schuld getilgt"
-            ) + ("" if correction_enabled else " (deaktiviert)"),
+            'title': "FX-Saldo-Korrektur: Fremdwährungs-Schuld getilgt"
+                     + ("" if correction_enabled else " (deaktiviert)"),
             'body': body, 'target': None,
         }, show_target=False), unsafe_allow_html=True)
 
@@ -3904,43 +3203,28 @@ def _render_kap_fx_section():
             raw_col = "IBKR vor Prüfung" if fx_source == 'xml' else "Vor Prüfung"
             fx_table = (
                 f"| Währung | Steuerlich verwendet | Nach Saldo-Prüfung | "
-                f"{raw_col} | Korrektur | Minustage | IBKR-MTM |\n"
-                "|---------|----------:|-----------:|---------:|----------:|"
-                "----------:|----:|\n")
+                f"{raw_col} | Korrektur |\n"
+                "|---------|----------:|-----------:|---------:|----------:|\n")
             for curr, data in sorted(fx_results.items()):
-                mtm_val = fx_mtm.get(curr)
-                mtm_str = f"{fmt_de(mtm_val)}" if mtm_val is not None else "-"
                 used_net = data.get('net', 0)
                 corr_net = data.get('corrected_net', used_net)
                 raw_net = data.get('raw_net', corr_net)
                 fx_table += (
                     f"| {curr} | {fmt_de(used_net)} | {fmt_de(corr_net)} | "
-                    f"{fmt_de(raw_net)} | {fmt_de(corr_net - raw_net)} | "
-                    f"{data.get('days_negative', 0)} | {mtm_str} |\n")
+                    f"{fmt_de(raw_net)} | {fmt_de(corr_net - raw_net)} |\n")
         else:
             fx_table = (
-                "| Währung | Gewinn | Verlust | Netto | MTM (Vergleich) |\n"
-                "|---------|--------|---------|-------|----------------|\n")
+                "| Währung | Gewinn | Verlust | Netto |\n"
+                "|---------|--------|---------|-------|\n")
             for curr, data in sorted(fx_results.items()):
-                mtm_val = fx_mtm.get(curr)
-                mtm_str = (f"{fmt_de(mtm_val)} EUR"
-                           if mtm_val is not None else "-")
                 fx_table += (
                     f"| {curr} | {fmt_de(data['gain'])} | "
-                    f"{fmt_de(data['loss'])} | {fmt_de(data['net'])} | "
-                    f"{mtm_str} |\n")
+                    f"{fmt_de(data['loss'])} | {fmt_de(data['net'])} |\n")
         st.markdown(fx_table)
         st.caption(
             "Alle Werte in EUR. 'Steuerlich verwendet' folgt dem gewählten "
-            "Saldo-Modus; 'Korrektur' ist die Differenz zum Rohwert. "
-            "Minustage zeigen Tage mit Fremdwährungsschuld. IBKR-MTM dient "
-            "nur als Plausibilitätsreferenz."
+            "Saldo-Modus; 'Korrektur' ist die Differenz zum Rohwert."
         )
-        fx_tgl = d.get('fx_translation', 0)
-        if fx_tgl != 0:
-            st.markdown(
-                f"**IBKR Referenz (fxTranslationGainLoss):** "
-                f"{fmt_de(fx_tgl)} EUR")
         if fx_source in ('csv', 'xml'):
             src_name = ("IBKR Standard-Bericht" if fx_source == 'csv'
                         else "XML FxTransactions")
@@ -4111,8 +3395,8 @@ def _render_etf_confirmation_widgets():
     ueberleben Bestaetigungen jeden Bereichswechsel (Streamlit loescht den
     State nicht gerenderter Widgets).
     """
-    raw_kap_inv = d.get('kap_inv', {}) or {}
-    etf_unknown = raw_kap_inv.get('etf_unknown_isins', []) or []
+    # Aus dem unveränderten Report: Bestätigte Fonds bleiben änderbar.
+    etf_unknown = _payload['merged']['kap_inv']['etf_unknown_isins']
     if not etf_unknown:
         return
     st.markdown(notice_html({
@@ -4305,19 +3589,8 @@ def render_kap_inv():
         for info in etf_by_isin.values()
     )
     if has_wht_activity:
-        compare_pools = []
-        for pool in per_account_wht_pools or [etf_by_isin]:
-            pool_copy = copy.deepcopy(pool)
-            for isin, entry in pool_copy.items():
-                merged_entry = etf_by_isin.get(isin)
-                if merged_entry:
-                    entry['tfs_rate'] = merged_entry.get(
-                        'tfs_rate', entry.get('tfs_rate'))
-                    entry['classification'] = merged_entry.get(
-                        'classification', entry.get('classification'))
-            compare_pools.append(pool_copy)
         mode_compare = calculate_tax_report.compare_kap_inv_wht_modes(
-            compare_pools)
+            [r['kap_inv']['etf_by_isin'] for r in reports])
         wht_mode_diff = mode_compare['difference_eur']
         compare_table = (
             "| Fonds-QSt in Zeile 41 | Betrag |\n"
@@ -4374,7 +3647,7 @@ def render_kap_inv():
             wht_metric_html,
         ), unsafe_allow_html=True)
 
-    wht_review_items = vm['wht_review_items'] or []
+    wht_review_items = kap_inv['wht_review_items']
     if dba_wht_beta_enabled and wht_review_items:
         unverified_sum = sum(
             e.get('creditable_tax_eur', 0) for e in wht_review_items
@@ -4795,17 +4068,12 @@ def _render_transparency_details():
     if occ_rename_matches:
         split_count = sum(
             m.get('match_type') == 'split' for m in occ_rename_matches)
-        adjustment_count = sum(
-            m.get('match_type') == 'contract_adjustment'
-            for m in occ_rename_matches)
-        rename_count = len(occ_rename_matches) - split_count - adjustment_count
+        adjustment_count = len(occ_rename_matches) - split_count
         action_parts = []
         if split_count:
             action_parts.append(f"{split_count} Split-Zuordnung(en)")
         if adjustment_count:
             action_parts.append(f"{adjustment_count} Kontraktanpassung(en)")
-        if rename_count:
-            action_parts.append(f"{rename_count} Serien-Umbenennung(en)")
         with st.expander(
                 f"Kapitalmaßnahmen · {' und '.join(action_parts)}",
                 expanded=False):
@@ -5106,8 +4374,7 @@ def _render_stillhalter_zufluss():
 
     # Beide Vorjahres-Quellen nach Verkaufsjahr; die Summe entspricht genau
     # dem, was final aus dem Steuerjahr herausnimmt.
-    prior_removed = (final.get('adj_cross', 0) + (
-        prior_zufluss_correction if prior_zufluss_correction > 0 else 0))
+    prior_removed = cross_year_premium + max(prior_zufluss_correction, 0)
     if zuflussprinzip_aktiv and cross_year_by_year and abs(prior_removed) > 0.005:
         with st.expander("Vorjahres-Prämien nach Verkaufsjahr", expanded=False):
             st.caption(
@@ -5639,10 +4906,10 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 
 | XML-Sektion | Inhalt | Filter |
 |---|---|---|
-| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid` und bei Optionen `underlyingSymbol`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts) |
-| `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Bei einer einzelnen XML-Datei vollständig übernommen; Split-/Quartals-XMLs werden bereits beim Merge dedupliziert. Die Berechnung dedupliziert anschließend nochmals defensiv (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
+| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts) |
+| `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Vollständig übernommen; die Berechnung zählt jede Buchung einmal (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
 | `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
-| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
+| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
 | `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION`; rechnet IBKR dort in US-Dollar, nur Währungsprüfung, kein Steuerwert |
 | `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |
 | `<ConversionRates>` | IBKR-Tageskurse je Währung (Flex Query: General Configuration, „Include Currency Rates?“) | Kursquelle der Tageskurs-Methode, auch für andere hochgeladene Konten derselben Basiswährung; bei USD-Basis Ergänzung der USD/EUR-Kurse |
@@ -5651,7 +4918,7 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 | `<AccountInformation>` | Basiswährung (`currency`), Kontotyp, Eröffnungs-, Einzahlungs- und Schließungsdatum | Einzelner Eintrag; fehlt die Sektion, wird die Basiswährung aus den Kontostandszeilen der Buchungen abgeleitet, sonst bricht die Verarbeitung mit einer Fehlermeldung ab. Die Kontodaten begrenzen den Zeitraum, den ein Teiljahr abdecken muss |
 | `<FlexStatement>` | Berichtszeitraum → Steuerjahr aus `toDate` | Automatisch erkannt, auch ohne `<AccountInformation>`. Ein Zeitraum über zwei Kalenderjahre wird nur angenommen, wenn vor dem letzten Jahr nichts gebucht ist, sonst je Kalenderjahr eine eigene XML. Endet der Export vor dem 31.12. oder fehlen Zeiträume, gilt das Jahr als Teiljahr (Steuervorschau, vorläufige Exporte) |
 
-**Multi-XML (Vorjahre):** Trades aus allen XMLs werden in eine gemeinsame `trades.csv` zusammengeführt (für Stillhalter-Matching über Jahresgrenzen). Kapitalmaßnahmen aus Vorjahres-XMLs werden ebenfalls übernommen, damit ein Split nach einer Vorjahres-Andienung erkannt wird; fehlt die Sektion in einem Vorjahres-XML, gilt sie für den Hinweis als fehlend. Optionsüberträge (`<Transfers>`) aus Vorjahres-XMLs werden ebenso übernommen: Ein im Vorjahr übertragener Short, der im Steuerjahr geschlossen wird, braucht seinen Übertrag als Beleg. FX-Kontobewegungen werden chronologisch gemergt; als Duplikat gilt dabei eine Zeile, bei der alle sechs Schlüsselfelder übereinstimmen: Währung, Datum, `transactionID`, Buchungstext, Betrag und Saldo. Ein Schlüssel allein aus `transactionID` wäre falsch: IBKR vergibt dieselbe ID für jede Folgebuchung derselben Position, etwa für alle täglichen Abrechnungen eines Futures. Hat ein Vorjahres-XML eine andere Basiswährung als das Steuerjahr (Wechsel zwischen EUR und USD), rechnet IBKRs `fxRateToBase` seiner Zeilen in die Basiswährung des Vorjahres um. Das Tool rechnet diese Zeilen deshalb mit der Basiswährung ihrer eigenen Datei um: Eine Vorjahres-Stillhalterprämie wird so im Steuerjahr mit dem Kurs des Verkaufsjahres abgezogen. Enthält ein USD-Vorjahr keine Wechselkurse, bricht die Berechnung mit einem Hinweis ab, sobald eine solche Prämie umgerechnet werden muss; USD wird nie 1:1 als EUR angesetzt. Die FX-Kontobewegungen eines solchen Vorjahres beschreiben Salden in einer anderen Basiswährung und gehen nicht in die FIFO-Näherung ein; sie rechnet dann wie ohne Vorjahres-XML ab dem Anfangsbestand des Steuerjahres. Andere Basiswährungen als EUR und USD werden in Vorjahres-XMLs abgelehnt.
+**Mehrere XMLs eines Kontos:** Die Zeiträume dürfen sich nicht überschneiden, sonst bricht die Verarbeitung mit einer Fehlermeldung ab, weil Buchungen doppelt zählen würden. Trades aus allen XMLs werden in eine gemeinsame `trades.csv` zusammengeführt (für Stillhalter-Matching über Jahresgrenzen). Kapitalmaßnahmen aus Vorjahres-XMLs werden ebenfalls übernommen, damit ein Split nach einer Vorjahres-Andienung erkannt wird; fehlt die Sektion in einem Vorjahres-XML, gilt sie für den Hinweis als fehlend. Optionsüberträge (`<Transfers>`) aus Vorjahres-XMLs werden ebenso übernommen: Ein im Vorjahr übertragener Short, der im Steuerjahr geschlossen wird, braucht seinen Übertrag als Beleg. FX-Kontobewegungen aller XMLs werden chronologisch aneinandergereiht. Hat ein Vorjahres-XML eine andere Basiswährung als das Steuerjahr (Wechsel zwischen EUR und USD), rechnet IBKRs `fxRateToBase` seiner Zeilen in die Basiswährung des Vorjahres um. Das Tool rechnet diese Zeilen deshalb mit der Basiswährung ihrer eigenen Datei um: Eine Vorjahres-Stillhalterprämie wird so im Steuerjahr mit dem Kurs des Verkaufsjahres abgezogen. Enthält ein USD-Vorjahr keine Wechselkurse, bricht die Berechnung mit einem Hinweis ab, sobald eine solche Prämie umgerechnet werden muss; USD wird nie 1:1 als EUR angesetzt. Die FX-Kontobewegungen eines solchen Vorjahres beschreiben Salden in einer anderen Basiswährung und gehen nicht in die FIFO-Näherung ein; sie rechnet dann wie ohne Vorjahres-XML ab dem Anfangsbestand des Steuerjahres. Andere Basiswährungen als EUR und USD werden in Vorjahres-XMLs abgelehnt.
 
 ---
 
@@ -5661,8 +4928,8 @@ IBKR liefert in einigen Sektionen Duplikate:
 
 | Quelle | Duplikat-Ursache | Deduplizierungs-Schlüssel |
 |---|---|---|
-| **Trades** | Wiederholte Zeilen derselben Ausführung, etwa aus überlappenden Exporten | Nur eine nichtleere `tradeID` gilt als Wiederholung. Ausführungen ohne `tradeID` bleiben alle erhalten, auch bei gleichen Attributen, weil gleiche Werte keinen doppelten Fill belegen. Wiederholungen über mehrere Dateien erkennt bereits die Zusammenführung in Schritt 1 |
-| **StmtFunds** | Mehrfachansichten und überlappende Exporte können dieselbe Buchung wiederholen | `(transactionID, activityDescription)`. Der Buchungstext gehört zum Schlüssel, weil IBKR unter einer `transactionID` mehrere verschiedene Vorgänge bündeln kann. Ohne `transactionID` wird die vollständige CSV-Zeile verglichen |
+| **Trades** | Wiederholte Zeilen derselben Ausführung | Nur eine nichtleere `tradeID` gilt als Wiederholung. Ausführungen ohne `tradeID` bleiben alle erhalten, auch bei gleichen Attributen, weil gleiche Werte keinen doppelten Fill belegen |
+| **StmtFunds** | IBKR zeigt dieselbe Buchung je Basiswährung und je Handelswährung | `(transactionID, activityDescription)`. Der Buchungstext gehört zum Schlüssel, weil IBKR unter einer `transactionID` mehrere verschiedene Vorgänge bündeln kann. Ohne `transactionID` wird die vollständige CSV-Zeile verglichen |
 
 ---
 
@@ -6319,7 +5586,6 @@ def _build_text_report():
         fx_export += "  (In Topf 2 enthalten, BMF Rn. 131)\n"
         # Toggle-Stand dokumentieren, damit der Bericht auch ohne GUI nachvollziehbar bleibt
         _fx_corr_active = d.get('fx_margin_correction_enabled', True)
-        _fx_neg = d.get('fx_has_negative_balance', False)
         _fx_meta = d.get('fx_option_a_meta', {}) or {}
         _fx_debt_n = _fx_meta.get('debt_repayments', 0)
         _fx_debt_pnl = _fx_meta.get('debt_repayment_pnl', 0.0)
@@ -6337,8 +5603,6 @@ def _build_text_report():
                     f"    → {_fx_debt_n} Buchungen aus Schuldtilgung ({fmt_de(_fx_debt_pnl)} EUR) "
                     f"sind mit ihrem Rohwert enthalten.\n"
                 )
-            elif _fx_neg:
-                fx_export += "    → Rohwerte übernommen trotz negativem Fremdwährungssaldo.\n"
         _fx_open_anom = _fx_meta.get('open_rows_with_pnl', []) or []
         if _fx_open_anom:
             fx_export += (

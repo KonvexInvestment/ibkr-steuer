@@ -29,7 +29,7 @@ Automatische Berechnung von Anlage KAP, KAP-INV und SO aus Interactive Brokers F
 Video-Anleitung (3:44) zu den Schritten 1 bis 3 im IBKR-Kundenportal: [XML-Datei in IBKR erstellen](https://konvexinvestment.de/ibkr-steuerrechner/#xml-export)
 
 1. In IBKR einloggen: Performance & Berichte → Flex-Abfragen
-2. Neue Flex Query anlegen: alle Sektionen aktivieren und in jeder Sektion alle Felder auswählen, Format XML, Zeitraum auf das gewünschte Steuerjahr. Fehlen bei den Trades die Felder Symbol, Conid oder (bei Optionen) Underlying Symbol, bricht das Tool mit einer Fehlermeldung ab, weil sich Andienungen sonst nicht der Aktie zuordnen lassen. Fehlt die Sektion Statement of Funds, fehlen Dividenden, Zinsen und Quellensteuer im Ergebnis; das Tool meldet das als Prüffall. Im Abschnitt Trades unter Levels of Detail sowohl Executions als auch Closed Lots auswählen: Ohne Closed Lots entfallen Tageskurs-Korrektur, Kaufsteuer-Zuordnung (TTAX) und die Haltefrist-Prüfung für Anlage SO, und Prämien aus Andienungen können zusätzlich zur Stillhalterprämie im Veräußerungsergebnis stecken bleiben. Bei Open Positions Summary und Lot auswählen. Unter General Configuration **Include Currency Rates?** auf Yes stellen (das ist keine eigene Sektion): Die Tageskurs-Methode nutzt diese Tageskurse, bei USD-Basiskonten sind sie ab dem Steuerjahr 2026 für die Umrechnung in Euro nötig
+2. Neue Flex Query anlegen: alle Sektionen aktivieren und in jeder Sektion alle Felder auswählen, Format XML, Zeitraum auf das gewünschte Steuerjahr. Fehlen bei den Trades die Felder Symbol, Conid, Transaction ID, Trade Price oder (bei Optionen) Underlying Symbol, Underlying Conid und Open/Close Indicator, bricht das Tool mit einer Fehlermeldung ab, weil sich Prämien sonst nicht berechnen und Andienungen nicht der Aktie zuordnen lassen. Fehlt die Sektion Statement of Funds, fehlen Dividenden, Zinsen und Quellensteuer im Ergebnis; das Tool meldet das als Prüffall. Im Abschnitt Trades unter Levels of Detail sowohl Executions als auch Closed Lots auswählen: Ohne Closed Lots entfallen Tageskurs-Korrektur, Kaufsteuer-Zuordnung (TTAX) und die Haltefrist-Prüfung für Anlage SO, und Prämien aus Andienungen können zusätzlich zur Stillhalterprämie im Veräußerungsergebnis stecken bleiben. Bei Open Positions Summary und Lot auswählen. Unter General Configuration **Include Currency Rates?** auf Yes stellen (das ist keine eigene Sektion): Die Tageskurs-Methode nutzt diese Tageskurse, bei USD-Basiskonten sind sie ab dem Steuerjahr 2026 für die Umrechnung in Euro nötig
 3. XML-Datei herunterladen
 4. Auf der [Webseite](https://konvexinvestment.github.io/ibkr-steuer/) hochladen, fertig
 
@@ -98,12 +98,10 @@ Die synthetischen Regressionstests in `tests/` laufen ohne weitere Daten und dec
 
 ```bash
 python run_tests.py
-python tests/test_cross_year_series.py
-python tests/test_asset_category_routing.py
-python tests/test_fx_negative_balance.py
+python run_tests.py test_cross_year_series test_asset_category_routing
 ```
 
-`python run_tests.py` ruft alle in seiner `SYNTHETIC_TESTS`-Liste registrierten Testdateien aus `tests/` auf. Liegt lokal ein `test_data/`-Verzeichnis mit echten Kontodaten, laufen vorher zusätzlich Audit-Szenarien gegen echte IBKR-Exporte. Das Verzeichnis gehört nicht ins Repository; ohne es meldet der Runner, dass die Audit-Szenarien fehlen, und führt nur die synthetischen Tests aus. Dieselben Tests laufen bei jedem Pull Request in GitHub Actions.
+`python run_tests.py` führt alle Dateien `tests/test_*.py` aus. Liegt lokal ein `test_data/`-Verzeichnis mit echten Kontodaten, laufen vorher zusätzlich Audit-Szenarien gegen echte IBKR-Exporte. Das Verzeichnis gehört nicht ins Repository; ohne es meldet der Runner, dass die Audit-Szenarien fehlen, und führt nur die synthetischen Tests aus. Dieselben Tests laufen bei jedem Pull Request in GitHub Actions.
 
 ## Steuerliche Grundlagen
 

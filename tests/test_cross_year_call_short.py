@@ -281,7 +281,3 @@ class CallShortCoveredInFollowingYear(unittest.TestCase):
                              prior(call_sale() + assignment(FUND)))
         self.assertEqual(report['audit']['cross_year_put_corrections'], [])
         self.assertEqual(len(report['audit']['stillhalter_corrections_dropped']), 1)
-
-
-if __name__ == '__main__':
-    unittest.main()
