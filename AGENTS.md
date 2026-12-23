@@ -26,8 +26,8 @@ python calculate_tax_report.py /tmp/ibkr_extract
 
 ## Rules
 
-- **One arithmetic for displayed values.** Changes to toggles or final values belong in `ui_model.build_final_values`; the GUI, the exports and `run_tests.py` read its result. A second calculation in `app.py` drifts as soon as a toggle is switched.
-- **Zeile 41 and fund values only through the reporting helpers** (`get_kap_line_41_for_reporting`, `get_kap_inv_wht_for_reporting`, `get_kap_inv_tageskurs_delta_for_reporting`), because the raw fields ignore the InvStG toggle and `etf_wht_eur` still contains the part that cannot be credited.
+- **One arithmetic for displayed values.** Changes to toggles or final values belong in `ui_model.build_final_values`; the GUI, the exports and `run_tests.py` read its result, including Zeile 41 and all fund values. It adjusts six components and derives every form line from them. A second calculation in `app.py` drifts as soon as a toggle is switched, and the raw report ignores the InvStG toggle (`etf_wht_eur` still contains the part that cannot be credited).
+- **Tests of the view model start from a complete report** (`make_report` in `tests/test_ui_model.py`, built by `calculate_tax`). `ui_model.py` reads fields directly; a default for a missing field would hide the gap from the user.
 - **Doubt becomes a review item.** A category, booking code or assignment that cannot be proven is shown to the user (`stillhalter_corrections_dropped`, `register_unhandled_activity_code`, `register_unrouted_category`, notices in `ui_model.collect_notices`), never dropped or booked into the nearest pool. Users cannot check what they do not see.
 - **Missing evidence that would change booked amounts stops the calculation** (`FlexExportError`, `UploadValidationError`, `IncompleteReportError`). A failed run commits no snapshot.
 - **New categories and booking codes extend the routing tables**, not the branches, with a case in `tests/test_asset_category_routing.py`.

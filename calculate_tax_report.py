@@ -239,33 +239,6 @@ def get_withholding_tax_for_reporting(signed_cash_amount):
     signed_cash_amount = safe_float(signed_cash_amount)
     return 0.0 if signed_cash_amount == 0 else -signed_cash_amount
 
-def get_kap_inv_wht_for_reporting(kap_inv):
-    """Return creditable fund withholding tax, with legacy fallback."""
-    if not kap_inv:
-        return 0.0
-    if 'etf_wht_anrechenbar_eur' in kap_inv:
-        return safe_float(kap_inv.get('etf_wht_anrechenbar_eur'))
-    return safe_float(kap_inv.get('etf_wht_eur'))
-
-
-def get_kap_line_41_for_reporting(report_data, invstg_enabled=True):
-    """Return Anlage KAP line 41 without double-counting fund tax."""
-    report_data = report_data or {}
-    kap_inv = report_data.get('kap_inv') or {}
-    fund_credit = get_kap_inv_wht_for_reporting(kap_inv)
-    if 'zeile_41_withholding_tax_eur' in report_data:
-        total = safe_float(report_data.get('zeile_41_withholding_tax_eur'))
-    else:
-        # Legacy reports stored only non-fund tax in withholding_tax_eur.
-        total = safe_float(report_data.get('withholding_tax_eur')) + fund_credit
-    if invstg_enabled:
-        return total
-    return (
-        total
-        - fund_credit
-        + safe_float(kap_inv.get('etf_wht_eur'))
-    )
-
 
 # Mehrere Konten: Zahlen addieren, Listen aneinanderhängen, Wörterbücher
 # feldweise, Texte und Kennzeichen müssen gleich sein. Nur Felder, für die das
@@ -907,14 +880,6 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
         'withholding_tax_form': 'Anlage KAP Zeile 41',
         'sale_values_final': not has_sale_activity,
     }
-
-def get_kap_inv_tageskurs_delta_for_reporting(report_data):
-    """Return KAP-INV Tageskurs delta after Teilfreistellung, with legacy fallback."""
-    if not report_data:
-        return 0.0
-    if 'fx_correction_kap_inv_taxable' in report_data:
-        return safe_float(report_data.get('fx_correction_kap_inv_taxable'))
-    return safe_float((report_data.get('fx_correction_by_topf') or {}).get('KAP-INV'))
 
 def get_no_invstg_summary(report_data, include_tageskurs=False):
     """Aggregate no-InvStG instruments by ISIN from final trade details.

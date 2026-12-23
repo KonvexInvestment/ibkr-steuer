@@ -12,6 +12,7 @@ import calculate_tax_report as core
 import extract_ibkr_data as extract
 import tax_preview
 import ui_model
+from tests.test_ui_model import make_report
 
 
 END = '2026-11-30'
@@ -95,7 +96,10 @@ def context(rows, report=None):
 
 
 def final(amount):
-    return ui_model.build_final_values({'topf_2_sonstiges_netto': amount}, {})
+    return ui_model.build_final_values(dict(
+        make_report(), stocks_gain_eur=0, stocks_loss_eur=0, dividends_eur=amount,
+        interest_eur=0, options_gain_eur=0, options_loss_eur=0,
+        withholding_tax_eur=0), {})
 
 
 class PreviewTests(unittest.TestCase):

@@ -14,7 +14,7 @@ Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_c
 
 ## View model (`ui_model.py`)
 
-`ui_model.py` is the pure view-model layer (no Streamlit imports): toggle inventory and availability, cache keys and the snapshot commit protocol, the shared final-value arithmetic (`build_final_values`), ETF classification overrides, per-account withholding-tax recalculation, and the notice system. Both `app.py` and `run_tests.py` compute user-facing values through this module, so the GUI and the regression tests share a single arithmetic.
+`ui_model.py` is the pure view-model layer (no Streamlit imports): toggle inventory and availability, cache keys and the snapshot commit protocol, the shared final-value arithmetic (`build_final_values`: six components, every form line derived from them), manual fund confirmations, and the notice system. `confirm_funds` applies a confirmation to each account's report before the merge, as if the catalog had known the fund, because creditable fund withholding tax is capped per account; everything after it reads one consistent report. Both `app.py` and `run_tests.py` compute user-facing values through this module, so the GUI and the regression tests share a single arithmetic.
 
 ## Year-to-date preview (`tax_preview.py`)
 

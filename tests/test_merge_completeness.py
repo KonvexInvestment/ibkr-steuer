@@ -92,8 +92,7 @@ def test_different_accounts_merge_into_a_usable_report():
         for second in accounts:
             for reports in ([first, second], [second, first, accounts[0]]):
                 merged = merge_report_data(reports)
-                vm = ui_model.build_view_model(
-                    merged, [r['kap_inv']['etf_by_isin'] for r in reports], {})
+                vm = ui_model.build_view_model(merged, {})
                 expected = sum(
                     ui_model.build_final_values(r, ui_model.default_toggles())['zeile_19']
                     for r in reports)

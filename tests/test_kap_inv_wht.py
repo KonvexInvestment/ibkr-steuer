@@ -17,8 +17,6 @@ from calculate_tax_report import (
     calculate_tax,
     compare_kap_inv_wht_modes,
     format_german_date,
-    get_kap_line_41_for_reporting,
-    get_kap_inv_wht_for_reporting,
     get_withholding_tax_for_reporting,
     get_wht_event_status_label,
     merge_report_data,
@@ -109,12 +107,7 @@ def test_kap_inv_wht_anrechenbar_uses_event_cap():
     kap_inv = rd["kap_inv"]
     assert round(kap_inv["etf_wht_eur"], 2) == 150.00
     assert round(kap_inv["etf_wht_anrechenbar_eur"], 2) == 150.00
-    assert round(get_kap_inv_wht_for_reporting(kap_inv), 2) == 150.00
     assert round(rd["zeile_41_withholding_tax_eur"], 2) == 150.00
-
-
-def test_kap_inv_wht_reporting_falls_back_for_legacy_data():
-    assert get_kap_inv_wht_for_reporting({"etf_wht_eur": 150.0}) == 150.0
 
 
 def test_dba_beta_is_opt_in_and_legacy_mode_is_default():
@@ -152,26 +145,6 @@ def test_dba_beta_is_opt_in_and_legacy_mode_is_default():
     assert beta["dba_wht_beta_enabled"] is True
     assert round(beta["kap_inv"]["etf_wht_anrechenbar_eur"], 2) == 150.00
     assert len(beta["kap_inv"]["wht_events"]) == 1
-
-
-def test_line_41_invstg_toggle_replaces_fund_tax_without_double_counting():
-    report = {
-        "zeile_41_withholding_tax_eur": 160.0,
-        "withholding_tax_eur": 10.0,
-        "kap_inv": {
-            "etf_wht_eur": 300.0,
-            "etf_wht_anrechenbar_eur": 150.0,
-        },
-    }
-    assert get_kap_line_41_for_reporting(report, True) == 160.0
-    assert get_kap_line_41_for_reporting(report, False) == 310.0
-
-    legacy_report = {
-        "withholding_tax_eur": 10.0,
-        "kap_inv": {"etf_wht_eur": 150.0},
-    }
-    assert get_kap_line_41_for_reporting(legacy_report, True) == 160.0
-    assert get_kap_line_41_for_reporting(legacy_report, False) == 160.0
 
 
 def test_multi_account_sums_finished_credits_without_global_recap():
@@ -245,7 +218,7 @@ def test_paid_short_distributions_are_excluded_from_form_lines():
     assert round(spy["div"], 2) == 50.00
     assert round(spy["div_received"], 2) == 100.00
     assert round(spy["div_paid"], 2) == -50.00
-    form = build_view_model(rd, [], {})["kap_inv_form"]
+    form = build_view_model(rd, {})["kap_inv_form"]
     lines = {line["line"]: line for line in form["lines"]}
     # Zeile 4 zeigt nur die ZUGEFLOSSENE Ausschuettung, kein Netting
     assert round(lines[4]["amount_raw_eur"], 2) == 100.00
@@ -286,7 +259,7 @@ def test_reversed_distributions_are_not_treated_as_paid():
     assert round(spy["div"], 2) == 101.00
     assert round(spy["div_received"], 2) == 101.00
     assert round(spy.get("div_paid", 0.0), 2) == 0.00
-    form = build_view_model(rd, [], {})["kap_inv_form"]
+    form = build_view_model(rd, {})["kap_inv_form"]
     lines = {line["line"]: line for line in form["lines"]}
     assert round(lines[4]["amount_raw_eur"], 2) == 101.00
     assert not form["negative_distribution_details"]
@@ -313,7 +286,7 @@ def test_reversal_without_distribution_in_tax_year_is_a_review_case():
         {**common, "activityCode": "DIV", "amount": "90",
          "activityDescription": desc},
     ])
-    form = build_view_model(rd, [], {})["kap_inv_form"]
+    form = build_view_model(rd, {})["kap_inv_form"]
     lines = {line["line"]: line for line in form["lines"]}
     assert round(lines.get(4, {}).get("amount_raw_eur", 0.0), 2) == 0.00
     details = form["reversal_without_distribution_details"]
@@ -784,7 +757,6 @@ def test_kap_inv_wht_refunds_keep_their_sign():
     ], dba_beta=True)["kap_inv"]
     assert round(refund_only["etf_wht_eur"], 2) == -20.00
     assert round(refund_only["etf_wht_anrechenbar_eur"], 2) == -20.00
-    assert round(get_kap_inv_wht_for_reporting(refund_only), 2) == -20.00
     review = refund_only["wht_review_items"]
     assert len(review) == 1
     assert review[0]["status"] == "unmatched_refund"

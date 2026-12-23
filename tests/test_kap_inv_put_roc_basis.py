@@ -12,7 +12,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from calculate_tax_report import (
     calculate_tax,
-    get_kap_inv_tageskurs_delta_for_reporting,
 )
 from ui_model import build_view_model
 
@@ -283,7 +282,7 @@ def test_same_year_qdte_restores_roc_and_premium_to_strike_basis():
     # blockiert (0), bis die Klassifikation bestaetigt ist; der rohe Delta
     # ist vollstaendig erfasst (Blocker-Semantik des Frontend-Redesigns,
     # bestaetigter Pfad siehe test_same_year_classified_fund_...).
-    tageskurs = get_kap_inv_tageskurs_delta_for_reporting(report)
+    tageskurs = report['fx_correction_kap_inv_taxable']
     assert_close(tageskurs, 0.0, label="QDTE KAP-INV Tageskurs (blockiert)")
     by_isin = report["fx_correction_kap_inv_by_isin"][QDTE_ISIN]
     assert by_isin["classification_confirmed"] is False
@@ -291,8 +290,8 @@ def test_same_year_qdte_restores_roc_and_premium_to_strike_basis():
                  label="QDTE KAP-INV Tageskurs roh")
     assert_close(by_isin["taxable_delta"], 0.0,
                  label="QDTE KAP-INV Tageskurs steuerpflichtig blockiert")
-    assert QDTE_ISIN in build_view_model(report, [], {})["kap_inv_form"]["blocked_isins"]
-    assert build_view_model(report, [], {})["kap_inv_form"]["status"] == \
+    assert QDTE_ISIN in build_view_model(report, {})["kap_inv_form"]["blocked_isins"]
+    assert build_view_model(report, {})["kap_inv_form"]["status"] == \
         "classification_review_required"
     audit = report["audit"]["invstg_put_basis_adjustments"]
     assert len(audit) == 1 and audit[0]["source"] == "same_year_put"
@@ -307,7 +306,7 @@ def test_same_year_classified_fund_reports_taxable_tageskurs():
     assert_close(sale["cost"], 4000.0, label="classified fund basis")
     assert_close(sale["invstg_basis_adjustment_raw"], ROC_REDUCTION,
                  label="classified fund ROC-only adjustment")
-    tageskurs = get_kap_inv_tageskurs_delta_for_reporting(report)
+    tageskurs = report['fx_correction_kap_inv_taxable']
     assert_close(tageskurs, -280.08,
                  label="classified fund KAP-INV Tageskurs")
     assert_close(
@@ -316,7 +315,7 @@ def test_same_year_classified_fund_reports_taxable_tageskurs():
         label="classified fund combined KAP-INV loss",
     )
     assert CLASSIFIED_FUND_ISIN not in \
-        build_view_model(report, [], {})["kap_inv_form"]["blocked_isins"]
+        build_view_model(report, {})["kap_inv_form"]["blocked_isins"]
 
 
 def test_regular_stock_keeps_premium_only_correction():

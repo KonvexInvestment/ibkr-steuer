@@ -2032,10 +2032,6 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                     reports.append(d_acct)
                     account_names.append(acct_label)
 
-            per_account_wht_pools = [
-                copy.deepcopy(r.get('kap_inv', {}).get('etf_by_isin', {}) or {})
-                for r in reports
-            ]
             merged = calculate_tax_report.merge_report_data(reports)
             if len(reports) == 1:
                 # merge_report_data gibt bei Einzelkonto das Original zurueck —
@@ -2057,7 +2053,6 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
             'reports': reports,
             'account_names': account_names,
             'merged': merged,
-            'per_account_wht_pools': per_account_wht_pools,
             'accounts_skipped': accounts_skipped,
             'multi_stmt_files': multi_stmt_files,
             'quarterly_infos': quarterly_infos,
@@ -2109,9 +2104,11 @@ if not _cache_hit:
 _payload = _snapshot['payload']
 d = _payload['merged']
 reports = _payload['reports']
+if _dom['etf_overrides']:
+    reports = [ui_model.confirm_funds(r, _dom['etf_overrides']) for r in reports]
+    d = calculate_tax_report.merge_report_data(reports)
 account_names = _payload['account_names']
 n_accounts = _payload['n_accounts']
-per_account_wht_pools = _payload['per_account_wht_pools']
 steuerjahr = d.get('tax_year', 2025)
 created_at = _snapshot['computed_at']
 
@@ -2281,26 +2278,19 @@ _vm_context = {
     'plausibility_mismatch': bool(plaus) and not plaus['all_match'],
 }
 vm = ui_model.build_view_model(
-    d, per_account_wht_pools,
+    d,
     {
         'preview': _dom.setdefault('preview', {}),
         'toggles': _dom['toggles'],
         'etf_overrides': _dom['etf_overrides'],
-        'dba_beta_enabled': _dom['toggles'].get('dba_beta', False),
     },
     _vm_context,
 )
 final = vm['final']
 preview = vm['preview']
-per_account_finals = ui_model.build_per_account_finals(
-    reports,
-    per_account_wht_pools,
-    {
-        'toggles': _dom['toggles'],
-        'etf_overrides': _dom['etf_overrides'],
-        'dba_beta_enabled': _dom['toggles'].get('dba_beta', False),
-    },
-) if n_accounts > 1 else []
+per_account_finals = (
+    ui_model.build_per_account_finals(reports, _dom['toggles'])
+    if n_accounts > 1 else [])
 toggles = vm['toggles']
 audit = d.get('audit', {}) or {}
 
@@ -2468,9 +2458,9 @@ with _toggle_slot:
 
 # ── Gemeinsame Ableitungen fuer die Renderer (nur Lesezugriff auf vm/d) ──────
 
-kap_inv = vm['kap_inv']
-etf_by_isin = vm['etf_by_isin']
-has_etf_data = vm['has_etf_data']
+kap_inv = d['kap_inv']
+etf_by_isin = kap_inv['etf_by_isin']
+has_etf_data = bool(etf_by_isin)
 kap_inv_form = vm['kap_inv_form']
 no_invstg_summary = vm['no_invstg_summary']
 partnership_summary = vm['partnership_summary']
@@ -2481,7 +2471,7 @@ invstg_aktiv = toggles['invstg']
 tageskurs_aktiv = toggles['tageskurs']
 zuflussprinzip_aktiv = toggles['zufluss']
 de_kest_variante_b = toggles['variante_b']
-dba_wht_beta_enabled = vm['dba_beta_enabled']
+dba_wht_beta_enabled = toggles['dba_beta']
 
 cross_year_premium = audit.get('cross_year_premium_eur', 0)
 cross_year_by_year = audit.get('cross_year_by_year', {})
@@ -2522,8 +2512,6 @@ tk_gain_adj = d.get('fx_corr_gain_adj', {}) or {}
 tk_loss_adj = d.get('fx_corr_loss_adj', {}) or {}
 tageskurs_kapinv_corr = final.get('tageskurs_kapinv_corr', 0)
 tageskurs_kapinv_corr_raw = final.get('tageskurs_kapinv_corr_raw', 0)
-adj_cross = final.get('adj_cross', 0)
-adj_prior_close = final.get('adj_prior_close', 0)
 
 fx_results = d.get('fx_results', {}) or {}
 fx_total_gain = d.get('fx_total_gain', 0)
@@ -2550,7 +2538,7 @@ if topf2_cats:
         ),
         # An: Vorjahres-Prämien aus Andienungen heraus. Aus: die vom Core
         # abgezogene Prämie glattgestellter Vorjahres-Shorts zurück.
-        zufluss_adjustment=(adj_prior_close - adj_cross),
+        zufluss_adjustment=final['zufluss_shift'],
     )
 
 prueffall_notices = [
@@ -3611,8 +3599,8 @@ def _render_etf_confirmation_widgets():
     ueberleben Bestaetigungen jeden Bereichswechsel (Streamlit loescht den
     State nicht gerenderter Widgets).
     """
-    raw_kap_inv = d.get('kap_inv', {}) or {}
-    etf_unknown = raw_kap_inv.get('etf_unknown_isins', []) or []
+    # Aus dem unveränderten Report: Bestätigte Fonds bleiben änderbar.
+    etf_unknown = _payload['merged']['kap_inv']['etf_unknown_isins']
     if not etf_unknown:
         return
     st.markdown(notice_html({
@@ -3805,19 +3793,8 @@ def render_kap_inv():
         for info in etf_by_isin.values()
     )
     if has_wht_activity:
-        compare_pools = []
-        for pool in per_account_wht_pools or [etf_by_isin]:
-            pool_copy = copy.deepcopy(pool)
-            for isin, entry in pool_copy.items():
-                merged_entry = etf_by_isin.get(isin)
-                if merged_entry:
-                    entry['tfs_rate'] = merged_entry.get(
-                        'tfs_rate', entry.get('tfs_rate'))
-                    entry['classification'] = merged_entry.get(
-                        'classification', entry.get('classification'))
-            compare_pools.append(pool_copy)
         mode_compare = calculate_tax_report.compare_kap_inv_wht_modes(
-            compare_pools)
+            [r['kap_inv']['etf_by_isin'] for r in reports])
         wht_mode_diff = mode_compare['difference_eur']
         compare_table = (
             "| Fonds-QSt in Zeile 41 | Betrag |\n"
@@ -3874,7 +3851,7 @@ def render_kap_inv():
             wht_metric_html,
         ), unsafe_allow_html=True)
 
-    wht_review_items = vm['wht_review_items'] or []
+    wht_review_items = kap_inv['wht_review_items']
     if dba_wht_beta_enabled and wht_review_items:
         unverified_sum = sum(
             e.get('creditable_tax_eur', 0) for e in wht_review_items
@@ -4606,8 +4583,7 @@ def _render_stillhalter_zufluss():
 
     # Beide Vorjahres-Quellen nach Verkaufsjahr; die Summe entspricht genau
     # dem, was final aus dem Steuerjahr herausnimmt.
-    prior_removed = (final.get('adj_cross', 0) + (
-        prior_zufluss_correction if prior_zufluss_correction > 0 else 0))
+    prior_removed = cross_year_premium + max(prior_zufluss_correction, 0)
     if zuflussprinzip_aktiv and cross_year_by_year and abs(prior_removed) > 0.005:
         with st.expander("Vorjahres-Prämien nach Verkaufsjahr", expanded=False):
             st.caption(
