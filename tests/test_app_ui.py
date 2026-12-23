@@ -17,6 +17,7 @@ import ast
 import os
 import re
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -651,34 +652,61 @@ def test_quarterly_fx_fills_reach_final_values():
     assert at.session_state['snapshot']['schema_version'] == ui_model.SCHEMA_VERSION
 
 
-def test_mixed_valid_and_non_flex_xml_is_a_hard_error():
-    dataset = make_dataset([
-        ("valid.xml", make_xml()),
-        ("not-flex.xml", "<?xml version='1.0'?><root><value>42</value></root>"),
-    ])
-    at = run_app(dataset)
-    assert_no_exception(at, "gemischter Upload")
-    rendered = all_markdown(at)
-    assert "Ungültige Upload-Datei(en)" in rendered
-    assert "not-flex.xml" in rendered
-    assert 'snapshot' not in at.session_state, \
-        "Keine ausgewählte XML darf still aus dem Steuerreport fallen"
-
-
-def test_incomplete_flex_query_is_a_plain_error_without_snapshot():
-    """F3a: fehlen symbol/conid/underlyingSymbol, lehnt die Extraktion den
-    Export ab. Die App zeigt das als Nutzerfehler, nicht als Absturz."""
-    reduced = SYNTHETIC_BODY.replace(' symbol="AAPL"', '').replace(
+def test_unusable_uploads_name_file_and_remedy():
+    """Jede ausgewählte XML muss verwendbar sein, sonst fehlte ein Teil still
+    im Steuerreport. Die Meldung nennt die Datei und die Lösung."""
+    valid = make_xml()
+    start = valid.index('    <FlexStatement')
+    end = valid.index('  </FlexStatements>')
+    two_accounts = valid[:end] + valid[start:end].replace(
+        'U123', 'U999') + valid[end:]
+    # F3a: symbol/conid nicht in der Flex Query ausgewählt.
+    reduced = make_xml(body=SYNTHETIC_BODY.replace(' symbol="AAPL"', '').replace(
         ' symbol="FAKE"', '').replace(' conid="1"', '').replace(
-        ' conid="2"', '')
-    at = run_app(make_dataset([("reduced.xml", make_xml(body=reduced))]))
-    assert_no_exception(at, "unvollständige Flex Query")
-    rendered = all_markdown(at)
-    assert "Berechnung nicht möglich" in rendered
-    assert "Flex Query unvollständig" in rendered
-    assert "Symbol, Conid" in rendered
-    assert "(reduced.xml)" in rendered, "Meldung nennt den Originalnamen"
-    assert 'snapshot' not in at.session_state
+        ' conid="2"', ''))
+    cases = {
+        "kein Export, kaputte Datei": (
+            [("valid.xml", valid),
+             ("not-flex.xml", "<?xml version='1.0'?><root><value>42</value></root>"),
+             ("broken.xml", valid[:-40])],
+            ["not-flex.xml ist kein Flex-Query-Export von IBKR",
+             "Activity Flex Query im Format XML",
+             "broken.xml ist keine lesbare XML-Datei",
+             "Query neu ausführen"]),
+        "mehrere Konten in einer Datei": (
+            [("two-accounts.xml", two_accounts)],
+            ["two-accounts.xml enthält mehrere Konten (U123, U999)",
+             "pro Konto eine eigene Flex Query"]),
+        "fehlende Felder": (
+            [("reduced.xml", reduced)],
+            ["Flex Query unvollständig (reduced.xml)", "Symbol, Conid",
+             "alle Felder auswählen"]),
+        "Überlappung": (
+            [("anderes-konto.xml", make_xml(account="U001")),
+             ("h1.xml", make_xml(to_date="2025-06-30")),
+             ("h2.xml", make_xml(from_date="2025-04-01"))],
+            ["Überlappende Berichtszeiträume: h1.xml "
+             "(2025-01-01 bis 2025-06-30) und h2.xml",
+             "ohne Überschneidung hochladen"]),
+        "kein Zeitraum": (
+            [("offen.xml", make_xml(to_date=""))],
+            ["offen.xml hat keinen gültigen Berichtszeitraum",
+             "festen Zeitraum und das Datumsformat yyyy-MM-dd"]),
+        "Basiswährung unbekannt": (
+            [("ohne-konto.xml", make_xml(body="<StmtFunds />").replace(
+                'currency="EUR" />', '/>'))],
+            ["Basiswährung nicht bestimmbar (ohne-konto.xml)",
+             "Account Information"]),
+    }
+    for label, (files, expected) in cases.items():
+        with patch('calculate_tax_report.calculate_tax') as calculate:
+            at = run_app(make_dataset(files))
+        assert not calculate.called, (label, 'vor der Meldung gerechnet')
+        assert_no_exception(at, label)
+        rendered = all_markdown(at)
+        for text in ["Berechnung nicht möglich", *expected]:
+            assert text in rendered, (label, text)
+        assert 'snapshot' not in at.session_state, label
 
 
 def test_anonymous_fills_reach_ui_and_exports():
@@ -713,35 +741,6 @@ def test_anonymous_fills_reach_ui_and_exports():
                if isinstance(row[1], str) and row[1].startswith('Zeile 26'))
     assert round(z26[2], 2) == -355.98
     assert exports['n_details'] == 3
-
-
-def test_multi_statement_xml_is_a_hard_error():
-    xml = make_xml()
-    start = xml.index('    <FlexStatement')
-    end = xml.index('  </FlexStatements>')
-    second_statement = xml[start:end].replace('U123', 'U999')
-    multi_xml = xml.replace('count="1"', 'count="2"', 1).replace(
-        '  </FlexStatements>', second_statement + '  </FlexStatements>', 1)
-
-    at = run_app(make_dataset([("two-accounts.xml", multi_xml)]))
-    assert_no_exception(at, "Multi-Statement-Upload")
-    rendered = all_markdown(at)
-    assert "Mehrere Konten innerhalb derselben XML" in rendered
-    assert "U123, U999" in rendered
-    assert 'snapshot' not in at.session_state, \
-        "Ein Teilreport aus nur dem ersten FlexStatement ist unzulässig"
-
-
-def test_overlapping_periods_are_a_hard_error():
-    xml_h1 = make_xml(from_date="2025-01-01", to_date="2025-06-30")
-    xml_h2 = make_xml(from_date="2025-04-01", to_date="2025-12-31")
-    dataset = make_dataset([("h1.xml", xml_h1), ("h2.xml", xml_h2)])
-    at = run_app(dataset)
-    assert_no_exception(at, "Ueberlappung")
-    rendered = all_markdown(at)
-    assert "Überlappende Berichtszeiträume" in rendered
-    assert 'snapshot' not in at.session_state, \
-        "Ueberlappende Zeitraeume duerfen keinen Snapshot committen"
 
 
 def make_usd_xml(account, with_account_info):

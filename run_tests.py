@@ -11,39 +11,16 @@ Usage:
     python run_tests.py                 # Audit-Szenarien und alle Dateien in tests/
     python run_tests.py test_dedupe     # nur diese Testdatei(en)
 """
-import glob, importlib, json, os, subprocess, sys, tempfile, unittest
+import glob, importlib, json, os, sys, tempfile, unittest
 
 SCENARIOS = {
-    "audit1_haupt": {
-        "source": "test_data/audit1_2024.xml",
-        "extract": [
-            "extract_ibkr_data.py", "test_data/audit1_2024.xml", "{out}",
-            "--history", "test_data/audit1_2023_history.xml",
-        ],
-    },
-    "audit1_zusatz": {
-        "source": "test_data/audit1_2024_zusatzkonto.xml",
-        "extract": [
-            "extract_ibkr_data.py", "test_data/audit1_2024_zusatzkonto.xml", "{out}",
-        ],
-    },
-    "audit2": {
-        "source": "test_data/audit2_2022.xml",
-        "extract": [
-            "extract_ibkr_data.py", "test_data/audit2_2022.xml", "{out}",
-            "--history", "test_data/audit2_2021.xml",
-        ],
-    },
+    "audit1_haupt": ["audit1_2024.xml", "audit1_2023_history.xml"],
+    "audit1_zusatz": ["audit1_2024_zusatzkonto.xml"],
+    "audit2": ["audit2_2022.xml", "audit2_2021.xml"],
     # Echte franzoesische Finanztransaktionssteuer als Tagesaggregat ueber
     # zwei Kauf-Fills derselben Sekunde, Verkauf am Folgetag in zwei Fills
     # derselben Sekunde mit vollstaendigen CLOSED_LOTs (Issue #89).
-    "ftt_tagesaggregat_2024": {
-        "source": "test_data/ftt_tagesaggregat_2024.xml",
-        "extract": [
-            "extract_ibkr_data.py", "test_data/ftt_tagesaggregat_2024.xml",
-            "{out}",
-        ],
-    },
+    "ftt_tagesaggregat_2024": ["ftt_tagesaggregat_2024.xml"],
 }
 
 FIELDS = ['zeile_19', 'zeile_20', 'zeile_22', 'zeile_23', 'zeile_41',
@@ -215,35 +192,28 @@ def run_audit_scenarios(audit_path):
         expectations = json.load(f)
 
     from calculate_tax_report import calculate_tax
+    from extract_ibkr_data import FlexExportError, extract, read_export
 
     passed = 0
     failed = 0
     skipped = 0
 
-    for name, scenario in SCENARIOS.items():
+    for name, files in SCENARIOS.items():
         exp = expectations.get(name)
         if not exp:
             continue
 
-        # Check if source files exist
-        src_file = scenario['source']
-        if not os.path.exists(src_file):
+        files = [os.path.join('test_data', file) for file in files]
+        if not all(map(os.path.exists, files)):
             print(f"  SKIP  {name:20s} ({exp['description']}) — Datei nicht vorhanden")
             skipped += 1
             continue
 
-        # Extract
         with tempfile.TemporaryDirectory(prefix=f'test_{name}_') as out_dir:
-            cmd = [
-                sys.executable,
-                *(arg.format(out=out_dir) for arg in scenario['extract']),
-            ]
-            completed = subprocess.run(
-                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            if completed.returncode != 0:
-                print(f"  FAIL  {name:20s} ({exp['description']}) — Extraktion fehlgeschlagen")
+            try:
+                extract(map(read_export, files), out_dir)
+            except FlexExportError as exc:
+                print(f"  FAIL  {name:20s} ({exp['description']}) — {exc}")
                 failed += 1
                 continue
 

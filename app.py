@@ -41,7 +41,6 @@ from etf_classification import (
     get_etf_info,
     is_anlage_so,
 )
-from ibkr_dates import is_supported_ibkr_date, normalize_ibkr_date
 
 st.set_page_config(
     page_title="IBKR Steuerbericht",
@@ -1219,112 +1218,45 @@ def build_tax_result_summary_html(
     </div>
     """
 
-def classify_xmls(xml_files):
-    """Parse XMLs to extract accountId and date range, group by account.
-    Returns accounts, multi-statement files and invalid XML diagnostics.
+def classify_xmls(files):
+    """Exports of the upload per account, the latest one (tax year) last.
 
-    Latest XML per account = tax year, older = history.  Every selected file
-    must be an IBKR Flex export; callers fail closed when a file is invalid or
-    bundles several FlexStatements, because either case would otherwise create
-    a plausible-looking partial tax report.
+    Every selected file must be usable; otherwise a plausible-looking partial
+    report would result.
     """
-    import xml.etree.ElementTree as ET
-    accounts = {}
-    multi_stmt_files = []
-    invalid_files = []
-    for xml_file in xml_files:
+    accounts, errors = {}, []
+    for file in files:
         try:
-            content = xml_file.getvalue()
-            root = ET.fromstring(content)
-            all_stmts = root.findall('.//FlexStatement')
-            if not all_stmts:
-                invalid_files.append({
-                    'name': xml_file.name,
-                    'reason': 'kein FlexStatement gefunden',
-                })
-                continue
-            if len(all_stmts) > 1:
-                multi_stmt_files.append({
-                    'name': xml_file.name,
-                    'account_ids': [s.get('accountId', '?') for s in all_stmts],
-                })
-                continue
-            stmt = all_stmts[0]
-            acct = stmt.find('.//AccountInformation')
-            account_id = stmt.get('accountId', 'unknown')
-            raw_from_date = stmt.get('fromDate', '')
-            raw_to_date = stmt.get('toDate', '')
-            invalid_period_fields = [
-                field for field, value in (
-                    ('fromDate', raw_from_date), ('toDate', raw_to_date)
-                )
-                if not value.strip() or not is_supported_ibkr_date(value)
-            ]
-            if invalid_period_fields:
-                invalid_files.append({
-                    'name': xml_file.name,
-                    'reason': (
-                        'fehlendes oder nicht unterstütztes Datumsformat in '
-                        + ', '.join(invalid_period_fields)
-                    ),
-                })
-                continue
-            if normalize_ibkr_date(raw_from_date) > normalize_ibkr_date(raw_to_date):
-                invalid_files.append({
-                    'name': xml_file.name,
-                    'reason': 'fromDate liegt nach toDate',
-                })
-                continue
-            # Same base currency as the extraction: AccountInformation,
-            # otherwise derived from the bookings. If it cannot be
-            # determined, the extraction rejects the file with its message.
-            try:
-                currency = extract_ibkr_data.account_info_from_root(
-                    root, xml_file.name)['currency']
-            except extract_ibkr_data.FlexExportError:
-                currency = ''
-            entry = {
-                'file': xml_file,
-                'from_date': normalize_ibkr_date(raw_from_date),
-                'to_date': normalize_ibkr_date(raw_to_date),
-                'name': xml_file.name,
-                'account_name': acct.get('name', '') if acct is not None else '',
-                'opened': acct.get('dateOpened', '') if acct is not None else '',
-                'funded': acct.get('dateFunded', '') if acct is not None else '',
-                'closed': acct.get('dateClosed', '') if acct is not None else '',
-                'currency': currency,
-                'open_options': extract_ibkr_data.extract_open_options(stmt),
-                'short_sales': extract_ibkr_data.extract_option_short_sales(stmt),
-                # USD/EUR-Kurse der Vorschau (USD-Basis) und Kurspool für
-                # andere Konten derselben Basiswährung (_run_compute).
-                'rates': extract_ibkr_data.extract_conversion_rates(stmt),
-                # Für Verkäufe in anderen Konten nach einem Depotübertrag.
-                'put_assignments':
-                    extract_ibkr_data.extract_put_assignment_purchases(stmt),
-            }
-            accounts.setdefault(account_id, []).append(entry)
-        except Exception as exc:
-            invalid_files.append({
-                'name': xml_file.name,
-                'reason': f'XML nicht lesbar: {exc}',
-            })
-    # Sort each account's XMLs by to_date (latest = tax year)
-    for account_id in accounts:
-        accounts[account_id].sort(key=lambda x: x['to_date'])
-    # Detect quarterly mode: multiple XMLs for same account, all within the same year
-    for account_id in accounts:
-        xmls = accounts[account_id]
-        if len(xmls) > 1:
-            years = set()
-            for x in xmls:
-                if x['from_date']:
-                    years.add(x['from_date'][:4])
-                if x['to_date']:
-                    years.add(x['to_date'][:4])
-            if len(years) == 1:
-                for x in xmls:
-                    x['is_quarterly'] = True
-    return accounts, multi_stmt_files, invalid_files
+            export = extract_ibkr_data.read_export(
+                io.BytesIO(file['data']), file['name'])
+        except extract_ibkr_data.FlexExportError as exc:
+            errors.append(str(exc))
+            continue
+        stmt, info = export['stmt'], export['info']
+        accounts.setdefault(export['account_id'], []).append({
+            **export,
+            'account_name': info.get('name', ''),
+            'opened': info.get('dateOpened', ''),
+            'funded': info.get('dateFunded', ''),
+            'closed': info.get('dateClosed', ''),
+            'open_options': extract_ibkr_data.extract_open_options(stmt),
+            'short_sales': extract_ibkr_data.extract_option_short_sales(stmt),
+            # USD/EUR-Kurse der Vorschau (USD-Basis) und Kurspool für
+            # andere Konten derselben Basiswährung (_run_compute).
+            'rates': extract_ibkr_data.extract_conversion_rates(stmt),
+            # Für Verkäufe in anderen Konten nach einem Depotübertrag.
+            'put_assignments':
+                extract_ibkr_data.extract_put_assignment_purchases(stmt),
+        })
+    for account_id, exports in accounts.items():
+        try:
+            accounts[account_id] = extract_ibkr_data.order_exports(exports)
+        except extract_ibkr_data.FlexExportError as exc:
+            errors.append(str(exc))
+    if errors:
+        raise UploadValidationError('\n\n'.join(errors))
+    return accounts
+
 
 def render_classification_catalog(
         catalog_rows, key_prefix, show_filters=True, offer_download=False):
@@ -1478,21 +1410,6 @@ def render_classification_catalog(
 
 
 # ── Upload-Snapshot ──────────────────────────────────────────────────────────
-
-class _MemUpload:
-    """Minimales File-Objekt ueber gesnapshotteten Bytes (classify_xmls und
-    die Extraktion arbeiten nur mit .name/.getvalue()/.getbuffer())."""
-
-    def __init__(self, name, data):
-        self.name = name
-        self._data = data
-
-    def getvalue(self):
-        return self._data
-
-    def getbuffer(self):
-        return self._data
-
 
 def _upload_widget_keys(scope):
     """Separate widget identities for start screen and persistent sidebar.
@@ -1852,52 +1769,11 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
     Allowlist-Zusammenfassung."""
     started = time.time()
     logbuf = io.StringIO()
-    mem_files = [_MemUpload(f['name'], f['data']) for f in dataset['files']]
 
     with ui_model.REDIRECT_LOCK:
         with contextlib.redirect_stdout(logbuf), \
                 contextlib.redirect_stderr(logbuf):
-            accounts, multi_stmt_files, invalid_files = classify_xmls(mem_files)
-            if invalid_files:
-                details = "; ".join(
-                    f"{item['name']}: {item['reason']}"
-                    for item in invalid_files
-                )
-                raise UploadValidationError(
-                    "Ungültige Upload-Datei(en). Jede ausgewählte XML muss "
-                    f"ein IBKR-Flex-Query-Export sein: {details}."
-                )
-            if multi_stmt_files:
-                details = "; ".join(
-                    f"{item['name']} ({', '.join(item['account_ids'])})"
-                    for item in multi_stmt_files
-                )
-                raise UploadValidationError(
-                    "Mehrere Konten innerhalb derselben XML werden nicht "
-                    f"teilweise verarbeitet: {details}. Bitte pro Konto eine "
-                    "eigene Flex Query exportieren und alle Dateien gemeinsam "
-                    "hochladen."
-                )
-            if not accounts:
-                raise UploadValidationError(
-                    "Keine der Dateien enthält ein lesbares FlexStatement."
-                )
-
-            overlaps = ui_model.find_period_overlaps(accounts)
-            if overlaps:
-                lines = "; ".join(
-                    f"Konto {o['account_id']} ({o['year']}): "
-                    f"{o['files'][0]} und {o['files'][1]} überschneiden sich "
-                    f"({o['periods'][0]} / {o['periods'][1]})"
-                    for o in overlaps
-                )
-                raise UploadValidationError(
-                    "Überlappende Berichtszeiträume desselben Kontos im "
-                    f"selben Jahr: {lines}. Der Quartalsmodus akzeptiert nur "
-                    "disjunkte Zeiträume, sonst würden Ergebnisse doppelt "
-                    "gezählt. Bitte die Exporte korrigieren."
-                )
-
+            accounts = classify_xmls(dataset['files'])
             all_to_dates = [x['to_date'] for xs in accounts.values() for x in xs]
             global_tax_year = max(all_to_dates)[:4]
 
@@ -1919,7 +1795,7 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
             if len(accounts_to_process) > 1:
                 currencies = {
                     xs[-1]['currency'] for xs in accounts_to_process.values()
-                } - {''}
+                }
                 if len(currencies) > 1:
                     raise UploadValidationError(
                         "Unterschiedliche Basiswährungen erkannt: "
@@ -1936,15 +1812,13 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
             quarterly_infos = []
             for acct_id, xmls in sorted(accounts_to_process.items()):
                 main_xml = xmls[-1]
-                history_xmls = xmls[:-1]
-                is_quarterly = (
-                    all(x.get('is_quarterly') for x in xmls) and len(xmls) > 1
-                )
+                years = {x[field][:4] for x in xmls
+                         for field in ('from_date', 'to_date')}
                 acct_label = main_xml['account_name'] or acct_id
-                if is_quarterly:
+                if len(xmls) > 1 and len(years) == 1:
                     periods = [
                         f"{x['from_date'][5:7]}-{x['to_date'][5:7]}"
-                        for x in xmls if x['from_date'] and x['to_date']
+                        for x in xmls
                     ]
                     quarterly_infos.append({
                         'account': acct_label,
@@ -1959,57 +1833,19 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                         with open(csv_report_path, "wb") as fh:
                             fh.write(csv_entry['data'])
 
-                    def _materialize(folder, entry):
-                        # Eigener Unterordner je Datei: Fehlermeldungen der
-                        # Extraktion nennen so den Originalnamen des Uploads,
-                        # ohne dass gleichnamige Dateien kollidieren.
-                        folder = os.path.join(tmp, folder)
-                        os.makedirs(folder, exist_ok=True)
-                        name = os.path.basename(entry.get('name') or '')
-                        if name in ('', '.', '..'):
-                            name = 'upload.xml'
-                        path = os.path.join(folder, name)
-                        with open(path, "wb") as fh:
-                            fh.write(entry['file'].getbuffer())
-                        return path
-
-                    if is_quarterly:
-                        xml_paths = [
-                            _materialize(f"quarter_{i}", qxml)
-                            for i, qxml in enumerate(xmls)
-                        ]
-                        extract_ibkr_data.extract_quarterly_xmls(xml_paths, tmp)
-                    else:
-                        xml_path = _materialize("input", main_xml)
-                        history_paths = [
-                            _materialize(f"history_{i}", hxml)
-                            for i, hxml in enumerate(history_xmls)
-                        ]
-                        if history_paths:
-                            extract_ibkr_data.extract_fx_multi_xml(
-                                sorted(history_paths) + [xml_path], tmp
-                            )
-                        else:
-                            extract_ibkr_data.parse_ibkr_xml(xml_path, tmp)
-
-                    # IBKRs ConversionRates sind in jedem Export derselben
-                    # Basiswährung dieselben Tageskurse. Tage, die diesem
-                    # Konto fehlen, kommen aus allen hochgeladenen Dateien,
-                    # auch aus Konten außerhalb des Steuerjahres: Eine per
-                    # Depotübertrag gekommene Position behält ihren Kauftag,
-                    # dessen Kurs nur der Export des abgebenden Kontos hat.
-                    extract_ibkr_data.supplement_conversion_rates(tmp, [
-                        row for xs in accounts.values() for x in xs
-                        if x['currency'] == main_xml['currency']
-                        for row in x['rates']
-                    ])
-                    # Angediente Aktien der übrigen Konten: Nach einem Übertrag
-                    # hierher steckt ihre Prämie noch in der Kostenbasis.
-                    extract_ibkr_data.write_other_account_put_assignments(tmp, [
-                        row for other_id, xs in accounts.items()
-                        if other_id != acct_id
-                        for x in xs for row in x['put_assignments']
-                    ])
+                    # Kurstage und angediente Aktien, die diesem Konto fehlen
+                    # (Depotübertrag), liefern die übrigen Exporte des Uploads,
+                    # auch die von Konten außerhalb des Steuerjahres.
+                    extract_ibkr_data.extract(
+                        xmls, tmp,
+                        other_rates=[
+                            row for xs in accounts.values() for x in xs
+                            if x['currency'] == main_xml['currency']
+                            for row in x['rates']],
+                        other_put_assignments=[
+                            row for other_id, xs in accounts.items()
+                            if other_id != acct_id
+                            for x in xs for row in x['put_assignments']])
 
                     d_acct = calculate_tax_report.calculate_tax(
                         tmp,
@@ -2054,7 +1890,6 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
             'account_names': account_names,
             'merged': merged,
             'accounts_skipped': accounts_skipped,
-            'multi_stmt_files': multi_stmt_files,
             'quarterly_infos': quarterly_infos,
             'csv_enabled': csv_enabled,
             'csv_present': csv_entry is not None,
@@ -2269,7 +2104,6 @@ plaus = build_plausibility(d, _eff_toggles)
 _vm_context = {
     'input_key': _requested_key,
     'preview': _payload['preview'],
-    'multi_stmt_files': _payload['multi_stmt_files'],
     'accounts_skipped': _payload['accounts_skipped'],
     'dropped_duplicates': _dataset.get('dropped_duplicates', []),
     'csv_disabled_multi_account': (
@@ -5072,10 +4906,10 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 
 | XML-Sektion | Inhalt | Filter |
 |---|---|---|
-| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid` und bei Optionen `underlyingSymbol`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts) |
-| `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Bei einer einzelnen XML-Datei vollständig übernommen; Split-/Quartals-XMLs werden bereits beim Merge dedupliziert. Die Berechnung dedupliziert anschließend nochmals defensiv (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
+| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts) |
+| `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Vollständig übernommen; die Berechnung zählt jede Buchung einmal (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
 | `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
-| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
+| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
 | `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION`; rechnet IBKR dort in US-Dollar, nur Währungsprüfung, kein Steuerwert |
 | `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |
 | `<ConversionRates>` | IBKR-Tageskurse je Währung (Flex Query: General Configuration, „Include Currency Rates?“) | Kursquelle der Tageskurs-Methode, auch für andere hochgeladene Konten derselben Basiswährung; bei USD-Basis Ergänzung der USD/EUR-Kurse |
@@ -5084,7 +4918,7 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 | `<AccountInformation>` | Basiswährung (`currency`), Kontotyp, Eröffnungs-, Einzahlungs- und Schließungsdatum | Einzelner Eintrag; fehlt die Sektion, wird die Basiswährung aus den Kontostandszeilen der Buchungen abgeleitet, sonst bricht die Verarbeitung mit einer Fehlermeldung ab. Die Kontodaten begrenzen den Zeitraum, den ein Teiljahr abdecken muss |
 | `<FlexStatement>` | Berichtszeitraum → Steuerjahr aus `toDate` | Automatisch erkannt, auch ohne `<AccountInformation>`. Ein Zeitraum über zwei Kalenderjahre wird nur angenommen, wenn vor dem letzten Jahr nichts gebucht ist, sonst je Kalenderjahr eine eigene XML. Endet der Export vor dem 31.12. oder fehlen Zeiträume, gilt das Jahr als Teiljahr (Steuervorschau, vorläufige Exporte) |
 
-**Multi-XML (Vorjahre):** Trades aus allen XMLs werden in eine gemeinsame `trades.csv` zusammengeführt (für Stillhalter-Matching über Jahresgrenzen). Kapitalmaßnahmen aus Vorjahres-XMLs werden ebenfalls übernommen, damit ein Split nach einer Vorjahres-Andienung erkannt wird; fehlt die Sektion in einem Vorjahres-XML, gilt sie für den Hinweis als fehlend. Optionsüberträge (`<Transfers>`) aus Vorjahres-XMLs werden ebenso übernommen: Ein im Vorjahr übertragener Short, der im Steuerjahr geschlossen wird, braucht seinen Übertrag als Beleg. FX-Kontobewegungen werden chronologisch gemergt; als Duplikat gilt dabei eine Zeile, bei der alle sechs Schlüsselfelder übereinstimmen: Währung, Datum, `transactionID`, Buchungstext, Betrag und Saldo. Ein Schlüssel allein aus `transactionID` wäre falsch: IBKR vergibt dieselbe ID für jede Folgebuchung derselben Position, etwa für alle täglichen Abrechnungen eines Futures. Hat ein Vorjahres-XML eine andere Basiswährung als das Steuerjahr (Wechsel zwischen EUR und USD), rechnet IBKRs `fxRateToBase` seiner Zeilen in die Basiswährung des Vorjahres um. Das Tool rechnet diese Zeilen deshalb mit der Basiswährung ihrer eigenen Datei um: Eine Vorjahres-Stillhalterprämie wird so im Steuerjahr mit dem Kurs des Verkaufsjahres abgezogen. Enthält ein USD-Vorjahr keine Wechselkurse, bricht die Berechnung mit einem Hinweis ab, sobald eine solche Prämie umgerechnet werden muss; USD wird nie 1:1 als EUR angesetzt. Die FX-Kontobewegungen eines solchen Vorjahres beschreiben Salden in einer anderen Basiswährung und gehen nicht in die FIFO-Näherung ein; sie rechnet dann wie ohne Vorjahres-XML ab dem Anfangsbestand des Steuerjahres. Andere Basiswährungen als EUR und USD werden in Vorjahres-XMLs abgelehnt.
+**Mehrere XMLs eines Kontos:** Die Zeiträume dürfen sich nicht überschneiden, sonst bricht die Verarbeitung mit einer Fehlermeldung ab, weil Buchungen doppelt zählen würden. Trades aus allen XMLs werden in eine gemeinsame `trades.csv` zusammengeführt (für Stillhalter-Matching über Jahresgrenzen). Kapitalmaßnahmen aus Vorjahres-XMLs werden ebenfalls übernommen, damit ein Split nach einer Vorjahres-Andienung erkannt wird; fehlt die Sektion in einem Vorjahres-XML, gilt sie für den Hinweis als fehlend. Optionsüberträge (`<Transfers>`) aus Vorjahres-XMLs werden ebenso übernommen: Ein im Vorjahr übertragener Short, der im Steuerjahr geschlossen wird, braucht seinen Übertrag als Beleg. FX-Kontobewegungen aller XMLs werden chronologisch aneinandergereiht. Hat ein Vorjahres-XML eine andere Basiswährung als das Steuerjahr (Wechsel zwischen EUR und USD), rechnet IBKRs `fxRateToBase` seiner Zeilen in die Basiswährung des Vorjahres um. Das Tool rechnet diese Zeilen deshalb mit der Basiswährung ihrer eigenen Datei um: Eine Vorjahres-Stillhalterprämie wird so im Steuerjahr mit dem Kurs des Verkaufsjahres abgezogen. Enthält ein USD-Vorjahr keine Wechselkurse, bricht die Berechnung mit einem Hinweis ab, sobald eine solche Prämie umgerechnet werden muss; USD wird nie 1:1 als EUR angesetzt. Die FX-Kontobewegungen eines solchen Vorjahres beschreiben Salden in einer anderen Basiswährung und gehen nicht in die FIFO-Näherung ein; sie rechnet dann wie ohne Vorjahres-XML ab dem Anfangsbestand des Steuerjahres. Andere Basiswährungen als EUR und USD werden in Vorjahres-XMLs abgelehnt.
 
 ---
 
@@ -5094,8 +4928,8 @@ IBKR liefert in einigen Sektionen Duplikate:
 
 | Quelle | Duplikat-Ursache | Deduplizierungs-Schlüssel |
 |---|---|---|
-| **Trades** | Wiederholte Zeilen derselben Ausführung, etwa aus überlappenden Exporten | Nur eine nichtleere `tradeID` gilt als Wiederholung. Ausführungen ohne `tradeID` bleiben alle erhalten, auch bei gleichen Attributen, weil gleiche Werte keinen doppelten Fill belegen. Wiederholungen über mehrere Dateien erkennt bereits die Zusammenführung in Schritt 1 |
-| **StmtFunds** | Mehrfachansichten und überlappende Exporte können dieselbe Buchung wiederholen | `(transactionID, activityDescription)`. Der Buchungstext gehört zum Schlüssel, weil IBKR unter einer `transactionID` mehrere verschiedene Vorgänge bündeln kann. Ohne `transactionID` wird die vollständige CSV-Zeile verglichen |
+| **Trades** | Wiederholte Zeilen derselben Ausführung | Nur eine nichtleere `tradeID` gilt als Wiederholung. Ausführungen ohne `tradeID` bleiben alle erhalten, auch bei gleichen Attributen, weil gleiche Werte keinen doppelten Fill belegen |
+| **StmtFunds** | IBKR zeigt dieselbe Buchung je Basiswährung und je Handelswährung | `(transactionID, activityDescription)`. Der Buchungstext gehört zum Schlüssel, weil IBKR unter einer `transactionID` mehrere verschiedene Vorgänge bündeln kann. Ohne `transactionID` wird die vollständige CSV-Zeile verglichen |
 
 ---
 

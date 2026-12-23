@@ -8605,7 +8605,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         print(f"  (i) Stillhalter {underlying}: Short aus Call-Andienung "
                               f"({open_short_shares:g} Stück) am Jahresende noch offen — "
                               f"Aktien-PnL unrealisiert, keine Korrektur nötig. Beim "
-                              f"Folgejahr-Lauf dieses XML per --history laden, damit die "
+                              f"Folgejahr-Lauf dieses XML mit einlesen, damit die "
                               f"Prämie dort nicht doppelt versteuert wird.")
                     if unresolved_shares > 0:
                         # Keine Evidenz in Lots ODER trades (Anomalie) → bisheriger
@@ -8737,7 +8737,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         print(f"  (!) WARNUNG: {len(stillhalter_unmatched)} Assignment(s) — der ursprüngliche Optionsverkauf "
               f"(ExchTrade SELL) wurde nicht gefunden. Vermutlich in einem Vorjahr eröffnet. "
               f"Ohne diesen kann die Stillhalterprämie nicht berechnet und von Topf 1 (Aktien) "
-              f"nach Topf 2 (Sonstiges) verschoben werden. Vorjahres-XMLs per --history laden.")
+              f"nach Topf 2 (Sonstiges) verschoben werden. Vorjahres-XMLs mit einlesen.")
 
     # --- Stillhalter-Zufluss: SELL-to-open Prämien (§11 EStG, BMF Rn. 25) ---
     # When a short option is SOLD to open, the premium is taxable income (Zufluss)

@@ -27,6 +27,7 @@ from calculate_tax_report import (
     _split_factor_between,
     calculate_tax,
 )
+from tests.helpers import extract, read_csv
 from ui_model import build_final_values, default_toggles
 
 
@@ -587,10 +588,8 @@ def test_tageskurs_restore_follows_lots_not_file_order():
 
 def test_history_corporate_actions_reach_the_split_index():
     """Andienung und Split im Vorjahr, Verkauf im Steuerjahr. Der Split steht
-    nur im Vorjahres-Export und muss über die Multi-XML-Extraktion ankommen.
+    nur im Vorjahres-Export und muss in der Berechnung ankommen.
     """
-    from extract_ibkr_data import extract_fx_multi_xml
-
     def xml(path, from_date, to_date, body):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -657,21 +656,13 @@ def test_history_corporate_actions_reach_the_split_index():
                  xml(os.path.join(tmp, "m.xml"), "2025-01-01", "2025-12-31",
                      main)]
         out = os.path.join(tmp, "out")
-        os.mkdir(out)
+        extract(paths, out)
         with contextlib.redirect_stdout(io.StringIO()):
-            extract_fx_multi_xml(paths, out)
-            extract_fx_multi_xml(paths + [paths[0]], out)  # Wiederholung
             report = calculate_tax(out)
-        with open(os.path.join(out, "corporate_actions.csv"),
-                  encoding="utf-8") as handle:
-            actions = list(csv.DictReader(handle))
-    assert len(actions) == 2, "Vorjahres-Split genau einmal übernommen"
     sale, = _stock_rows(report, "HXY")
     assert_close(sale["cost"], 6000, label="Basis zum Strike")
     assert_close(sale["fifoPnlRealized"], 1500, label="Aktien-PnL")
     assert _only_adjustment(report)["source"] == "cross_year"
-    print("  OK  Split im Vorjahres-Export erreicht die Berechnung "
-          "(Multi-XML-Extraktion)")
 
 
 # ---------------------------------------------------------------------------
@@ -847,8 +838,6 @@ def test_partial_year_exports_keep_split_chain_without_transaction_ids():
     dieselben Zeilen und dieselben Steuerwerte liefern."""
     from xml.sax.saxutils import quoteattr
 
-    from extract_ibkr_data import extract_quarterly_xmls, parse_ibkr_xml
-
     def element(tag, row):
         return f"<{tag} " + " ".join(
             f"{key}={quoteattr(str(value))}" for key, value in row.items()
@@ -888,35 +877,24 @@ def test_partial_year_exports_keep_split_chain_without_transaction_ids():
                  "CHN(US0000000012) SPLIT 3 FOR 1 (CHN, CHN CORP, "
                  "US0000000013)", "FI", ""))
 
-    def run(extract):
+    def run(*exports):
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "out")
-            os.mkdir(out)
+            extract([xml(os.path.join(tmp, f"{i}.xml"), *export)
+                     for i, export in enumerate(exports)], out)
             with contextlib.redirect_stdout(io.StringIO()):
-                extract(tmp, out)
                 report = calculate_tax(out)
-            with open(os.path.join(out, "corporate_actions.csv"),
-                      encoding="utf-8") as handle:
-                rows = sorted(
-                    (row["conid"], row["quantity"], row["levelOfDetail"],
-                     row["dateTime"]) for row in csv.DictReader(handle))
+            rows = sorted(
+                (row["conid"], row["quantity"], row["levelOfDetail"],
+                 row["dateTime"])
+                for row in read_csv(out, "corporate_actions.csv"))
         return report, rows
 
-    def annual(tmp, out):
-        parse_ibkr_xml(xml(os.path.join(tmp, "y.xml"), "2025-01-01",
-                           "2025-12-31", first_half + second_half, lots,
-                           actions), out)
-
-    def halves(tmp, out):
-        extract_quarterly_xmls([
-            xml(os.path.join(tmp, "h1.xml"), "2025-01-01", "2025-06-30",
-                first_half, [], actions),
-            xml(os.path.join(tmp, "h2.xml"), "2025-07-01", "2025-12-31",
-                second_half, lots, []),
-        ], out)
-
-    year_report, year_rows = run(annual)
-    half_report, half_rows = run(halves)
+    year_report, year_rows = run(
+        ("2025-01-01", "2025-12-31", first_half + second_half, lots, actions))
+    half_report, half_rows = run(
+        ("2025-01-01", "2025-06-30", first_half, [], actions),
+        ("2025-07-01", "2025-12-31", second_half, lots, []))
     assert len(year_rows) == 6, year_rows
     assert half_rows == year_rows, (half_rows, year_rows)
     for label, report in (("Jahr", year_report), ("Teiljahre", half_report)):

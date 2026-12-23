@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 37  # Unbekannte Prämie im Prüffall ist None statt 0.
+SCHEMA_VERSION = 38  # Berichtsfelder ohne Wirkung entfallen.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 17  # Unbekannte Prämienbeträge in Prüffällen.
+VIEW_SCHEMA_VERSION = 18  # Anzeigen ohne Wirkung auf Werte entfallen.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -188,37 +188,6 @@ def append_xml_uploads(existing, xml_entries):
     return update_upload_dataset(
         current, xml_entries=current_files + additions,
     )
-
-
-def find_period_overlaps(accounts):
-    """Detect overlapping reporting periods per account.
-
-    Compare complete intervals so a cross-year export cannot mask an
-    overlap with a partial year. Disjoint history files remain valid. A
-    period reaching back into the previous year counts from 1 January of
-    its end year: the extraction rejects it if it books anything earlier.
-    """
-    def start(x):
-        return max(x['from_date'], x['to_date'][:4] + '-01-01')
-
-    errors = []
-    for account_id, xmls in accounts.items():
-        ordered = sorted(
-            (x for x in xmls if x.get('from_date') and x.get('to_date')),
-            key=start,
-        )
-        for prev, cur in zip(ordered, ordered[1:]):
-            if start(cur) <= prev['to_date']:
-                errors.append({
-                    'account_id': account_id,
-                    'year': start(cur)[:4],
-                    'files': [prev.get('name', '?'), cur.get('name', '?')],
-                    'periods': [
-                        f"{prev['from_date']}..{prev['to_date']}",
-                        f"{cur['from_date']}..{cur['to_date']}",
-                    ],
-                })
-    return errors
 
 
 # ── Compute cache protocol ───────────────────────────────────────────────────
@@ -1109,8 +1078,8 @@ def collect_notices(report, context=None):
     """The complete notice inventory derived from a compute snapshot.
 
     ``context`` carries input diagnostics the report does not know about:
-    {'multi_stmt_files': [...], 'accounts_skipped': [...],
-     'dropped_duplicates': [...], 'csv_disabled_multi_account': bool,
+    {'accounts_skipped': [...], 'dropped_duplicates': [...],
+     'csv_disabled_multi_account': bool,
      'kap_inv_form': {...} or None, 'wht_review_items': [...],
      'dba_beta_enabled': bool, 'invstg_on': bool, 'tageskurs_on': bool,
      'zufluss_on': bool, 'plausibility_mismatch': bool}
@@ -1861,16 +1830,6 @@ def collect_notices(report, context=None):
             "werden; die Positionen werden konservativ als steuerpflichtig "
             "behandelt. Lösung: XML des Kaufjahres als Historie hochladen.",
             'anlage_so',
-        ))
-
-    for f in ctx.get('multi_stmt_files', []) or []:
-        notices.append(_notice(
-            'multi_statement_file', 'prueffall', 'normal',
-            'Mehrere Konten in einer Datei',
-            f"{f.get('name', '?')} enthält {len(f.get('account_ids', []))} "
-            f"Konten; nur das erste ({(f.get('account_ids') or ['?'])[0]}) "
-            "wird verarbeitet. Pro Konto eine eigene Flex Query exportieren.",
-            'prueffaelle',
         ))
 
     skipped = ctx.get('accounts_skipped', []) or []

@@ -28,13 +28,8 @@ from calculate_tax_report import (
     calculate_tax,
     merge_report_data,
 )
-from extract_ibkr_data import (
-    extract_fx_multi_xml,
-    extract_option_transfers_from_root,
-    extract_put_assignment_purchases,
-    merge_option_transfers,
-    parse_ibkr_xml,
-)
+from extract_ibkr_data import extract_put_assignment_purchases
+from tests.helpers import extract
 
 CONTRACT = dict(
     assetCategory='OPT', conid='777', symbol='XYZ   270319P00050000',
@@ -146,12 +141,8 @@ def compute(*xmls):
                 f.write(xml)
             paths.append(path)
         out = os.path.join(tmp, 'out')
-        os.mkdir(out)
+        extract(paths, out)
         with contextlib.redirect_stdout(io.StringIO()):
-            if len(paths) > 1:
-                extract_fx_multi_xml(paths, out)
-            else:
-                parse_ibkr_xml(paths[0], out)
             return calculate_tax(out)
 
 
@@ -179,13 +170,6 @@ def account_b(body='', end='2026-12-31', lots=1, cost='-499', **transfer_args):
 
 class Extraction(unittest.TestCase):
     def test_lot_rows_of_one_export_stay_separate(self):
-        root = ET.fromstring(statement('UB', '2026-01-01', '2026-12-31',
-                                       transfer('UB', 'UA', 'IN', lots=2)))
-        rows = extract_option_transfers_from_root(root)
-        self.assertEqual(len([r for r in rows if r['levelOfDetail'] == 'LOT']), 2)
-        # Zwei gleiche Lots eines Exports bleiben, derselbe Export doppelt nicht.
-        self.assertEqual(len(merge_option_transfers([rows])), 3)
-        self.assertEqual(len(merge_option_transfers([rows, rows])), 3)
         b = compute(statement('UB', '2026-01-01', '2026-12-31',
                               '<Trades></Trades>' + transfer('UB', 'UA', 'IN', lots=2)))
         self.assertEqual(sum(lot['quantity'] for lot in b['audit']['open_short_lots']), 2)

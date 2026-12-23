@@ -25,12 +25,11 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'tests'))
-import extract_ibkr_data
 import ui_model
 from calculate_tax_report import (
     calculate_fx_ledger_results, calculate_tax, fx_ledger_rate_lookup,
     merge_report_data)
+from tests.helpers import extract
 
 RATES = {'2026-01-01': 0.90, '2026-01-09': 0.80, '2026-02-10': 0.85,
          '2026-03-10': 0.88, '2026-04-10': 0.92, '2026-05-11': 0.95,
@@ -85,8 +84,8 @@ def prior(base='EUR', end=None):
                      ('2025-01-01', '2025-12-31'), end)
 
 
-def report(*documents, quarterly=False, ecb=None, **kwargs):
-    """Extract (last document = tax year unless quarterly) and calculate.
+def report(*documents, ecb=None, **kwargs):
+    """Extract the exports of one account and calculate.
 
     ``ecb`` replaces the embedded ECB rates (default: none), so that the
     invented rates of a prior year count.
@@ -103,13 +102,7 @@ def report(*documents, quarterly=False, ecb=None, **kwargs):
             Path(path).write_text(document, encoding='utf-8')
             paths.append(path)
         out = os.path.join(tmp, 'out')
-        os.makedirs(out)
-        if quarterly:
-            extract_ibkr_data.extract_quarterly_xmls(paths, out)
-        elif len(paths) > 1:
-            extract_ibkr_data.extract_fx_multi_xml(paths, out)
-        else:
-            extract_ibkr_data.parse_ibkr_xml(paths[0], out)
+        extract(paths, out)
         return calculate_tax(out, **kwargs)
 
 
@@ -198,7 +191,7 @@ class FxLedger(unittest.TestCase):
         first = statement(BOOKINGS[:2], 1000.0, end=100.0,
                           period=('2026-01-01', '2026-02-28'))
         second = statement(BOOKINGS[2:], 500.0, period=('2026-03-01', '2026-06-30'))
-        data = report(first, second, quarterly=True)
+        data = report(first, second)
         self.assert_usd(data, 43, -25)
         self.assertEqual(data['audit']['fx_ledger'][0]['gaps'], [])
 
@@ -224,10 +217,7 @@ class FxLedger(unittest.TestCase):
     def test_split_tax_year_equals_one_export(self):
         first = statement(BOOKINGS[:2], 1000.0, period=('2026-01-01', '2026-02-28'))
         second = statement(BOOKINGS[2:], 500.0, period=('2026-03-01', '2026-06-30'))
-        data = report(first, second, quarterly=True)
-        self.assert_usd(data, 43, -25)
-        # CLI: a repeated or overlapping export books no day twice.
-        data = report(first, statement(), quarterly=True)
+        data = report(first, second)
         self.assert_usd(data, 43, -25)
 
     def test_equal_bookings_of_one_export_both_count(self):

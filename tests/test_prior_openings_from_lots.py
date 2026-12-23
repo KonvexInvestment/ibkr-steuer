@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import calculate_tax_report as ct
 import ui_model
-from extract_ibkr_data import extract_fx_multi_xml, parse_ibkr_xml
+from tests.helpers import extract
 
 PUT = dict(assetCategory='OPT', conid='777', symbol='XYZ   260320P00050000',
            underlyingSymbol='XYZ', underlyingConid='77', strike='50', putCall='P',
@@ -82,12 +82,8 @@ def compute(main, *history):
             with open(paths[-1], 'w', encoding='utf-8') as f:
                 f.write(xml)
         out = os.path.join(tmp, 'out')
-        os.mkdir(out)
+        extract(paths, out)
         with contextlib.redirect_stdout(io.StringIO()):
-            if history:
-                extract_fx_multi_xml(paths, out)
-            else:
-                parse_ibkr_xml(paths[0], out)
             return ct.calculate_tax(out)
 
 

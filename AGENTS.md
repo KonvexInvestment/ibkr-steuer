@@ -18,7 +18,7 @@ pip install streamlit openpyxl      # openpyxl is only needed for the Excel expo
 streamlit run app.py
 python run_tests.py                 # everything; without test_data/ only the synthetic tests
 python run_tests.py test_dedupe     # single test files; running one directly does nothing
-python extract_ibkr_data.py <flex_query_export>.xml /tmp/ibkr_extract
+python extract_ibkr_data.py <flex_query_export>.xml [<prior_year>.xml ...] /tmp/ibkr_extract
 python calculate_tax_report.py /tmp/ibkr_extract
 ```
 

@@ -222,36 +222,6 @@ def test_append_xml_uploads_preserves_existing_dataset_and_csv():
     assert repeated['dropped_duplicates'] == []
 
 
-def test_find_period_overlaps():
-    def acct(*ranges):
-        return {'U1': [
-            {'from_date': f, 'to_date': t, 'name': f"x{i}.xml"}
-            for i, (f, t) in enumerate(ranges)
-        ]}
-
-    # Disjunkte Quartale: ok
-    assert ui_model.find_period_overlaps(acct(
-        ('2025-01-01', '2025-03-31'), ('2025-04-01', '2025-06-30'),
-    )) == []
-    # Ueberlappung im selben Jahr: Fehler
-    overlaps = ui_model.find_period_overlaps(acct(
-        ('2025-01-01', '2025-06-30'), ('2025-04-01', '2025-12-31'),
-    ))
-    assert len(overlaps) == 1 and overlaps[0]['account_id'] == 'U1'
-    assert ui_model.find_period_overlaps(acct(
-        ('2024-12-01', '2025-02-01'), ('2025-01-01', '2025-05-01'),
-    ))
-    # Verschiedene Jahre (History-Modus): nie ein Fehler
-    assert ui_model.find_period_overlaps(acct(
-        ('2024-01-01', '2024-12-31'), ('2025-01-01', '2025-12-31'),
-    )) == []
-    # Bericht ab 31.12. des Vorjahres (dort nur Anfangssalden) neben dem
-    # Vorjahresbericht: zählt ab 1. Januar, kein Fehler.
-    assert ui_model.find_period_overlaps(acct(
-        ('2024-01-01', '2024-12-31'), ('2024-12-31', '2025-12-31'),
-    )) == []
-
-
 # ── Cache-Protokoll ──────────────────────────────────────────────────────────
 
 def test_input_key_changes_with_every_compute_parameter():
@@ -774,7 +744,6 @@ def full_trigger_report():
 
 def full_trigger_context():
     return {
-        'multi_stmt_files': [{'name': 'multi.xml', 'account_ids': ['U1', 'U2']}],
         'accounts_skipped': ['U9 (nur bis 2023)'],
         'dropped_duplicates': ['dup.xml'],
         'csv_disabled_multi_account': True,
@@ -803,7 +772,7 @@ NOTICE_REGISTRY = {
     'kap_inv_sale_preliminary', 'dba_wht_review', 'fx_open_rows_with_pnl',
     'missing_fx_transactions', 'fx_from_csv',
     'fx_rate_parse_failures', 'so_unknown_holding_period',
-    'multi_statement_file', 'accounts_skipped', 'duplicate_uploads_dropped',
+    'accounts_skipped', 'duplicate_uploads_dropped',
     'csv_disabled_multi_account', 'plausibility_mismatch',
     'occ_rename_matches', 'underlying_symbol_aliases',
     'stock_split_adjustments',

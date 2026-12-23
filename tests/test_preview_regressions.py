@@ -214,7 +214,8 @@ class PreviewRegressions(unittest.TestCase):
         x = sample(box())
         del x.find('.//Trade').attrib['tradePrice']
         at = app(x, nav='overview')
-        self.assertIn('ohne Ausführungspreis', all_markdown(at))
+        self.assertIn('fehlt bei 1 von', all_markdown(at))
+        self.assertIn('Trade Price', all_markdown(at))
         self.assertNotIn('snapshot', at.session_state)
 
     def test_missing_opening_fx(self):
