@@ -760,19 +760,20 @@ def test_limited_partnership_prior_year_withholding_excluded_from_line_41():
     assert rd["partnership_tax_items"] == {}
 
 
-def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
-    rd = calculate_fixture(
+def _put_assignment_and_sale(isin, sub_category):
+    """Put 15 angedient (Praemie 100), 100 Stueck danach mit IBKR-Gewinn 40 verkauft."""
+    return calculate_fixture(
         financial_instruments=[{
-            "assetCategory": "STK", "subCategory": "ETF",
-            "symbol": "UNG", "isin": UNG_ISIN,
+            "assetCategory": "STK", "subCategory": sub_category,
+            "symbol": "XYZ", "isin": isin,
         }],
         trades=[
             {
                 "tradeID": "OPT_SELL", "transactionID": "OPT_SELL",
                 "assetCategory": "OPT", "subCategory": "",
                 "transactionType": "ExchTrade", "buySell": "SELL",
-                "openCloseIndicator": "O", "symbol": "UNG P15",
-                "underlyingSymbol": "UNG", "conid": "9001",
+                "openCloseIndicator": "O", "symbol": "XYZ P15",
+                "underlyingSymbol": "XYZ", "conid": "9001",
                 "underlyingConid": "9000", "isin": "",
                 "quantity": "-1", "tradePrice": "1.00", "closePrice": "1.00",
                 "proceeds": "100", "cost": "-100", "fifoPnlRealized": "0",
@@ -786,8 +787,8 @@ def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
                 "tradeID": "OPT_ASSIGN", "transactionID": "OPT_ASSIGN",
                 "assetCategory": "OPT", "subCategory": "",
                 "transactionType": "BookTrade", "buySell": "BUY",
-                "openCloseIndicator": "C", "symbol": "UNG P15",
-                "underlyingSymbol": "UNG", "conid": "9001",
+                "openCloseIndicator": "C", "symbol": "XYZ P15",
+                "underlyingSymbol": "XYZ", "conid": "9001",
                 "underlyingConid": "9000", "isin": "",
                 "quantity": "1", "tradePrice": "0", "closePrice": "0",
                 "proceeds": "0", "cost": "100", "fifoPnlRealized": "0",
@@ -798,12 +799,12 @@ def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
                 "reportDate": "2025-06-20",
             },
             {
-                "tradeID": "UNG_SELL", "transactionID": "UNG_SELL",
-                "assetCategory": "STK", "subCategory": "ETF",
+                "tradeID": "XYZ_SELL", "transactionID": "XYZ_SELL",
+                "assetCategory": "STK", "subCategory": sub_category,
                 "transactionType": "ExchTrade", "buySell": "SELL",
-                "openCloseIndicator": "C", "symbol": "UNG",
+                "openCloseIndicator": "C", "symbol": "XYZ",
                 "underlyingSymbol": "", "conid": "9000",
-                "underlyingConid": "", "isin": UNG_ISIN,
+                "underlyingConid": "", "isin": isin,
                 "quantity": "-100", "tradePrice": "14.40", "closePrice": "14.40",
                 "proceeds": "1440", "cost": "-1400", "fifoPnlRealized": "40",
                 "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
@@ -813,15 +814,19 @@ def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
             },
         ],
         closed_lots=[{
-            "assetCategory": "STK", "subCategory": "ETF",
-            "symbol": "UNG", "isin": UNG_ISIN, "currency": "EUR",
+            "assetCategory": "STK", "subCategory": sub_category,
+            "symbol": "XYZ", "isin": isin, "currency": "EUR",
             "conid": "9000", "quantity": "100", "cost": "1400",
             "fifoPnlRealized": "40", "fxRateToBase": "1",
             "openDateTime": "2025-06-20 16:00:00",
             "dateTime": "2025-08-01 10:00:00", "reportDate": "2025-08-01",
-            "closingTransactionID": "UNG_SELL",
+            "closingTransactionID": "XYZ_SELL",
         }],
     )
+
+
+def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
+    rd = _put_assignment_and_sale(UNG_ISIN, "ETF")
     # Stillhalterpraemie +100 EUR separat, UNG-Verlust -60 EUR -> Netto +40 EUR
     assert round(rd["options_gain_eur"], 2) == 100.00
     assert round(rd["options_loss_eur"], 2) == -60.00
@@ -835,6 +840,28 @@ def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
     cat = rd["topf2_by_category"]["US-Personengesellschaften (LP/PTP)"]
     assert round(cat["gain"], 2) == 0.00
     assert round(cat["loss"], 2) == -60.00
+
+
+def test_put_premium_turns_gain_into_loss_in_the_bucket_of_the_product():
+    """Die Praemie wandert aus genau dem Topf der Aktie, Gewinn 40 wird Verlust 60."""
+    stock = _put_assignment_and_sale("US0378331005", "COMMON")
+    fund = _put_assignment_and_sale(QYLD_ISIN, "ETF")
+    etp = _put_assignment_and_sale(VXX_ISIN, "ETF")
+
+    def values(rd):
+        return [round(value, 2) for value in (
+            rd["zeile_20_stock_gains_eur"], rd["zeile_23_stock_losses_eur"],
+            rd["options_gain_eur"], rd["options_loss_eur"],
+            rd["kap_inv"]["etf_gain_raw_eur"],
+            rd["kap_inv"]["etf_loss_raw_eur"],
+        )]
+
+    assert values(stock) == [0, 60, 100, 0, 0, 0]
+    assert values(fund) == [0, 0, 100, 0, 0, -60]
+    assert values(etp) == [0, 0, 100, -60, 0, 0]
+    assert round(fund["kap_inv"]["etf_by_isin"][QYLD_ISIN]["loss"], 2) == -60
+    assert round(
+        etp["topf2_by_category"]["Crypto/Commodity ETPs"]["loss"], 2) == -60
 
 
 def test_unknown_product_has_no_automatic_tax_or_wht_fallback():
