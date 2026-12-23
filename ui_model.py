@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 36  # Put-Prämie bei Andienung gegen einen offenen Aktien-Short.
+SCHEMA_VERSION = 37  # Unbekannte Prämie im Prüffall ist None statt 0.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 16  # Texte zu Andienungen, Excel-Anmerkung zur Prämie.
+VIEW_SCHEMA_VERSION = 17  # Unbekannte Prämienbeträge in Prüffällen.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py

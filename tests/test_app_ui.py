@@ -862,6 +862,26 @@ def test_transferred_stock_uses_purchase_day_rate_of_other_account():
     assert not notices & {'tageskurs_kaufkurs_ersatz', 'tageskurs_kaufkurs_ezb'}
 
 
+def test_unknown_premium_is_not_shown_as_zero():
+    """Short aus einer Vorjahres-Call-Andienung, Prämie nicht ablesbar (Split
+    ohne Kapitalmaßnahmen): Tabelle und TXT nennen den Betrag unbekannt."""
+    from tests.test_cross_year_call_short import (
+        PREMIUM, RATES, STRIKE, cover, prior, statement)
+    main = statement(cover(price=24, qty=200, basis=(STRIKE + PREMIUM) / 200),
+                     rates=RATES)
+    at = run_app(make_dataset([("2026.xml", main), ("2025.xml", prior())]),
+                 nav='rechenwege')
+    assert_no_exception(at, "unbekannte Prämie")
+    dropped, = at.session_state['snapshot']['payload']['merged']['audit'][
+        'stillhalter_corrections_dropped']
+    assert dropped['leftover_raw'] is None, dropped
+    assert '| 200 | unbekannt |' in all_markdown(at)
+    at.session_state['nav'] = 'export'
+    at.run()
+    assert_no_exception(at, "unbekannte Prämie im Export")
+    assert 'Betrag roh unbekannt' in at.session_state['export_cache']['txt']
+
+
 def test_transferred_assigned_stock_is_a_review_case():
     """Aktien aus einer Put-Andienung in einem anderen Konto (hier nur mit
     Vorjahres-Export hochgeladen), nach dem Übertrag verkauft: Die Prämie
@@ -1750,6 +1770,7 @@ if __name__ == '__main__':
         test_base_currency_check_derives_missing_account_information,
         test_base_currency_conflict_is_found_without_account_information,
         test_transferred_stock_uses_purchase_day_rate_of_other_account,
+        test_unknown_premium_is_not_shown_as_zero,
         test_transferred_assigned_stock_is_a_review_case,
         test_partnership_trade_is_included_in_topf2_with_notice_and_export,
         test_future_option_assignment_is_transparent_in_ui,
