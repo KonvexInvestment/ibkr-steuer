@@ -134,7 +134,9 @@ class PriorOpeningsFromLots(unittest.TestCase):
         audit = alone['audit']
         self.assertEqual(audit['zufluss_unmatched'], [])
         self.assertEqual(audit['open_short_lots'], [])
+        # Eigener Hinweis, nicht zusätzlich die Hinweise zum Eröffnungskurs.
         self.assertIsNone(notice(alone, 'tageskurs_kaufkurs_ersatz'))
+        self.assertIsNone(notice(alone, 'tageskurs_kaufkurs_ezb'))
         # Mit Vorjahres-XML wird nichts rekonstruiert.
         self.assertEqual(complete['audit']['prior_openings_from_lots'], [])
         self.assertAlmostEqual(complete['audit']['prior_zufluss_correction_eur'],
@@ -549,12 +551,13 @@ class PriorOpeningsFromLots(unittest.TestCase):
                                PREMIUM * TRUE_OPEN_RATE, places=6)
 
     def test_reconstruction_adds_no_daily_rate(self):
-        # Eine 2025 gekaufte Aktie behält ihren Ersatzkurs samt Prüffall; der
-        # EZB-Kurs der Option geht nicht in die Kursreihe ein.
+        # Eine 2023 gekaufte Aktie (Jahr ohne EZB-Kurse) behält ihren
+        # Ersatzkurs samt Prüffall; der EZB-Kurs der Option geht nicht in die
+        # Kursreihe ein.
         sold = '2026-04-15'
         stock = (trade(STOCK, 'K2', sold, 'SELL', -100, 55, 500, 0.88, 'C',
                        cost=-5000, commission=0)
-                 + lot(STOCK, 'K1', 'K2', '2025-10-20', sold, 'SELL', 100, 5000,
+                 + lot(STOCK, 'K1', 'K2', '2023-10-20', sold, 'SELL', 100, 5000,
                        500, 0.88))
         report = compute(statement(buyback() + buyback_lot() + stock))
         self.assertAlmostEqual(final(report)['zeile_20'], 5500 * 0.88 - 5000 * 0.90,

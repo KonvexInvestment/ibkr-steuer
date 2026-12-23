@@ -815,6 +815,9 @@ def test_transferred_stock_uses_purchase_day_rate_of_other_account():
     Tageskurs hat nur der Export des abgebenden Kontos; die Kontoberechnung
     nimmt ihn von dort, auch wenn dieses Konto außerhalb des Steuerjahres
     liegt. Ein Konto mit anderer Basiswährung liefert keine Kurse."""
+    import io
+    from openpyxl import load_workbook
+
     receiving = ("empfang_2025.xml",
                  make_xml(body=TRANSFERRED_STOCK_BODY, account="U902"))
 
@@ -826,13 +829,23 @@ def test_transferred_stock_uses_purchase_day_rate_of_other_account():
         final = ui_model.build_final_values(payload['merged'],
                                             ui_model.default_toggles())
         notices = {n['id'] for n in ui_model.collect_notices(payload['merged'])}
+        at.session_state['nav'] = 'export'
+        at.run()
+        assert_no_exception(at, "übertragene Aktie im Export")
+        wb = load_workbook(io.BytesIO(at.session_state['export_cache']['xlsx']))
+        ecb_note = any('EZB-Referenzkurs vom 2024-07-01' in str(value)
+                       for sheet in wb
+                       for row in sheet.iter_rows(values_only=True)
+                       for value in row)
+        assert ecb_note == bool(lot['fx_open_ecb_date']), lot
         return lot, final, notices
 
-    # Allein: Kurs vom Beginn der eigenen Reihe als Ersatz, Prüffall.
+    # Allein: EZB-Referenzkurs des Kauftags (1,0745 USD je EUR), kein Prüffall.
     lot, final, notices = lot_and_final([receiving])
-    assert lot['fx_open_substitute_date'] == '2025-08-01', lot
-    assert abs(final['zeile_19'] - (1000 * .85 - 900 * .88)) < 1e-6, final['zeile_19']
-    assert 'tageskurs_kaufkurs_ersatz' in notices
+    assert lot['fx_open_ecb_date'] == '2024-07-01', lot
+    assert abs(final['zeile_19'] - (1000 * .85 - 900 / 1.0745)) < 1e-6, final['zeile_19']
+    assert 'tageskurs_kaufkurs_ezb' in notices
+    assert 'tageskurs_kaufkurs_ersatz' not in notices
 
     # Mit dem Export des abgebenden Kontos (2024) und einem USD-Konto, dessen
     # abweichender Kurs am Kauftag nicht übernommen werden darf.
@@ -842,11 +855,11 @@ def test_transferred_stock_uses_purchase_day_rate_of_other_account():
                                                      ("2025-10-01", "0.99")])),
         receiving,
     ])
-    assert lot['fx_open_substitute_date'] == '', lot
+    assert lot['fx_open_substitute_date'] == lot['fx_open_ecb_date'] == '', lot
     assert lot['fx_open'] == 0.93 and lot['fx_close'] == 0.85, lot
     # 1.000 USD × 0,85 − 900 USD × 0,93; der eigene Kurs des Verkaufstags gilt.
     assert abs(final['zeile_19'] - (1000 * .85 - 900 * .93)) < 1e-6, final['zeile_19']
-    assert 'tageskurs_kaufkurs_ersatz' not in notices
+    assert not notices & {'tageskurs_kaufkurs_ersatz', 'tageskurs_kaufkurs_ezb'}
 
 
 def test_transferred_assigned_stock_is_a_review_case():

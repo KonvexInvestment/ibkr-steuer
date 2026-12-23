@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 33  # TSLL, YMAX und BITO (neue ISIN) im Katalog.
+SCHEMA_VERSION = 34  # Fehlende USD-Eröffnungskurse aus EZB-Referenzkursen.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 13  # Bestätigte Fonds mit 0 % Teilfreistellung zählen im Kontrollwert.
+VIEW_SCHEMA_VERSION = 14  # Hinweis und Excel-Notiz zu EZB-Eröffnungskursen.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -1534,6 +1534,77 @@ def collect_notices(report, context=None):
               'eroeffnung': (lot.get('fx_open_date') or '')[:10],
               'ersatzkurs_vom': lot['fx_open_substitute_date'],
               'topf': lot.get('topf', '')} for lot in substituted],
+        ))
+
+    # Für USD ersetzt der eingebettete EZB-Kurs des Eröffnungstags den
+    # fehlenden Kurs: keine Schätzung, deshalb kein Prüffall.
+    ecb_lots = [
+        lot for lot in report.get('fx_correction_details', []) or []
+        if lot.get('fx_open_ecb_date')
+    ]
+    if ecb_lots and ctx.get('tageskurs_on', True):
+        earliest = min((lot.get('fx_open_date') or '')[:10]
+                       for lot in ecb_lots)
+        earliest = calculate_tax_report.format_german_date(earliest)
+        body = (
+            f"Für {len(ecb_lots)} geschlossene oder zurückgezahlte "
+            "USD-Position(en) enthalten die hochgeladenen Exporte keinen "
+            f"Tageskurs des Eröffnungstags (früheste Eröffnung am "
+            f"{earliest}), meist weil das XML des Eröffnungsjahres fehlt. "
+            "Die Tageskurs-Methode setzt dafür den EZB-Referenzkurs des "
+            "Eröffnungstags an, an Tagen ohne EZB-Kurs den letzten davor. Er "
+            "weicht meist nur um Bruchteile eines Prozents von IBKRs "
+            "Tageskurs ab.")
+        if report.get('base_currency') != 'USD':
+            body += (
+                " IBKRs Kurs verwendet der Rechner, wenn das XML des "
+                "Eröffnungsjahres geladen ist, nach einem Depotübertrag das "
+                "des abgebenden Kontos.")
+        if any(lot.get('assetCategory') == 'STK' for lot in ecb_lots):
+            body += (
+                " Nur mit dem XML des Eröffnungsjahres erkennt der Rechner "
+                "auch Aktien und Fondsanteile, die damals per Put-Andienung "
+                "gekommen sind und deren Prämie sonst noch im "
+                "Verkaufsergebnis steckt.")
+        notices.append(_notice(
+            'tageskurs_kaufkurs_ezb', 'transparenz', 'normal',
+            'Eröffnungskurs aus EZB-Referenzkursen', body,
+            'rechenwege', len(ecb_lots),
+            [{'symbol': lot.get('symbol', ''), 'isin': lot.get('isin', ''),
+              'eroeffnung': (lot.get('fx_open_date') or '')[:10],
+              'ezb_kurs_vom': lot['fx_open_ecb_date'],
+              'topf': lot.get('topf', '')} for lot in ecb_lots],
+        ))
+
+    suspected = audit.get('prior_assignments_suspected', []) or []
+    if suspected:
+        symbols = ", ".join(sorted({lot.get('symbol') or lot.get('isin') or '?'
+                                    for lot in suspected}))
+        shorts = sum(1 for lot in suspected if lot.get('side') == 'short')
+        body = (
+            f"Bei {len(suspected)} geschlossenen Aktien- oder "
+            f"Fondsposition(en) ({symbols}) fehlt die Eröffnung in den "
+            "Exporten des Kontos. Sie wurde um 16:20 Uhr New Yorker Zeit "
+            "gebucht, wie bei IBKR Andienungen und Ausübungen. Kam die "
+            "Position aus der Andienung einer verkauften Option, hat IBKR "
+            "deren Prämie in die Kostenbasis eingerechnet. Sie steckt dann "
+            "noch im Ergebnis dieser Position, obwohl sie ins Jahr des "
+            "Optionsverkaufs gehört (BMF Rn. 25, 33).")
+        if shorts < len(suspected):
+            body += (
+                " Lösung: zusätzlich den Export hochladen, der die Eröffnung "
+                "enthält, meist das XML des Vorjahres; wurde die Option noch "
+                "früher verkauft, auch das XML jenes Jahres. Bei angedienten "
+                "Puts rechnet der Rechner die Prämie dann heraus.")
+        if shorts:
+            body += (
+                f" {shorts} davon sind Short-Positionen, vermutlich aus "
+                "angedienten Calls. Ihre Prämie rechnet der Rechner auch mit "
+                "dem Vorjahres-XML nicht heraus; bitte von Hand prüfen.")
+        notices.append(_notice(
+            'prior_assignment_suspected', 'prueffall', 'normal',
+            'Aktien vermutlich aus einer früheren Andienung', body,
+            'prueffaelle', len(suspected), suspected,
         ))
 
     # Flex Query ohne CorporateActions: Ein Aktiensplit zwischen Andienung

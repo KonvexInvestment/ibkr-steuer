@@ -727,7 +727,10 @@ def full_trigger_report():
         fx_correction_details=[
             {'symbol': '912797RZ2', 'isin': 'US912797RZ29',
              'fx_open_date': '2024-11-14',
-             'fx_open_substitute_date': '2025-01-02', 'topf': 'Topf2'}],
+             'fx_open_substitute_date': '2025-01-02', 'topf': 'Topf2'},
+            {'symbol': 'XYZ', 'isin': 'US0000000077', 'assetCategory': 'STK',
+             'fx_open_date': '2024-11-14', 'fx_open_ecb_date': '2024-11-14',
+             'topf': 'Topf1'}],
         audit={
             'stillhalter_details': [
                 {'is_cross_year': True, 'premium_eur': 40.0}],
@@ -811,6 +814,8 @@ def full_trigger_report():
                  'transfer_date': '2025-12-04', 'lot_unmatched': True}],
             'option_transfer_assignments': [
                 {'symbol': 'HHH', 'from_account': 'U1', 'quantity': 1}],
+            'prior_assignments_suspected': [
+                {'account_id': 'U1', 'symbol': 'XYZ', 'side': 'long'}],
             'transferred_assignment_sales': [
                 {'symbol': 'JJJ', 'from_account': 'U1', 'quantity': 100,
                  'premium_raw': 200.0, 'currency': 'USD'}],
@@ -861,7 +866,8 @@ NOTICE_REGISTRY = {
     'closing_execution_unlinked', 'corporate_actions_missing',
     'fx_ledger_computed', 'fx_ledger_opening_estimated', 'fx_ledger_gap',
     'fx_ledger_no_interest',
-    'funds_section_missing', 'tageskurs_kaufkurs_ersatz', 'prior_year_withholding', 'withholding_refund_surplus',
+    'funds_section_missing', 'tageskurs_kaufkurs_ersatz',
+    'tageskurs_kaufkurs_ezb', 'prior_assignment_suspected', 'prior_year_withholding', 'withholding_refund_surplus',
     'withholding_year_unresolved',
     'option_transfers', 'option_transfer_source_missing',
     'option_transfer_estimated', 'option_transfer_lot_unmatched',

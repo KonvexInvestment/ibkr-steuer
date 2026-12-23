@@ -314,6 +314,17 @@ class TransferredShort(unittest.TestCase):
         self.assertEqual(len(b['audit']['option_transfers_in']), 1)
         self.assertAlmostEqual(zeile_19(b), -BUYBACK_EUR, places=2)
 
+    def test_opening_without_rate_needs_no_rate_notice(self):
+        # Verkauf beim abgebenden Konto 2025, kein Kurs dieses Tages im
+        # Export: Ohne die Prämie bleibt keine Basis, der Kurs wirkt nicht.
+        b = compute(account_b(buyback(open_time='2025-10-13 10:00:00'),
+                              open_day='2025-10-13'))
+        self.assertAlmostEqual(zeile_19(b), -BUYBACK_EUR, places=2)
+        self.assertEqual(len(b['fx_correction_details']), 1)
+        ids = {n['id'] for n in ui_model.collect_notices(b)}
+        self.assertFalse(ids & {'tageskurs_kaufkurs_ersatz',
+                                'tageskurs_kaufkurs_ezb'})
+
     def test_close_before_transfer_uses_own_lot(self):
         # Ein Rückkauf vor dem Übertrag kann den übertragenen Lot nicht
         # verbrauchen, obwohl dieser früher eröffnet wurde.
