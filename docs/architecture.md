@@ -112,7 +112,7 @@ A proven lot whose basis does not show the premium becomes a review item (`still
 
 A put assignment can close an existing short stock position. IBKR then books the buyback at strike minus net premium, so the premium sits in the cover result and in Topf 2. `_put_cover_premiums` proves it from IBKR's booking: the lot's `closingTransactionID` names the stock BUY of the assignment (BookTrade, price = strike, same timestamp as the option row), and that price minus the buyback price implied by the lot (`-cost - fifoPnlRealized`) is the premium. The covering row loses the premium, its cost (the short's proceeds) stays (BMF 14.05.2025, Rn. 33 and 196).
 
-Only shares with a proven option sale are corrected; without it the premium is not in Topf 2 and must stay in the cover result (`stillhalter_unmatched`). These lots are claimed before `_put_assignment_closed_lot_matches`, which matches the delivered shares and, without transaction IDs, only shorts opened on the assignment day. A call assignment claims its short lots on a side of its own, because the same lot can carry both premiums. Covered by `tests/test_put_assignment_covers_short.py`.
+Only shares with a proven option sale are corrected; without it the premium is not in Topf 2 and must stay in the cover result (`stillhalter_unmatched` when no sale is found at all; a partly missing sale stays without a notice). These lots are claimed before `_put_assignment_closed_lot_matches`, which matches the delivered shares and, without transaction IDs, only shorts opened on the assignment day. A call assignment claims its short lots on a side of its own, because the same lot can carry both premiums. Covered by `tests/test_put_assignment_covers_short.py`.
 
 ### Tageskurs correction
 

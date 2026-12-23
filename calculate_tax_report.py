@@ -3483,7 +3483,9 @@ def _uncorrected_put_cover(det, item):
         'underlying': item['fill'].get('symbol') or det.get('underlyingSymbol') or '',
         'assignment_date': (det.get('assignment_date') or '')[:10],
         'leftover_shares': item['shares'],
-        'leftover_raw': max(item['premium_per_share_raw'], 0.0) * item['shares'],
+        # Nur bekannt, wenn der Rückkaufpreis die Prämie erkennen lässt.
+        'leftover_raw': (item['premium_per_share_raw'] * item['shares']
+                         if item['premium_per_share_raw'] > 0 else None),
         'reason': 'put_cover_uncorrected',
     }
 
@@ -3494,7 +3496,7 @@ def _uncorrected_call_short(lot, call):
         'underlying': lot.get('symbol') or call.get('underlyingSymbol') or '',
         'assignment_date': (call.get('dateTime') or '')[:10],
         'leftover_shares': abs(safe_float(lot.get('quantity'))),
-        'leftover_raw': 0.0,
+        'leftover_raw': None,       # nicht ablesbar
         'reason': 'prior_call_short_uncorrected',
     }
 
@@ -9468,7 +9470,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # --- Cross-Year Put-Assignment Korrektur (BMF Rn. 33) ---
     # When a put was assigned in a PRIOR year, the stock was acquired at Strike.
     # IBKR reduced the cost basis by the premium (Strike - Premium).
-    # The premium was already taxed in the assignment year as §20 Abs.1 Nr.11.
+    # The premium counts in the year of the option sale (§20 Abs.1 Nr.11).
     # When the stock is sold in the CURRENT year, we must correct IBKR's PnL
     # by removing the premium effect (making the stock loss bigger / gain smaller).
     # Unlike same-year assignments, we do NOT add to options_gain (already taxed).
@@ -9827,9 +9829,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
 
         cross_year_put_total = 0.0
 
-        # Zwei Durchgänge: zuerst nur Einträge, deren Lot an genau diesem
-        # Tag geschlossen wurde (Lot-Identität, unabhängig von der Reihenfolge
-        # in trades.csv); danach FIFO für Reste ohne passendes Schlussdatum.
+        # Zielzeilen der Durchgänge unten. Ihre Reihenfolge in trades.csv ist
+        # nicht chronologisch und darf die Zuordnung nicht bestimmen.
         _xy_sell_rows = []
         for t in trades:
             report_date = parse_date(t.get('reportDate') or t.get('dateTime') or t.get('tradeDate'))
@@ -10059,7 +10060,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                         stk_gain_corr += from_gain
                         stk_loss_corr += from_loss
 
-            # NOT options_gain += ... (premium was already taxed in the assignment year)
+            # NOT options_gain += ... (premium counts in the year of the option sale)
             stocks_gain -= stk_gain_corr
             stocks_loss -= stk_loss_corr
             etf_invstg_gain -= etf_gain_corr
