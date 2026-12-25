@@ -3425,7 +3425,8 @@ def _render_etf_confirmation_widgets():
         info = etf_by_isin.get(isin, {})
         ticker = info.get('ticker', isin[:12])
         name = info.get('name', '')
-        label = f"{ticker} ({isin})" + (f": {name}" if name else "")
+        security_id = f"{ticker} ({isin})" if ticker != isin else isin
+        label = f"{name} · {security_id}" if name else security_id
         if info.get('review_reason'):
             st.caption(f"Prüfgrund: {info['review_reason']}")
 

@@ -131,6 +131,23 @@ def test_exceptions():
         2, 12.0, ['SYM', 'SYM2'])
 
 
+def test_product_names_survive_accounts_without_them():
+    """Nur ein Konto liefert Symbol und Produktbezeichnung des Fonds."""
+    funds, (fund_sale, _) = UNKNOWN
+    named = report((funds, [{**fund_sale, 'symbol': 'FAKE', 'description': 'FAKE ETF'}]))
+    unnamed = report((funds, [{**fund_sale, 'symbol': ''}]))
+    for account, ticker, name in ((named, 'FAKE', 'FAKE ETF'), (unnamed, UNKNOWN_FUND, '')):
+        fund = account['kap_inv']['etf_by_isin'][UNKNOWN_FUND]
+        assert (fund['ticker'], fund['name']) == (ticker, name)
+        account['classification_review_items'] = [
+            {'isin': UNKNOWN_FUND, 'ticker': ticker, 'name': name}]
+    for reports in ([named, unnamed], [unnamed, named]):
+        merged = merge_report_data(reports)
+        review_item, = merged['classification_review_items']
+        for item in (merged['kap_inv']['etf_by_isin'][UNKNOWN_FUND], review_item):
+            assert (item['ticker'], item['name']) == ('FAKE', 'FAKE ETF')
+
+
 def test_contradictions_are_loud():
     a, b = report(FUNDS), report(FUNDS)
     for change, error in (
