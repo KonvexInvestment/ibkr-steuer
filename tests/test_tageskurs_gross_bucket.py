@@ -529,17 +529,3 @@ def test_closing_transaction_links_lots_to_their_execution():
     final = build_final_values(report, default_toggles())
     _assert_close(final["zeile_20"], 83.0, "Zeile 20")
     _assert_close(final["zeile_23"], 20.0, "Zeile 23")
-
-
-if __name__ == "__main__":
-    test_stock_gain_flips_to_loss_before_tageskurs_split()
-    test_no_invstg_gain_flips_to_loss_in_topf2()
-    test_all_sign_transitions_reconcile()
-    test_topf2_breakdown_keeps_gross_columns_additive()
-    test_gross_split_follows_closing_trade_for_lots_of_mixed_sign()
-    test_same_second_executions_keep_their_own_gross_split()
-    test_closing_transaction_links_lots_to_their_execution()
-    test_unlinked_lots_with_premium_correction_are_a_review_case()
-    test_pure_opening_in_same_second_keeps_execution_unique()
-    test_unlinked_lots_on_one_side_are_not_a_review_case()
-    print("OK: Tageskurs-Bruttozuordnung")

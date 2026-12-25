@@ -361,24 +361,3 @@ def test_closing_and_opening_execution_keeps_correction_in_its_lots():
     assert abs(got - 134.0) < 1e-9, got
     print("  OK  Build: schließend-eröffnende Ausführung verteilt die "
           "Korrektur nur auf geschlossene Stücke")
-
-
-if __name__ == '__main__':
-    print("Tageskurs-Korrektur-Maps (reine Kerne)")
-    test_build_filters_and_per_share()
-    test_consume_exact_match_full()
-    test_shared_entries_prevent_double_consumption()
-    test_same_day_fallback_for_consolidated_lot()
-    test_sides_are_separated()
-    test_missing_side_derived_from_quantity_sign()
-    test_same_day_fallback_requires_the_lot_rate()
-    test_entries_of_other_asset_categories_are_ignored()
-    test_ttax_map_separates_option_contracts_on_one_underlying()
-    test_exact_timestamp_also_requires_the_lot_rate()
-    test_exact_matches_of_all_lots_precede_any_same_day_fallback()
-    test_entries_of_other_currencies_are_ignored()
-    test_entries_of_other_executions_are_ignored()
-    test_closing_and_opening_execution_keeps_correction_in_its_lots()
-    test_put_adjustments_use_proven_per_share_correction()
-    test_put_adjustments_merge_cross_year_and_sort_fifo()
-    print("Alle Tests bestanden.")

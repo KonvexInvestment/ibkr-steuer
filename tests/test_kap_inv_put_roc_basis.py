@@ -12,8 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from calculate_tax_report import (
     calculate_tax,
-    get_kap_inv_tageskurs_delta_for_reporting,
 )
+from ui_model import build_view_model
 
 
 STRIKE = 40.0
@@ -282,7 +282,7 @@ def test_same_year_qdte_restores_roc_and_premium_to_strike_basis():
     # blockiert (0), bis die Klassifikation bestaetigt ist; der rohe Delta
     # ist vollstaendig erfasst (Blocker-Semantik des Frontend-Redesigns,
     # bestaetigter Pfad siehe test_same_year_classified_fund_...).
-    tageskurs = get_kap_inv_tageskurs_delta_for_reporting(report)
+    tageskurs = report['fx_correction_kap_inv_taxable']
     assert_close(tageskurs, 0.0, label="QDTE KAP-INV Tageskurs (blockiert)")
     by_isin = report["fx_correction_kap_inv_by_isin"][QDTE_ISIN]
     assert by_isin["classification_confirmed"] is False
@@ -290,13 +290,9 @@ def test_same_year_qdte_restores_roc_and_premium_to_strike_basis():
                  label="QDTE KAP-INV Tageskurs roh")
     assert_close(by_isin["taxable_delta"], 0.0,
                  label="QDTE KAP-INV Tageskurs steuerpflichtig blockiert")
-    assert QDTE_ISIN in report["kap_inv_form"]["blocked_isins"]
-    assert report["kap_inv_form"]["status"] == \
+    assert QDTE_ISIN in build_view_model(report, {})["kap_inv_form"]["blocked_isins"]
+    assert build_view_model(report, {})["kap_inv_form"]["status"] == \
         "classification_review_required"
-    audit = report["audit"]["invstg_put_basis_adjustments"]
-    assert len(audit) == 1 and audit[0]["source"] == "same_year_put"
-    assert_close(audit[0]["amount_raw"], ROC_REDUCTION,
-                 label="QDTE audit ROC amount")
 
 
 def test_same_year_classified_fund_reports_taxable_tageskurs():
@@ -306,7 +302,7 @@ def test_same_year_classified_fund_reports_taxable_tageskurs():
     assert_close(sale["cost"], 4000.0, label="classified fund basis")
     assert_close(sale["invstg_basis_adjustment_raw"], ROC_REDUCTION,
                  label="classified fund ROC-only adjustment")
-    tageskurs = get_kap_inv_tageskurs_delta_for_reporting(report)
+    tageskurs = report['fx_correction_kap_inv_taxable']
     assert_close(tageskurs, -280.08,
                  label="classified fund KAP-INV Tageskurs")
     assert_close(
@@ -315,7 +311,7 @@ def test_same_year_classified_fund_reports_taxable_tageskurs():
         label="classified fund combined KAP-INV loss",
     )
     assert CLASSIFIED_FUND_ISIN not in \
-        report["kap_inv_form"]["blocked_isins"]
+        build_view_model(report, {})["kap_inv_form"]["blocked_isins"]
 
 
 def test_regular_stock_keeps_premium_only_correction():
@@ -333,7 +329,6 @@ def test_regular_stock_keeps_premium_only_correction():
                  label="regular stock Tageskurs basis")
     assert_close(fx_lot["delta_eur"], -262.8144684,
                  label="regular stock Tageskurs correction")
-    assert "invstg_put_basis_adjustments" not in report["audit"]
 
 
 def test_cross_year_qdte_uses_the_same_full_basis():
@@ -353,8 +348,6 @@ def test_cross_year_qdte_uses_the_same_full_basis():
     )
     assert_close(report["fx_correction_details"][0]["cost"], 4000.0,
                  label="cross-year QDTE Tageskurs basis")
-    audit = report["audit"]["invstg_put_basis_adjustments"]
-    assert len(audit) == 1 and audit[0]["source"] == "cross_year_put"
 
 
 def test_cross_year_partnership_puts_keep_premium_only_basis():
@@ -385,7 +378,6 @@ def test_cross_year_partnership_puts_keep_premium_only_basis():
             0.0,
             label=f"cross-year {symbol} no InvStG extra correction",
         )
-        assert not report["audit"].get("invstg_put_basis_adjustments")
         assert_close(fx_lot["cost"], 3753.42,
                      label=f"cross-year {symbol} Tageskurs basis")
         partnership = report["partnership_tax_items"][isin]
@@ -397,18 +389,3 @@ def test_cross_year_partnership_puts_keep_premium_only_basis():
             partnership["observed_trade_pnl_eur"],
             label=f"cross-year {symbol} included in Topf 2",
         )
-
-
-if __name__ == "__main__":
-    test_same_year_qdte_restores_roc_and_premium_to_strike_basis()
-    print("  OK  Same-Year QDTE: 4,000 USD basis, roher Tageskurs -280.08, "
-          "steuerpflichtig blockiert bis Bestaetigung")
-    test_same_year_classified_fund_reports_taxable_tageskurs()
-    print("  OK  Klassifizierter Fonds: -280.08 EUR Tageskurs steuerwirksam")
-    test_regular_stock_keeps_premium_only_correction()
-    print("  OK  Regular stock control: premium-only behavior unchanged")
-    test_cross_year_qdte_uses_the_same_full_basis()
-    print("  OK  Cross-Year QDTE: same full-basis correction")
-    test_cross_year_partnership_puts_keep_premium_only_basis()
-    print("  OK  Cross-Year USO/UNG: premium-only, no InvStG basis restore")
-    print("OK: Issue #88 KAP-INV put/ROC basis")

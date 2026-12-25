@@ -9,22 +9,24 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from calculate_tax_report import calculate_tax, get_no_invstg_summary
+from ui_model import build_view_model
 from etf_classification import (
     ETF_CLASSIFICATION,
     ETF_CLASSIFICATION_REVIEW,
-    ISIN_CORRECTIONS,
     PRODUCT_CLASSIFICATION_EVIDENCE,
     get_classification,
     get_etf_info,
     get_routing_classification,
     get_teilfreistellung,
-    is_investment_fund,
     is_valid_isin,
     requires_classification_review,
 )
 
 
 QYLD_ISIN = "US37954Y4834"
+BRNT_ISIN = "JE00B78CGV99"
+AIGI_ISIN = "GB00B15KYG56"
+AIGA_ISIN = "GB00B15KYH63"
 GLD_ISIN = "US78463V1070"
 VXX_ISIN = "US06748M1962"
 IBIT_ISIN = "US46438F1012"
@@ -37,7 +39,7 @@ def calculate_fixture(
         trades=None, funds=None, closed_lots=None, conversion_rates=None,
         financial_instruments=None, pnl_summary=None,
         statement_coverage_from=None,
-        anlage_so_overrides=None, dba_beta=False):
+        anlage_so_overrides=None, dba_beta=False, no_invstg_overrides=None):
     trades = trades or []
     funds = funds or []
     with tempfile.TemporaryDirectory() as tmp:
@@ -100,6 +102,7 @@ def calculate_fixture(
                 tmp,
                 anlage_so_overrides=anlage_so_overrides,
                 dba_wht_beta_enabled=dba_beta,
+                no_invstg_overrides=no_invstg_overrides,
             )
 
 
@@ -109,7 +112,6 @@ def test_qyld_is_aktienfonds_with_30_percent_tfs():
     assert info["ticker"] == "QYLD"
     assert info["classification"] == "aktienfonds"
     assert get_teilfreistellung(QYLD_ISIN) == 0.30
-    assert is_investment_fund(QYLD_ISIN)
 
 
 def test_qyld_sale_and_distribution_route_to_kap_inv():
@@ -166,17 +168,16 @@ def test_qyld_sale_and_distribution_route_to_kap_inv():
     assert round(kap_inv["etf_wht_anrechenbar_eur"], 2) == 5.25
     assert round(rd["zeile_41_withholding_tax_eur"], 2) == 5.25
     assert round(kap_inv["etf_net_taxable_eur"], 2) == 105.00
-    form_lines = {line["line"]: line for line in rd["kap_inv_form"]["lines"]}
+    form_lines = {line["line"]: line for line in build_view_model(rd, {})["kap_inv_form"]["lines"]}
     assert round(form_lines[4]["amount_raw_eur"], 2) == 50.00
     assert round(form_lines[4]["taxable_control_eur"], 2) == 35.00
     assert round(form_lines[14]["amount_raw_eur"], 2) == 100.00
-    assert rd["kap_inv_form"]["status"] == "advance_lump_sum_review_required"
+    assert build_view_model(rd, {})["kap_inv_form"]["status"] == "advance_lump_sum_review_required"
 
 
 def test_gld_is_verified_other_fund_without_quarantine():
     assert get_classification(GLD_ISIN) == "sonstiger_fonds"
     assert get_teilfreistellung(GLD_ISIN) == 0.0
-    assert is_investment_fund(GLD_ISIN)
     assert not requires_classification_review(GLD_ISIN)
     info = get_etf_info(GLD_ISIN)
     assert info["ticker"] == "GLD"
@@ -187,11 +188,6 @@ def test_gld_is_verified_other_fund_without_quarantine():
 def test_active_classifications_have_valid_isins_and_audited_special_cases():
     assert all(is_valid_isin(isin) for isin in ETF_CLASSIFICATION)
     assert ETF_CLASSIFICATION_REVIEW == {}
-    assert len(ISIN_CORRECTIONS) == 70
-    assert all(
-        is_valid_isin(current_isin)
-        for _ticker, current_isin, _source in ISIN_CORRECTIONS.values()
-    )
     assert all(
         evidence["classification"] == get_classification(isin)
         for isin, evidence in PRODUCT_CLASSIFICATION_EVIDENCE.items()
@@ -199,7 +195,6 @@ def test_active_classifications_have_valid_isins_and_audited_special_cases():
     for lp_isin in ("US91232N2071", "US9123184098"):  # USO, UNG
         assert not requires_classification_review(lp_isin)
         assert get_routing_classification(lp_isin) == "personengesellschaft"
-        assert not is_investment_fund(lp_isin)
     assert get_classification("US46641Q3323") == "aktienfonds"  # JEPI
     assert get_classification("US46654Q2030") == "aktienfonds"  # JEPQ
     for other_fund in ("US74347W6012", "US74347W3530", "US9129087964"):
@@ -765,19 +760,20 @@ def test_limited_partnership_prior_year_withholding_excluded_from_line_41():
     assert rd["partnership_tax_items"] == {}
 
 
-def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
-    rd = calculate_fixture(
+def _put_assignment_and_sale(isin, sub_category):
+    """Put 15 angedient (Praemie 100), 100 Stueck danach mit IBKR-Gewinn 40 verkauft."""
+    return calculate_fixture(
         financial_instruments=[{
-            "assetCategory": "STK", "subCategory": "ETF",
-            "symbol": "UNG", "isin": UNG_ISIN,
+            "assetCategory": "STK", "subCategory": sub_category,
+            "symbol": "XYZ", "isin": isin,
         }],
         trades=[
             {
                 "tradeID": "OPT_SELL", "transactionID": "OPT_SELL",
                 "assetCategory": "OPT", "subCategory": "",
                 "transactionType": "ExchTrade", "buySell": "SELL",
-                "openCloseIndicator": "O", "symbol": "UNG P15",
-                "underlyingSymbol": "UNG", "conid": "9001",
+                "openCloseIndicator": "O", "symbol": "XYZ P15",
+                "underlyingSymbol": "XYZ", "conid": "9001",
                 "underlyingConid": "9000", "isin": "",
                 "quantity": "-1", "tradePrice": "1.00", "closePrice": "1.00",
                 "proceeds": "100", "cost": "-100", "fifoPnlRealized": "0",
@@ -791,8 +787,8 @@ def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
                 "tradeID": "OPT_ASSIGN", "transactionID": "OPT_ASSIGN",
                 "assetCategory": "OPT", "subCategory": "",
                 "transactionType": "BookTrade", "buySell": "BUY",
-                "openCloseIndicator": "C", "symbol": "UNG P15",
-                "underlyingSymbol": "UNG", "conid": "9001",
+                "openCloseIndicator": "C", "symbol": "XYZ P15",
+                "underlyingSymbol": "XYZ", "conid": "9001",
                 "underlyingConid": "9000", "isin": "",
                 "quantity": "1", "tradePrice": "0", "closePrice": "0",
                 "proceeds": "0", "cost": "100", "fifoPnlRealized": "0",
@@ -803,12 +799,12 @@ def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
                 "reportDate": "2025-06-20",
             },
             {
-                "tradeID": "UNG_SELL", "transactionID": "UNG_SELL",
-                "assetCategory": "STK", "subCategory": "ETF",
+                "tradeID": "XYZ_SELL", "transactionID": "XYZ_SELL",
+                "assetCategory": "STK", "subCategory": sub_category,
                 "transactionType": "ExchTrade", "buySell": "SELL",
-                "openCloseIndicator": "C", "symbol": "UNG",
+                "openCloseIndicator": "C", "symbol": "XYZ",
                 "underlyingSymbol": "", "conid": "9000",
-                "underlyingConid": "", "isin": UNG_ISIN,
+                "underlyingConid": "", "isin": isin,
                 "quantity": "-100", "tradePrice": "14.40", "closePrice": "14.40",
                 "proceeds": "1440", "cost": "-1400", "fifoPnlRealized": "40",
                 "fxRateToBase": "1", "ibCommission": "0", "currency": "EUR",
@@ -818,15 +814,19 @@ def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
             },
         ],
         closed_lots=[{
-            "assetCategory": "STK", "subCategory": "ETF",
-            "symbol": "UNG", "isin": UNG_ISIN, "currency": "EUR",
+            "assetCategory": "STK", "subCategory": sub_category,
+            "symbol": "XYZ", "isin": isin, "currency": "EUR",
             "conid": "9000", "quantity": "100", "cost": "1400",
             "fifoPnlRealized": "40", "fxRateToBase": "1",
             "openDateTime": "2025-06-20 16:00:00",
             "dateTime": "2025-08-01 10:00:00", "reportDate": "2025-08-01",
-            "closingTransactionID": "UNG_SELL",
+            "closingTransactionID": "XYZ_SELL",
         }],
     )
+
+
+def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
+    rd = _put_assignment_and_sale(UNG_ISIN, "ETF")
     # Stillhalterpraemie +100 EUR separat, UNG-Verlust -60 EUR -> Netto +40 EUR
     assert round(rd["options_gain_eur"], 2) == 100.00
     assert round(rd["options_loss_eur"], 2) == -60.00
@@ -840,6 +840,28 @@ def test_limited_partnership_same_year_put_assignment_routes_to_topf2():
     cat = rd["topf2_by_category"]["US-Personengesellschaften (LP/PTP)"]
     assert round(cat["gain"], 2) == 0.00
     assert round(cat["loss"], 2) == -60.00
+
+
+def test_put_premium_turns_gain_into_loss_in_the_bucket_of_the_product():
+    """Die Praemie wandert aus genau dem Topf der Aktie, Gewinn 40 wird Verlust 60."""
+    stock = _put_assignment_and_sale("US0378331005", "COMMON")
+    fund = _put_assignment_and_sale(QYLD_ISIN, "ETF")
+    etp = _put_assignment_and_sale(VXX_ISIN, "ETF")
+
+    def values(rd):
+        return [round(value, 2) for value in (
+            rd["zeile_20_stock_gains_eur"], rd["zeile_23_stock_losses_eur"],
+            rd["options_gain_eur"], rd["options_loss_eur"],
+            rd["kap_inv"]["etf_gain_raw_eur"],
+            rd["kap_inv"]["etf_loss_raw_eur"],
+        )]
+
+    assert values(stock) == [0, 60, 100, 0, 0, 0]
+    assert values(fund) == [0, 0, 100, 0, 0, -60]
+    assert values(etp) == [0, 0, 100, -60, 0, 0]
+    assert round(fund["kap_inv"]["etf_by_isin"][QYLD_ISIN]["loss"], 2) == -60
+    assert round(
+        etp["topf2_by_category"]["Crypto/Commodity ETPs"]["loss"], 2) == -60
 
 
 def test_unknown_product_has_no_automatic_tax_or_wht_fallback():
@@ -896,8 +918,8 @@ def test_unknown_product_has_no_automatic_tax_or_wht_fallback():
     assert round(item["wht_anrechenbar"], 2) == 0.00
     assert round(rd["kap_inv"]["etf_net_taxable_eur"], 2) == 0.00
     assert round(rd["zeile_41_withholding_tax_eur"], 2) == 0.00
-    assert UNKNOWN_ISIN in rd["kap_inv_form"]["blocked_isins"]
-    assert rd["kap_inv_form"]["lines"] == []
+    assert UNKNOWN_ISIN in build_view_model(rd, {})["kap_inv_form"]["blocked_isins"]
+    assert build_view_model(rd, {})["kap_inv_form"]["lines"] == []
     assert round(rd["fx_correction_by_topf"]["KAP-INV"], 2) == 100.00
     assert round(rd["fx_correction_kap_inv_taxable"], 2) == 0.00
     assert round(
@@ -1068,25 +1090,295 @@ def test_no_invstg_summary_excludes_anlage_so_overrides():
     assert summary == {}
 
 
-if __name__ == "__main__":
-    test_qyld_is_aktienfonds_with_30_percent_tfs()
-    test_qyld_sale_and_distribution_route_to_kap_inv()
-    test_gld_is_verified_other_fund_without_quarantine()
-    test_active_classifications_have_valid_isins_and_audited_special_cases()
-    test_ibit_routes_to_kap_inv_without_old_no_invstg_fallback()
-    test_limited_partnership_routes_to_topf2_with_notice()
-    test_limited_partnership_tageskurs_delta_enters_topf2()
-    test_limited_partnership_prior_year_only_carried_holding_and_buy_only()
-    test_limited_partnership_break_even_cross_year_assignment_sale()
-    test_limited_partnership_break_even_booktrade_and_same_day_binding()
-    test_limited_partnership_partial_year_wht_marked_uncredited()
-    test_limited_partnership_cli_output_prints_k1_notice()
-    test_limited_partnership_pnl_summary_fallback_routes_to_topf2()
-    test_limited_partnership_prior_year_withholding_excluded_from_line_41()
-    test_limited_partnership_same_year_put_assignment_routes_to_topf2()
-    test_unknown_product_has_no_automatic_tax_or_wht_fallback()
-    test_no_invstg_summary_is_reconciled_by_isin()
-    test_no_invstg_sale_and_distribution_route_to_topf2_summary()
-    test_no_invstg_withholding_tax_refunds_keep_their_sign()
-    test_no_invstg_summary_excludes_anlage_so_overrides()
-    print("OK: QYLD classification and no-InvStG reporting")
+def _etp_sale(trade_id, symbol, isin, pnl):
+    return {
+        "tradeID": trade_id, "assetCategory": "STK", "subCategory": "ETF",
+        "transactionType": "ExchTrade", "buySell": "SELL",
+        "symbol": symbol, "description": f"{symbol} ETC", "isin": isin,
+        "quantity": "-10", "fifoPnlRealized": str(pnl),
+        "fxRateToBase": "1", "currency": "EUR",
+        "dateTime": "2025-12-15 10:00:00", "tradeDate": "2025-12-15",
+        "reportDate": "2025-12-15",
+    }
+
+
+def test_wisdomtree_commodity_etcs_are_no_invstg_with_evidence():
+    # Kundenmeldung 12/2026: BRNT, AIGI und AIGA liefen als unbekannte Fonds
+    # nach KAP-INV. Alle sind swapbasierte ETCs ohne Lieferanspruch.
+    for isin, ticker in ((BRNT_ISIN, "BRNT"), (AIGI_ISIN, "AIGI"), (AIGA_ISIN, "AIGA")):
+        assert is_valid_isin(isin)
+        assert get_classification(isin) == "no_invstg"
+        assert get_etf_info(isin)["ticker"] == ticker
+        evidence = PRODUCT_CLASSIFICATION_EVIDENCE[isin]
+        assert evidence["classification"] == "no_invstg"
+        # Rn. 48 traegt die Einordnung, Rn. 57 grenzt zu § 23 EStG ab.
+        assert "Rn. 48" in evidence["quota_basis"]
+        assert "Rn. 57" in evidence["quota_basis"]
+        assert "kein Lieferanspruch" in evidence["quota_basis"]
+
+
+def test_catalogued_commodity_etcs_route_to_topf2_not_stocks():
+    rd = calculate_fixture(trades=[
+        _etp_sale("BRNT_SELL", "BRNT", BRNT_ISIN, 100),
+        _etp_sale("AIGI_SELL", "AIGI", AIGI_ISIN, -40),
+        _etp_sale("AIGA_SELL", "AIGA", AIGA_ISIN, 25),
+    ])
+
+    assert rd["kap_inv"]["etf_by_isin"] == {}
+    assert rd["kap_inv"]["etf_unknown_isins"] == []
+    assert round(rd["zeile_19_netto_eur"], 2) == 85.00
+    assert round(rd["zeile_20_stock_gains_eur"], 2) == 0.00
+    assert round(rd["zeile_23_stock_losses_eur"], 2) == 0.00
+    assert round(rd["zeile_22_other_losses_eur"], 2) == 40.00
+    summary = get_no_invstg_summary(rd)
+    assert round(summary[BRNT_ISIN]["gain"], 2) == 100.00
+    assert round(summary[AIGI_ISIN]["loss"], 2) == -40.00
+    assert round(summary[AIGA_ISIN]["gain"], 2) == 25.00
+
+
+def _unknown_etp_rows():
+    return dict(
+        trades=[_etp_sale("UNKNOWN_SELL", "UNKN", UNKNOWN_ISIN, 100)],
+        funds=[
+            {
+                "activityCode": "DIV", "reportDate": "2025-12-01",
+                "date": "2025-12-01", "amount": "20", "currency": "EUR",
+                "subCategory": "ETF", "isin": UNKNOWN_ISIN, "symbol": "UNKN",
+            },
+            {
+                "activityCode": "WHT", "reportDate": "2025-12-01",
+                "date": "2025-12-01", "amount": "-3", "currency": "EUR",
+                "subCategory": "ETF", "isin": UNKNOWN_ISIN, "symbol": "UNKN",
+            },
+        ],
+        closed_lots=[{
+            "assetCategory": "STK", "subCategory": "ETF",
+            "symbol": "UNKN", "isin": UNKNOWN_ISIN, "currency": "USD",
+            "quantity": "-10", "cost": "1000", "fifoPnlRealized": "100",
+            "openDateTime": "2025-01-15 10:00:00",
+            "dateTime": "2025-12-15 10:00:00", "reportDate": "2025-12-15",
+        }],
+        conversion_rates=[
+            {"fromCurrency": "USD", "toCurrency": "EUR",
+             "reportDate": "2025-01-15", "rate": "0.9"},
+            {"fromCurrency": "USD", "toCurrency": "EUR",
+             "reportDate": "2025-12-15", "rate": "1.0"},
+        ],
+    )
+
+
+def _unknown_etp_fixture(**kwargs):
+    return calculate_fixture(**_unknown_etp_rows(), **kwargs)
+
+
+def test_manual_no_invstg_override_routes_unknown_product_to_topf2():
+    rd = _unknown_etp_fixture(no_invstg_overrides=[UNKNOWN_ISIN])
+
+    assert rd["no_invstg_overrides_applied"] == [UNKNOWN_ISIN]
+    assert UNKNOWN_ISIN not in rd["kap_inv"]["etf_by_isin"]
+    assert rd["kap_inv"]["etf_unknown_isins"] == []
+    assert build_view_model(rd, {})["kap_inv_form"] == {}  # kein Fonds
+    # Gewinn 100 + Ausschuettung 20 in Topf 2, nichts in den Aktienzeilen.
+    assert round(rd["zeile_19_netto_eur"], 2) == 120.00
+    assert round(rd["zeile_20_stock_gains_eur"], 2) == 0.00
+    assert round(rd["zeile_41_withholding_tax_eur"], 2) == 3.00
+    # Tageskurs-Delta wandert mit nach Topf 2, nicht nach KAP-INV.
+    assert round(rd["fx_correction_by_topf"]["Topf2"], 2) == 100.00
+    assert round(rd["fx_correction_by_topf"].get("KAP-INV", 0), 2) == 0.00
+    trade_rows = [row for row in rd["trade_details"]
+                  if row.get("isin") == UNKNOWN_ISIN]
+    assert trade_rows and all(row["topf"] == "Topf2" for row in trade_rows)
+
+    summary = get_no_invstg_summary(rd, include_tageskurs=True)
+    item = summary[UNKNOWN_ISIN]
+    assert item["ticker"] == "UNKN"
+    assert round(item["gain"], 2) == 100.00
+    assert round(item["div"], 2) == 20.00
+    assert round(item["tageskurs"], 2) == 100.00
+    assert round(item["wht_reported"], 2) == 3.00
+
+    # Ohne Zuordnung bleibt das Produkt ein unbestaetigter Fonds.
+    baseline = _unknown_etp_fixture()
+    assert baseline["no_invstg_overrides_applied"] == []
+    assert baseline["kap_inv"]["etf_unknown_isins"] == [UNKNOWN_ISIN]
+
+
+def test_manual_no_invstg_override_never_beats_catalogue_or_anlage_so():
+    qyld_sale = _etp_sale("QYLD_SELL", "QYLD", QYLD_ISIN, 100)
+    rd = calculate_fixture(trades=[qyld_sale],
+                           no_invstg_overrides=[QYLD_ISIN])
+    assert rd["no_invstg_overrides_applied"] == []
+    assert QYLD_ISIN in rd["kap_inv"]["etf_by_isin"]
+
+    both = _unknown_etp_fixture(anlage_so_overrides=[UNKNOWN_ISIN],
+                                no_invstg_overrides=[UNKNOWN_ISIN])
+    assert both["anlage_so_overrides_applied"] == [UNKNOWN_ISIN]
+    assert both["no_invstg_overrides_applied"] == []
+    assert UNKNOWN_ISIN in both["anlage_so"]["by_isin"]
+    assert get_no_invstg_summary(both) == {}
+
+
+def test_no_invstg_summary_includes_manual_overrides_with_export_names():
+    summary = get_no_invstg_summary({
+        "all_traded_etf_isins": [UNKNOWN_ISIN],
+        "no_invstg_overrides_applied": [UNKNOWN_ISIN],
+        "trade_details": [{
+            "assetCategory": "STK", "topf": "Topf2", "isin": UNKNOWN_ISIN,
+            "symbol": "UNKN", "description": "Unknown Commodity ETC",
+            "pnl_eur": 50,
+        }],
+    })
+
+    item = summary[UNKNOWN_ISIN]
+    assert item["ticker"] == "UNKN"
+    assert item["name"] == "Unknown Commodity ETC"
+    assert item["gain"] == 50
+
+
+def test_invstg_toggle_off_keeps_commodity_etc_out_of_stock_lines():
+    # Der gemeldete Fehler: InvStG-Schalter aus schob die ETCs nach Zeile 20.
+    # Mit Katalogeintrag bleiben sie in Topf 2; nur echte Fonds (QYLD) werden
+    # beim ausgeschalteten Schalter wie Aktien behandelt.
+    import ui_model
+
+    rd = calculate_fixture(trades=[
+        _etp_sale("BRNT_SELL", "BRNT", BRNT_ISIN, 100),
+        _etp_sale("QYLD_SELL", "QYLD", QYLD_ISIN, 50),
+    ])
+    availability = ui_model.toggle_availability(rd)
+    toggles = ui_model.effective_toggles(
+        dict(ui_model.default_toggles(), invstg=False), availability)
+    final = ui_model.build_final_values(rd, toggles)
+    assert round(final["zeile_20"], 2) == 50.00
+    assert round(final["options_gain"], 2) == 100.00
+    assert round(final["zeile_19"], 2) == 150.00
+
+    on = ui_model.build_final_values(
+        rd, ui_model.effective_toggles(ui_model.default_toggles(),
+                                       availability))
+    assert round(on["zeile_20"], 2) == 0.00
+    assert round(on["options_gain"], 2) == 100.00
+
+
+def test_manual_no_invstg_override_on_pnl_summary_only_product_stays_selectable():
+    summary_row = {
+        "assetCategory": "STK", "subCategory": "ETF", "symbol": "UNKN",
+        "description": "Unknown ETC", "isin": UNKNOWN_ISIN,
+        "realizedSTProfit": "80", "realizedLTProfit": "0",
+        "realizedSTLoss": "-20", "realizedLTLoss": "0",
+    }
+    baseline = calculate_fixture(pnl_summary=[summary_row])
+    assert baseline["all_traded_etf_isins"] == [UNKNOWN_ISIN]
+    assert baseline["kap_inv"]["etf_unknown_isins"] == [UNKNOWN_ISIN]
+
+    rd = calculate_fixture(pnl_summary=[summary_row],
+                           no_invstg_overrides=[UNKNOWN_ISIN])
+    # Bliebe die ISIN hier nicht stehen, wuerde die GUI-Auswahl sie beim
+    # naechsten Lauf wegbereinigen (Zuordnung springt zurueck).
+    assert rd["all_traded_etf_isins"] == [UNKNOWN_ISIN]
+    assert rd["kap_inv"]["etf_unknown_isins"] == []
+    assert round(rd["zeile_19_netto_eur"], 2) == 60.00
+    assert round(rd["zeile_22_other_losses_eur"], 2) == 20.00
+    assert round(rd["zeile_20_stock_gains_eur"], 2) == 0.00
+    assert get_no_invstg_summary(rd)[UNKNOWN_ISIN]["manual"] is True
+
+    # Katalogisierte ETCs nur aus der PnL-Summary erscheinen ebenfalls in
+    # der Produktliste des Uploads.
+    brnt = calculate_fixture(pnl_summary=[dict(
+        summary_row, symbol="BRNT", isin=BRNT_ISIN)])
+    assert brnt["all_traded_etf_isins"] == [BRNT_ISIN]
+    assert round(brnt["zeile_19_netto_eur"], 2) == 60.00
+    assert get_no_invstg_summary(brnt)[BRNT_ISIN]["manual"] is False
+
+
+def test_manual_no_invstg_override_applies_without_etf_marker_on_rows():
+    # Die Flex-Feldauswahl ist je Sektion frei: Liefert nur SecuritiesInfo
+    # subCategory=ETF, muessen Trade, Tageskurs und Ausschuettung trotzdem
+    # der manuellen Zuordnung folgen (sonst Topf 1 trotz Topf-2-Hinweis).
+    def strip(rows):
+        return [dict(row, subCategory="") for row in rows]
+
+    base = _unknown_etp_rows()
+    rd = calculate_fixture(
+        trades=strip(base["trades"]), funds=strip(base["funds"]),
+        closed_lots=strip(base["closed_lots"]),
+        conversion_rates=base["conversion_rates"],
+        financial_instruments=[{
+            "assetCategory": "STK", "subCategory": "ETF", "symbol": "UNKN",
+            "isin": UNKNOWN_ISIN, "description": "Unknown ETC",
+        }],
+        no_invstg_overrides=[UNKNOWN_ISIN],
+    )
+    assert rd["no_invstg_overrides_applied"] == [UNKNOWN_ISIN]
+    assert round(rd["zeile_20_stock_gains_eur"], 2) == 0.00
+    assert round(rd["zeile_19_netto_eur"], 2) == 120.00
+    assert round(rd["fx_correction_by_topf"].get("Topf1", 0), 2) == 0.00
+    assert round(rd["fx_correction_by_topf"]["Topf2"], 2) == 100.00
+    item = get_no_invstg_summary(rd, include_tageskurs=True)[UNKNOWN_ISIN]
+    assert round(item["gain"], 2) == 100.00
+    assert round(item["div"], 2) == 20.00
+
+
+def test_manual_no_invstg_names_ignore_option_rows_on_same_isin():
+    # Stillhalter-Zeilen tragen die ISIN des Basiswerts, aber Optionssymbol
+    # und Praemientext; der Produktname muss aus der Wertpapierzeile kommen.
+    import ui_model
+
+    rd = _unknown_etp_fixture(no_invstg_overrides=[UNKNOWN_ISIN])
+    option_row = {
+        "isin": UNKNOWN_ISIN, "assetCategory": "OPT",
+        "symbol": "UNKN  250620P00010000",
+        "description": "Stillhalterprämie (Put, BMF Rn. 33)",
+        "dateTime": "2025-06-20 10:00:00", "topf": "Topf2", "pnl_eur": 0.0,
+    }
+    rd["trade_details"] = [option_row] + list(rd["trade_details"])
+    item = get_no_invstg_summary(rd)[UNKNOWN_ISIN]
+    assert item["ticker"] == "UNKN"
+    assert item["name"] == "UNKN ETC"
+    notices = ui_model.collect_notices(rd)
+    body = next(n["body"] for n in notices
+                if n["id"] == "no_invstg_manual_assignment")
+    assert f"UNKN ({UNKNOWN_ISIN})" in body
+    assert "250620P" not in body
+
+
+def test_manual_so_fifo_fallback_counts_buys_without_etf_marker():
+    # Ohne CLOSED_LOTs ermittelt der FIFO-Fallback die Haltedauer aus den
+    # Kaeufen. Er muss dieselben Zeilen sehen wie das Routing, auch wenn nur
+    # SecuritiesInfo subCategory=ETF liefert.
+    buy = dict(_etp_sale("UNKNOWN_BUY", "UNKN", UNKNOWN_ISIN, 0),
+               buySell="BUY", quantity="10", fifoPnlRealized="0",
+               dateTime="2023-01-10 10:00:00", tradeDate="2023-01-10",
+               reportDate="2023-01-10", subCategory="")
+    sell = dict(_etp_sale("UNKNOWN_SELL", "UNKN", UNKNOWN_ISIN, 100),
+                subCategory="")
+    rd = calculate_fixture(
+        trades=[buy, sell],
+        financial_instruments=[{
+            "assetCategory": "STK", "subCategory": "ETF", "symbol": "UNKN",
+            "isin": UNKNOWN_ISIN, "description": "Unknown ETC",
+        }],
+        anlage_so_overrides=[UNKNOWN_ISIN],
+    )
+    so = rd["anlage_so"]
+    assert round(so["tax_free_gain"], 2) == 100.00
+    assert round(so["unknown_gain"], 2) == 0.00
+    assert round(rd["zeile_20_stock_gains_eur"], 2) == 0.00
+
+
+def test_so_leap_day_fifo_matches_closed_lot():
+    """A leap-day purchase is taxable through February 28 and tax-free from March 1."""
+    isin = "DE000A0S9GB0"
+    buy = dict(_etp_sale("BUY", "4GLD", isin, 0), buySell="BUY", quantity="10",
+               dateTime="2024-02-29 10:00:00", tradeDate="2024-02-29",
+               reportDate="2024-02-29")
+    for day, expected_free in (("2025-02-28", 0), ("2025-03-01", 100), ("2025-03-02", 100)):
+        sell = dict(_etp_sale("SELL", "4GLD", isin, 100),
+                    dateTime=f"{day} 10:00:00", tradeDate=day, reportDate=day)
+        lot = dict(sell, openDateTime=buy["dateTime"], quantity="10")
+        closed = calculate_fixture(trades=[buy, sell], closed_lots=[lot])["anlage_so"]
+        fifo = calculate_fixture(trades=[buy, sell])["anlage_so"]
+        assert closed["tax_free_gain"] == expected_free, day
+        assert closed["taxable_gain"] == 100 - expected_free, day
+        assert fifo["tax_free_gain"] == closed["tax_free_gain"], day
+        assert fifo["taxable_gain"] == closed["taxable_gain"], day

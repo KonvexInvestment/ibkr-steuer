@@ -5,6 +5,7 @@ import csv
 import io
 import math
 import os
+import re
 import sys
 import tempfile
 
@@ -16,12 +17,11 @@ from calculate_tax_report import (
     calculate_tax,
     compare_kap_inv_wht_modes,
     format_german_date,
-    get_kap_line_41_for_reporting,
-    get_kap_inv_wht_for_reporting,
     get_withholding_tax_for_reporting,
     get_wht_event_status_label,
-    merge_kap_inv_wht_for_reporting,
+    merge_report_data,
 )
+from ui_model import build_view_model
 
 
 def calculate_for_funds(funds, dba_beta=False, coverage_from="2025-01-01"):
@@ -107,12 +107,7 @@ def test_kap_inv_wht_anrechenbar_uses_event_cap():
     kap_inv = rd["kap_inv"]
     assert round(kap_inv["etf_wht_eur"], 2) == 150.00
     assert round(kap_inv["etf_wht_anrechenbar_eur"], 2) == 150.00
-    assert round(get_kap_inv_wht_for_reporting(kap_inv), 2) == 150.00
     assert round(rd["zeile_41_withholding_tax_eur"], 2) == 150.00
-
-
-def test_kap_inv_wht_reporting_falls_back_for_legacy_data():
-    assert get_kap_inv_wht_for_reporting({"etf_wht_eur": 150.0}) == 150.0
 
 
 def test_dba_beta_is_opt_in_and_legacy_mode_is_default():
@@ -152,38 +147,19 @@ def test_dba_beta_is_opt_in_and_legacy_mode_is_default():
     assert len(beta["kap_inv"]["wht_events"]) == 1
 
 
-def test_line_41_invstg_toggle_replaces_fund_tax_without_double_counting():
-    report = {
-        "zeile_41_withholding_tax_eur": 160.0,
-        "withholding_tax_eur": 10.0,
-        "kap_inv": {
-            "etf_wht_eur": 300.0,
-            "etf_wht_anrechenbar_eur": 150.0,
-        },
-    }
-    assert get_kap_line_41_for_reporting(report, True) == 160.0
-    assert get_kap_line_41_for_reporting(report, False) == 310.0
-
-    legacy_report = {
-        "withholding_tax_eur": 10.0,
-        "kap_inv": {"etf_wht_eur": 150.0},
-    }
-    assert get_kap_line_41_for_reporting(legacy_report, True) == 160.0
-    assert get_kap_line_41_for_reporting(legacy_report, False) == 160.0
-
-
 def test_multi_account_sums_finished_credits_without_global_recap():
-    account_one = calculate_creditable_foreign_tax(1000, 300, 0, 0.30, 0.15)
-    account_two = calculate_creditable_foreign_tax(1000, 0, 0, 0.30, 0.15)
-    merged = merge_kap_inv_wht_for_reporting([
-        {"etf_wht_anrechenbar_eur": account_one["creditable_tax_eur"]},
-        {"etf_wht_anrechenbar_eur": account_two["creditable_tax_eur"]},
-    ])
-    assert merged == 150.0
-    globally_recalculated = calculate_creditable_foreign_tax(
-        2000, 300, 0, 0.30, 0.15
-    )["creditable_tax_eur"]
-    assert globally_recalculated == 300.0
+    common = {
+        "fxRateToBase": "1", "currency": "EUR", "subCategory": "ETF",
+        "isin": "US78462F1030", "symbol": "SPY",
+        "date": "2025-06-30", "reportDate": "2025-06-30",
+    }
+    dividend = {**common, "activityCode": "DIV", "amount": "1000"}
+    tax = {**common, "activityCode": "FRTAX", "amount": "-300"}
+    merged = merge_report_data([
+        calculate_for_funds([dividend, tax], dba_beta=True),
+        calculate_for_funds([dividend], dba_beta=True)])
+    # Über beide Konten gerechnet wären 300 EUR anrechenbar (15 % von 2.000).
+    assert merged["kap_inv"]["etf_wht_anrechenbar_eur"] == 150.0
 
 
 def test_verified_us_funds_have_treaty_rate():
@@ -208,6 +184,8 @@ def test_verified_us_funds_have_treaty_rate():
     # ProShares Trust I (1940-Act-RICs) behalten den 15%-Satz
     assert get_foreign_tax_treaty_rate("US74347X8314") == 0.15  # TQQQ
     assert get_foreign_tax_treaty_rate("US74347G4405") == 0.15  # BITO
+    # Volatility Shares Trust (RIC), nicht der VS Trust von SVIX
+    assert get_foreign_tax_treaty_rate("US92864M3016") == 0.15  # BITX
     assert not is_valid_isin("US74347X8492")
     # unbekannte ISINs bleiben unbelegt
     assert get_foreign_tax_treaty_rate("IE00B4L5Y983") is None
@@ -240,7 +218,7 @@ def test_paid_short_distributions_are_excluded_from_form_lines():
     assert round(spy["div"], 2) == 50.00
     assert round(spy["div_received"], 2) == 100.00
     assert round(spy["div_paid"], 2) == -50.00
-    form = rd["kap_inv_form"]
+    form = build_view_model(rd, {})["kap_inv_form"]
     lines = {line["line"]: line for line in form["lines"]}
     # Zeile 4 zeigt nur die ZUGEFLOSSENE Ausschuettung, kein Netting
     assert round(lines[4]["amount_raw_eur"], 2) == 100.00
@@ -250,6 +228,74 @@ def test_paid_short_distributions_are_excluded_from_form_lines():
     assert round(paid[0]["paid_distribution_eur"], 2) == -50.00
     assert form["status"] == "paid_distribution_review_required"
     assert any("gezahlte" in w.lower() for w in form["warnings"])
+
+
+def test_reversed_distributions_are_not_treated_as_paid():
+    # IBKR storniert Ausschuettungen ("... - Reversal") und bucht sie
+    # korrigiert neu. Der Storno mindert die zugeflossene Ausschuettung und
+    # ist keine gezahlte Ausschuettung (Short); sonst doppelte Erfassung.
+    common = {
+        "currency": "EUR",
+        "subCategory": "ETF",
+        "isin": "US78462F1030",
+        "symbol": "SPY",
+        "reportDate": "2025-03-15",
+        "date": "2025-03-15",
+    }
+    desc = "SPY(US78462F1030) Cash Dividend EUR 0.10 per Share"
+    rd = calculate_for_funds([
+        {**common, "activityCode": "DIV", "amount": "100",
+         "activityDescription": desc},
+        {**common, "activityCode": "DIV", "amount": "-100",
+         "activityDescription": desc + " - Reversal"},
+        {**common, "activityCode": "DIV", "amount": "101",
+         "activityDescription": desc},
+        {**common, "activityCode": "PIL", "amount": "1",
+         "activityDescription": "SPY Payment in Lieu of Dividend"},
+        {**common, "activityCode": "PIL", "amount": "-1",
+         "activityDescription": "SPY Payment in Lieu of Dividend - Reversal"},
+    ])
+    spy = rd["kap_inv"]["etf_by_isin"]["US78462F1030"]
+    assert round(spy["div"], 2) == 101.00
+    assert round(spy["div_received"], 2) == 101.00
+    assert round(spy.get("div_paid", 0.0), 2) == 0.00
+    form = build_view_model(rd, {})["kap_inv_form"]
+    lines = {line["line"]: line for line in form["lines"]}
+    assert round(lines[4]["amount_raw_eur"], 2) == 101.00
+    assert not form["negative_distribution_details"]
+    assert form["status"] != "paid_distribution_review_required"
+
+
+def test_reversal_without_distribution_in_tax_year_is_a_review_case():
+    # Ausschuettung am 31.12. des Vorjahres, Storno und Neubuchung erst im
+    # Januar gebucht: Der Storno hat im Steuerjahr kein Gegenstueck. Die
+    # Ausschuettungszeile darf nicht still negativ werden, der Rest ist
+    # Prueffall.
+    common = {
+        "currency": "EUR",
+        "subCategory": "ETF",
+        "isin": "US78462F1030",
+        "symbol": "SPY",
+        "date": "2024-12-31",
+        "reportDate": "2025-01-02",
+    }
+    desc = "SPY(US78462F1030) Cash Dividend EUR 0.10 per Share"
+    rd = calculate_for_funds([
+        {**common, "activityCode": "DIV", "amount": "-100",
+         "activityDescription": desc + " - Reversal"},
+        {**common, "activityCode": "DIV", "amount": "90",
+         "activityDescription": desc},
+    ])
+    form = build_view_model(rd, {})["kap_inv_form"]
+    lines = {line["line"]: line for line in form["lines"]}
+    assert round(lines.get(4, {}).get("amount_raw_eur", 0.0), 2) == 0.00
+    details = form["reversal_without_distribution_details"]
+    assert [d["isin"] for d in details] == ["US78462F1030"]
+    assert round(details[0]["reversal_remainder_eur"], 2) == -10.00
+    assert form["status"] == "distribution_reversal_review_required"
+    assert any("Stornierte Ausschüttungen" in w for w in form["warnings"])
+    assert not any(re.search(r"\.\d{2} EUR", w) for w in form["warnings"]), form["warnings"]
+    assert not form["negative_distribution_details"]
 
 
 def test_prior_year_refund_is_kept_out_of_line_41():
@@ -711,36 +757,6 @@ def test_kap_inv_wht_refunds_keep_their_sign():
     ], dba_beta=True)["kap_inv"]
     assert round(refund_only["etf_wht_eur"], 2) == -20.00
     assert round(refund_only["etf_wht_anrechenbar_eur"], 2) == -20.00
-    assert round(get_kap_inv_wht_for_reporting(refund_only), 2) == -20.00
     review = refund_only["wht_review_items"]
     assert len(review) == 1
     assert review[0]["status"] == "unmatched_refund"
-
-
-if __name__ == "__main__":
-    test_creditable_tax_uses_caps_instead_of_proportional_tfs_reduction()
-    test_kap_inv_wht_anrechenbar_uses_event_cap()
-    test_kap_inv_wht_reporting_falls_back_for_legacy_data()
-    test_dba_beta_is_opt_in_and_legacy_mode_is_default()
-    test_line_41_invstg_toggle_replaces_fund_tax_without_double_counting()
-    test_multi_account_sums_finished_credits_without_global_recap()
-    test_verified_us_funds_have_treaty_rate()
-    test_paid_short_distributions_are_excluded_from_form_lines()
-    test_prior_year_refund_is_kept_out_of_line_41()
-    test_prior_year_corrections_of_stocks_leave_current_year_tax_intact()
-    test_year_boundary_withholding_stays_with_its_dividend()
-    test_action_id_links_misdated_second_correction_to_prior_year()
-    test_orphan_net_refund_belongs_to_an_earlier_year_with_full_year_export()
-    test_orphan_net_refund_without_full_year_coverage_is_unresolved()
-    test_quarter_export_refund_is_not_moved_to_a_prior_year()
-    test_orphan_withholding_without_distribution_stays_in_the_year()
-    test_year_end_distribution_booked_in_january_needs_coverage()
-    test_year_boundary_is_resolved_by_action_id()
-    test_german_tax_with_prior_year_date_is_not_moved()
-    test_booking_and_entitlement_dates_stay_visible_in_review()
-    test_review_rows_carry_product_identity()
-    test_status_labels_are_user_facing_with_safe_fallback()
-    test_mode_comparison_sums_per_account_and_never_recalculates_merged()
-    test_withholding_tax_reporting_normalizes_zero()
-    test_kap_inv_wht_refunds_keep_their_sign()
-    print("OK: KAP-INV WHT reporting")

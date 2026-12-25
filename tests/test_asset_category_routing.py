@@ -32,6 +32,7 @@ from calculate_tax_report import (  # noqa: E402
     register_unhandled_activity_code,
     register_unrouted_category,
 )
+from ui_model import build_view_model  # noqa: E402
 
 
 def _write_csv(path, rows):
@@ -298,8 +299,8 @@ def test_pnl_summary_unknown_etf_routes_to_kap_inv():
     _assert_close(fund["gain"], 125.0, "KAP-INV-Gewinn roh")
     _assert_close(fund["loss"], -25.0, "KAP-INV-Verlust roh")
     assert isin in report["kap_inv"]["etf_unknown_isins"]
-    assert isin in report["kap_inv_form"]["blocked_isins"]
-    assert report["kap_inv_form"]["status"] == "classification_review_required"
+    assert isin in build_view_model(report, {})["kap_inv_form"]["blocked_isins"]
+    assert build_view_model(report, {})["kap_inv_form"]["status"] == "classification_review_required"
     print("  OK  pnl_summary: unbekannter ETF bleibt KAP-INV-Prueffall")
 
 
@@ -440,24 +441,3 @@ def test_category_tables_are_consistent():
     assert not overlap, f"Kategorie gleichzeitig geroutet und ausgenommen: {overlap}"
     assert "STK" not in TOPF2_ASSET_CATEGORIES, "Aktien laufen ueber den eigenen Zweig"
     print("  OK  Kategorie-Tabellen konsistent")
-
-
-if __name__ == "__main__":
-    print("Instrumentenkategorien: Routing und Guard")
-    test_warrants_route_to_topf2()
-    test_cfd_trades_route_to_topf2()
-    test_cfd_interest_is_income_and_cfd_fees_are_not_deductible()
-    test_unknown_category_is_flagged_instead_of_swallowed()
-    test_cash_rows_do_not_trigger_the_guard()
-    test_pnl_summary_fallback_routes_warrants()
-    test_pnl_summary_fallback_flags_unknown_category()
-    test_pnl_summary_fallback_ignores_history_trade_presence()
-    test_pnl_summary_unknown_etf_routes_to_kap_inv()
-    test_registry_helper_is_additive_and_skips_known_categories()
-    test_category_tables_are_consistent()
-    test_fee_codes_are_reported_and_transaction_tax_requires_review()
-    test_unknown_activity_code_is_flagged()
-    test_ignored_codes_stay_silent()
-    test_activity_code_registry_helper()
-    test_activity_code_tables_are_disjoint()
-    print("Alle Tests bestanden.")

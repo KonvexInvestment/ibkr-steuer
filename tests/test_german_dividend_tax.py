@@ -183,7 +183,3 @@ class GermanDividendTaxTest(unittest.TestCase):
         de_fund = [e for e in review if e["code"] == "DE-Steuer auf Fonds"]
         self.assertEqual(len(de_fund), 1)
         self.assertEqual(round(de_fund[0]["amount_eur"], 2), -15.00)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -8,16 +8,20 @@ Deckt ab (PLAN.md Revision 6):
 - Toggle-Inventar: Verfuegbarkeit (inkl. Tageskurs-Netto-Null-Fall und
   Variante-B aus der Pre-Override-Zeile-7), effektive Toggles
 - build_final_values: Zufluss, InvStG-Reintegration, Tageskurs,
-  Variante-B-Invariante, WHT-Override
-- apply_etf_overrides / recalc_wht_per_account (kontoweise Summierung)
+  Variante-B-Invariante
+- confirm_funds: bestätigte Fondsart je Konto
 - Immutabilitaets-Guard: kein Builder/Collector mutiert seine Eingaben
 - collect_notices: Registry-Vollstaendigkeit (kein Warnpfad verschwindet)
 - Navigation: visible_pages / normalize_nav
 """
 
+import contextlib
 import copy
+import io
 import os
+import re
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -27,36 +31,26 @@ import calculate_tax_report  # noqa: E402
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 
+with tempfile.TemporaryDirectory() as _empty, contextlib.redirect_stdout(io.StringIO()):
+    _EMPTY_REPORT = calculate_tax_report.calculate_tax(_empty, tax_year=2025)
+
+
 def make_report(**overrides):
-    report = {
-        'tax_year': 2025,
-        'base_currency': 'EUR',
-        'stocks_gain_eur': 1000.0,
-        'stocks_loss_eur': -200.0,
-        'dividends_eur': 100.0,
-        'interest_eur': 10.0,
-        'options_gain_eur': 500.0,
-        'options_loss_eur': -100.0,
-        'topf_1_aktien_netto': 800.0,
-        'topf_2_sonstiges_netto': 510.0,
-        'zeile_19_netto_eur': 1310.0,
-        'zeile_20_stock_gains_eur': 1000.0,
-        'zeile_22_other_losses_eur': 100.0,
-        'zeile_23_stock_losses_eur': 200.0,
-        'zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur': 0.0,
-        'zeile_37_kapitalertragsteuer_eur': 0.0,
-        'zeile_38_solidaritaetszuschlag_eur': 0.0,
-        'zeile_41_withholding_tax_eur': 15.0,
-        'withholding_tax_eur': 15.0,
-        'fx_correction_total': 0.0,
-        'fx_correction_by_topf': {},
-        'fx_corr_gain_adj': {},
-        'fx_corr_loss_adj': {},
-        'fx_results': {},
-        'kap_inv': {},
-        'anlage_so': {},
-        'audit': {'stillhalter_details': [], 'cross_year_premium_eur': 0.0},
-    }
+    """Vollständiger Report eines leeren Exports mit einfachen Beträgen.
+
+    Felder in ``kap_inv``, ``anlage_so`` und ``audit`` werden einzeln
+    überschrieben, alles andere trägt, was der Core liefert.
+    """
+    report = copy.deepcopy(_EMPTY_REPORT)
+    report.update(
+        stocks_gain_eur=1000.0, stocks_loss_eur=-200.0,
+        dividends_eur=100.0, interest_eur=10.0,
+        options_gain_eur=500.0, options_loss_eur=-100.0,
+        withholding_tax_eur=15.0, zeile_41_withholding_tax_eur=15.0,
+        has_trade_price=True, xml_has_fx_data=True)
+    for name in ('kap_inv', 'anlage_so', 'audit'):
+        report[name].update(overrides.pop(name, {}))
+    assert overrides.keys() <= report.keys(), overrides.keys() - report.keys()
     report.update(overrides)
     return report
 
@@ -85,7 +79,7 @@ def test_fx_unresolved_is_explicit_in_finals_and_notice_inventory():
     assert notice['target'] == 'kap'
     assert 'Nicht ermittelt bedeutet nicht null' in notice['body']
     assert 'Konto SYNTHETIC' in notice['body']
-    assert 'Stichtagskurs' in notice['body']
+    assert 'Statement of Funds' in notice['body']
     assert 'missing_fx_transactions' not in {n['id'] for n in notices}
     assert report == original
 
@@ -228,28 +222,6 @@ def test_append_xml_uploads_preserves_existing_dataset_and_csv():
     assert repeated['dropped_duplicates'] == []
 
 
-def test_find_period_overlaps():
-    def acct(*ranges):
-        return {'U1': [
-            {'from_date': f, 'to_date': t, 'name': f"x{i}.xml"}
-            for i, (f, t) in enumerate(ranges)
-        ]}
-
-    # Disjunkte Quartale: ok
-    assert ui_model.find_period_overlaps(acct(
-        ('2025-01-01', '2025-03-31'), ('2025-04-01', '2025-06-30'),
-    )) == []
-    # Ueberlappung im selben Jahr: Fehler
-    overlaps = ui_model.find_period_overlaps(acct(
-        ('2025-01-01', '2025-06-30'), ('2025-04-01', '2025-12-31'),
-    ))
-    assert len(overlaps) == 1 and overlaps[0]['account_id'] == 'U1'
-    # Verschiedene Jahre (History-Modus): nie ein Fehler
-    assert ui_model.find_period_overlaps(acct(
-        ('2024-01-01', '2024-12-31'), ('2025-01-01', '2025-12-31'),
-    )) == []
-
-
 # ── Cache-Protokoll ──────────────────────────────────────────────────────────
 
 def test_input_key_changes_with_every_compute_parameter():
@@ -263,6 +235,14 @@ def test_input_key_changes_with_every_compute_parameter():
     # Reihenfolge der SO-Overrides ist kanonisch
     assert (ui_model.build_input_key('d1', 'c1', True, False, ['B', 'A'])
             == ui_model.build_input_key('d1', 'c1', True, False, ['A', 'B']))
+    # Manuelle Zuordnung "Kein Investmentfonds" ist ein Compute-Parameter;
+    # sie darf nicht mit derselben ISIN als SO-Override verwechselt werden.
+    assert base == ui_model.build_input_key('d1', 'c1', True, False, ['A'], [])
+    assert base != ui_model.build_input_key('d1', 'c1', True, False, ['A'], ['N'])
+    assert (ui_model.build_input_key('d1', 'c1', True, False, [], ['A'])
+            != ui_model.build_input_key('d1', 'c1', True, False, ['A'], []))
+    assert (ui_model.build_input_key('d1', 'c1', True, False, [], ['B', 'A'])
+            == ui_model.build_input_key('d1', 'c1', True, False, [], ['A', 'B']))
 
 
 def test_view_key_changes_with_every_domain_input():
@@ -369,6 +349,180 @@ def test_final_values_zufluss_subtracts_cross_year_premium():
     assert abs(final['options_gain'] - (500.0 - 40.0)) < 1e-9
 
 
+def _prior_close_report(**audit):
+    """Core-Rohwerte: Die Prämie des glattgestellten Vorjahres-Shorts (25 EUR)
+    ist schon von options_gain, Topf 2 und Zeile 19 abgezogen."""
+    base = {
+        'stillhalter_details': [],
+        'cross_year_premium_eur': 0.0,
+        'prior_zufluss_details': [
+            {'symbol': 'XYZ 250117P00100000', 'sell_year': 2024,
+             'quantity': 1, 'premium_eur': 25.0}],
+        'prior_zufluss_correction_eur': 25.0,
+    }
+    base.update(audit)
+    return make_report(audit=base)
+
+
+def test_zufluss_toggle_available_with_prior_closings_only():
+    # Ohne Vorjahres-Andienung muss der Schalter trotzdem erscheinen: Ein
+    # nicht verfügbarer Toggle wirkt als aus und gäbe die Prämie zurück.
+    report = _prior_close_report()
+    availability = ui_model.toggle_availability(report)
+    assert availability['zufluss'] is True
+    toggles = ui_model.effective_toggles(
+        ui_model.default_toggles(), availability)
+    assert toggles['zufluss'] is True
+    final = ui_model.build_final_values(report, toggles)
+    assert abs(final['zeile_19'] - 1310.0) < 1e-9
+    assert abs(final['topf_2'] - 510.0) < 1e-9
+    assert abs(final['options_gain'] - 500.0) < 1e-9
+    assert final['zufluss_shift'] == 0
+    assert ui_model.toggle_availability(make_report())['zufluss'] is False
+
+
+def test_final_values_zufluss_off_restores_prior_close_premium():
+    report = _prior_close_report()
+    toggles = ui_model.effective_toggles(
+        dict(ui_model.default_toggles(), zufluss=False),
+        ui_model.toggle_availability(report))
+    final = ui_model.build_final_values(report, toggles)
+    assert abs(final['zeile_19'] - (1310.0 + 25.0)) < 1e-9
+    assert abs(final['topf_2'] - (510.0 + 25.0)) < 1e-9
+    assert abs(final['options_gain'] - (500.0 + 25.0)) < 1e-9
+    assert abs(final['zeile_22'] - 100.0) < 1e-9
+    assert abs(final['zeile_19'] - (final['topf_1'] + final['topf_2'])) < 1e-9
+    assert final['zufluss_shift'] == 25.0
+
+
+def test_final_values_zufluss_switches_both_sources_together():
+    report = _prior_close_report(
+        stillhalter_details=[{'is_cross_year': True, 'premium_eur': 40.0}],
+        cross_year_premium_eur=40.0,
+    )
+    availability = ui_model.toggle_availability(report)
+    on = ui_model.build_final_values(report, ui_model.effective_toggles(
+        ui_model.default_toggles(), availability))
+    off = ui_model.build_final_values(report, ui_model.effective_toggles(
+        dict(ui_model.default_toggles(), zufluss=False), availability))
+    # An: Andienungsprämie heraus, Glattstellungsprämie bleibt abgezogen.
+    assert abs(on['zeile_19'] - (1310.0 - 40.0)) < 1e-9
+    # Aus: beide Vorjahres-Prämien bleiben im Steuerjahr.
+    assert abs(off['zeile_19'] - (1310.0 + 25.0)) < 1e-9
+    assert abs((off['zeile_19'] - on['zeile_19']) - (40.0 + 25.0)) < 1e-9
+    for final in (on, off):
+        assert abs(final['zeile_19']
+                   - (final['topf_1'] + final['topf_2'])) < 1e-9
+
+
+def test_zufluss_off_notice_only_when_switched_off():
+    report = _prior_close_report()
+    ids_on = {n['id'] for n in ui_model.collect_notices(
+        report, {'zufluss_on': True})}
+    assert 'zufluss_off' not in ids_on
+    assert 'zufluss_off' not in {
+        n['id'] for n in ui_model.collect_notices(
+            make_report(), {'zufluss_on': False})}
+    notices = {n['id']: n for n in ui_model.collect_notices(
+        report, {'zufluss_on': False})}
+    notice = notices['zufluss_off']
+    assert notice['class'] == 'transparenz'
+    assert '1 Position(en) aus Glattstellungen mit 25,00 EUR' in notice['body']
+    assert 'BMF Rn. 25 und 33' in notice['body']
+    assert '§ 153 Abs. 1 AO' in notice['body']
+    assert '\u2014' not in notice['body']
+    assert 'Put-Andienungen' not in notice['body']
+    assert 'am Exportende noch offen' not in notice['body']
+
+
+def test_zufluss_off_notice_names_put_basis_and_open_prior_shorts():
+    # Strike-Basis aus Vorjahres-Put-Andienungen hängt nicht am Schalter;
+    # ausgeschaltet nennt der Hinweis sie, ebenso noch offene Vorjahres-Shorts.
+    report = _prior_close_report(
+        cross_year_put_corrections=[
+            {'symbol': 'XYZ', 'shares': 100, 'correction_eur': 30.0},
+            {'symbol': 'XYZ', 'shares': 50, 'correction_eur': 15.0}],
+        open_short_lots=[
+            {'date': '2024-11-04', 'premium_eur': 10.0, 'quantity': 1},
+            {'date': '2025-03-03', 'premium_eur': 80.0, 'quantity': 1}])
+    body = {n['id']: n for n in ui_model.collect_notices(
+        report, {'zufluss_on': False})}['zufluss_off']['body']
+    assert ('Bei 2 geschlossenen Position(en) aus Andienungen früherer Jahre'
+            in body)
+    # Kein Betrag und kein Topf: correction_eur trifft auch Fonds und steht
+    # vor Tageskurs-Korrektur.
+    assert 'Topf 1' not in body and '45.00' not in body
+    assert '1 Short-Position(en) aus Vorjahren sind am Exportende noch offen' in body
+
+
+def test_zufluss_off_topf2_breakdown_cancels_core_loss_entry():
+    # Der Core bucht den Abzug als Verlust der Kategorie Stillhalterprämien
+    # (IBKR-Gewinn 525 enthält die Vorjahres-Prämie, -25 Korrektur, -100
+    # echte Verluste). Ausgeschaltet hebt die Zufluss-Anpassung in derselben
+    # Spalte genau diesen Eintrag auf; beide Spalten bleiben additiv.
+    report = _prior_close_report()
+    toggles = ui_model.effective_toggles(
+        dict(ui_model.default_toggles(), zufluss=False),
+        ui_model.toggle_availability(report))
+    final = ui_model.build_final_values(report, toggles)
+    breakdown = ui_model.calculate_tax_report.build_topf2_breakdown(
+        {'Stillhalterprämien': {'gain': 525.0, 'loss': -125.0}},
+        final['dividends'], final['interest'],
+        zufluss_adjustment=final['zufluss_shift'],
+    )
+    row = next(r for r in breakdown['rows'] if r['label'] == 'Zufluss-Anpassung')
+    assert row['gain'] == 0.0 and row['loss'] == 25.0
+    assert abs(breakdown['net'] - final['topf_2']) < 1e-9
+    assert abs(breakdown['total_gain'] - final['dividends'] - final['interest']
+               - 525.0) < 1e-9
+    assert abs(breakdown['total_loss'] - (-100.0)) < 1e-9
+
+
+def test_zufluss_off_ignores_non_positive_core_correction():
+    # Der Core zieht nur eine positive Summe ab; ausgeschaltet darf die
+    # Ansicht dann auch nichts zurückgeben.
+    report = _prior_close_report(prior_zufluss_correction_eur=-0.5)
+    toggles = ui_model.effective_toggles(
+        dict(ui_model.default_toggles(), zufluss=False),
+        ui_model.toggle_availability(report))
+    final = ui_model.build_final_values(report, toggles)
+    assert final['zufluss_shift'] == 0
+    assert final['zufluss_prior_premium_kept'] == 0
+    assert abs(final['zeile_19'] - 1310.0) < 1e-9
+
+
+def test_zufluss_preview_caution_needs_visible_toggle():
+    # Ohne Vorjahres-Andienung oder -Glattstellung ist der Schalter nicht
+    # verfügbar und wirkt als aus, ohne final zu ändern: kein Vorbehalt.
+    context = {'preview': {'pending': [], 'groups': []}}
+    report = make_report(audit={
+        'stillhalter_details': [], 'prior_zufluss_details': [],
+        'open_short_lots': [{'date': '2024-11-04', 'premium_eur': 0.0,
+                             'quantity': 1}]})
+    assert ui_model.toggle_availability(report)['zufluss'] is False
+    vm = ui_model.build_view_model(report, {}, context)
+    assert ui_model.ZUFLUSS_OFF_PREVIEW_CAUTION not in vm['preview']['cautions']
+
+
+def test_zufluss_off_preview_cautions_prior_year_open_shorts():
+    context = {'preview': {'pending': [], 'groups': []}}
+    lots = [
+        {'date': '2024-11-04', 'premium_eur': 0.0, 'quantity': 1},
+        {'date': '2025-03-03', 'premium_eur': 80.0, 'quantity': 1},
+    ]
+    report = _prior_close_report(open_short_lots=lots)
+    off = {'toggles': dict(ui_model.default_toggles(), zufluss=False)}
+    vm = ui_model.build_view_model(report, off, context)
+    assert ui_model.ZUFLUSS_OFF_PREVIEW_CAUTION in vm['preview']['cautions']
+    vm_on = ui_model.build_view_model(report, {}, context)
+    assert ui_model.ZUFLUSS_OFF_PREVIEW_CAUTION not in vm_on['preview']['cautions']
+    # Nur Lots des Steuerjahres oder übertragene Shorts: kein Vorbehalt.
+    own_year = _prior_close_report(open_short_lots=[
+        lots[1], dict(lots[0], transferred=True)])
+    vm_own = ui_model.build_view_model(own_year, off, context)
+    assert ui_model.ZUFLUSS_OFF_PREVIEW_CAUTION not in vm_own['preview']['cautions']
+
+
 def test_final_values_invstg_off_reintegrates_etf():
     report = make_report(kap_inv={
         'etf_by_isin': {'XX1': {'gain': 300.0}},
@@ -405,91 +559,77 @@ def test_final_values_variante_b_keeps_invariant():
     assert abs(final['quellensteuer'] - (15.0 + 26.375)) < 1e-9
     # Hero-Invariante bleibt: zeile_19 = topf_1 + topf_2
     assert abs(final['zeile_19'] - (final['topf_1'] + final['topf_2'])) < 1e-6
+    # Auch ein Storno (negative Zeile 7) wird umgebucht.
+    final = ui_model.build_final_values(make_report(
+        zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur=-100.0,
+        zeile_37_kapitalertragsteuer_eur=-25.0), toggles)
+    assert (final['zeile_7'], final['zeile_37']) == (0, 0)
+    assert abs(final['zeile_19'] - (1310.0 - 100.0)) < 1e-9
 
 
-def test_final_values_wht_override_adjusts_zeile_41():
-    report = make_report(kap_inv={
-        'etf_by_isin': {'XX1': {'gain': 0.0}},
-        'etf_net_taxable_eur': 0.0,
-        'etf_wht_eur': 10.0,
-        'etf_wht_anrechenbar_eur': 7.0,
-    })
-    toggles = ui_model.effective_toggles(
-        ui_model.default_toggles(), ui_model.toggle_availability(report))
-    base = ui_model.build_final_values(report, toggles)
-    overridden = ui_model.build_final_values(
-        report, toggles, etf_wht_override=9.0)
-    assert abs(overridden['etf_wht'] - 9.0) < 1e-9
-    assert abs(
-        (overridden['quellensteuer'] - base['quellensteuer']) - (9.0 - 7.0)
-    ) < 1e-9
+def test_line_41_without_invstg_takes_the_full_fund_tax():
+    report = make_report(
+        kap_inv={'etf_by_isin': {'XX1': {}}, 'etf_wht_eur': 300.0,
+                 'etf_wht_anrechenbar_eur': 150.0},
+        withholding_tax_eur=10.0, zeile_41_withholding_tax_eur=160.0)
+    for invstg, line_41, fund_part in ((True, 160.0, 150.0), (False, 310.0, 0)):
+        final = ui_model.build_final_values(
+            report, dict(all_toggles_off(), invstg=invstg))
+        assert (final['quellensteuer'], final['etf_wht']) == (line_41, fund_part)
 
 
-# ── ETF-Overrides und kontoweise WHT ─────────────────────────────────────────
+# ── Fondsbestätigung ─────────────────────────────────────────────────────────
 
-def make_kap_inv_with_unknown():
-    return {
-        'etf_by_isin': {
-            'XX0000000001': {
-                'ticker': 'FAKE', 'gain': 100.0, 'loss': -50.0, 'div': 20.0,
-                'gain_taxable': 100.0, 'loss_taxable': -50.0,
-                'div_taxable': 20.0, 'tfs_rate': 0.0, 'wht': 3.0,
-            },
-        },
-        'etf_unknown_isins': ['XX0000000001'],
-        'etf_net_taxable_eur': 70.0,
-        'etf_wht_eur': 3.0,
-    }
+UNKNOWN = 'XX0000000001'
 
 
-def test_apply_etf_overrides_math_and_unconfirmed():
-    kap_inv = make_kap_inv_with_unknown()
-    fx_by_isin = {'XX0000000001': {'raw_delta': 10.0, 'taxable_delta': 10.0}}
-    result = ui_model.apply_etf_overrides(
-        kap_inv, fx_by_isin, {'XX0000000001': 0.30}, tageskurs_active=True)
-    assert result['unconfirmed_unknown_isins'] == []
-    # Deltas: G/V/Div je *0.7 minus alt + Tageskurs 7-10
-    expected = (70.0 - 100.0) + (-35.0 + 50.0) + (14.0 - 20.0) + (7.0 - 10.0)
-    assert abs(result['net_taxable_delta'] - expected) < 1e-9
-    assert abs(result['tageskurs_taxable_delta'] - (-3.0)) < 1e-9
-    entry = result['kap_inv']['etf_by_isin']['XX0000000001']
-    assert entry['classification'] == 'aktienfonds'
-    assert abs(entry['gain_taxable'] - 70.0) < 1e-9
-    # Ohne Bestaetigung bleibt die ISIN offen
-    result2 = ui_model.apply_etf_overrides(kap_inv, fx_by_isin, {}, True)
-    assert result2['unconfirmed_unknown_isins'] == ['XX0000000001']
+def unknown_fund_report(**overrides):
+    """Unbestätigter Fonds: Der Core setzt Satz 0.0 und zählt nichts mit."""
+    return make_report(
+        kap_inv={
+            'etf_by_isin': {UNKNOWN: {
+                'ticker': 'FAKE', 'name': '', 'classification': None,
+                'classification_confirmed': False, 'tfs_rate': 0.0,
+                'gain': 100.0, 'loss': -50.0, 'div': 20.0,
+                'div_received': 20.0, 'div_paid': 0.0,
+                'gain_taxable': 0.0, 'loss_taxable': 0.0, 'div_taxable': 0.0,
+                'wht': -3.0, 'wht_anrechenbar': 0.0, 'wht_events': []}},
+            'etf_unknown_isins': [UNKNOWN],
+            'etf_gain_raw_eur': 100.0, 'etf_loss_raw_eur': -50.0,
+            'etf_dividends_raw_eur': 20.0, 'etf_wht_eur': 3.0},
+        fx_correction_total=10.0, fx_correction_by_topf={'KAP-INV': 10.0},
+        fx_correction_kap_inv_by_isin={UNKNOWN: {
+            'classification': None, 'classification_confirmed': False,
+            'tfs_rate': 0.0, 'raw_delta': 10.0, 'taxable_delta': 0.0}},
+        **overrides)
 
 
-def test_recalc_wht_per_account_sums_per_pool():
-    pool_a = {'XA': {'wht': 10.0, 'tfs_rate': 0.30, 'wht_events': []}}
-    pool_b = {'XB': {'wht': 4.0, 'tfs_rate': 0.0, 'wht_events': []}}
-    merged = {}
-    merged.update(copy.deepcopy(pool_a))
-    merged.update(copy.deepcopy(pool_b))
-    result = ui_model.recalc_wht_per_account([pool_a, pool_b], merged, False)
-    individual = sum(
-        calculate_tax_report.calculate_kap_inv_wht_for_mode(
-            copy.deepcopy(p), dba_wht_beta_enabled=False,
-        )['creditable_tax_eur']
-        for p in (pool_a, pool_b)
-    )
-    assert abs(result['creditable_tax_eur'] - individual) < 1e-9
-    # Overrides aus dem gemergten Pool werden auf die Konto-Kopien gespiegelt
-    # (Vorzeichenkonvention: Legacy liefert signed-cash, wht +10/TFS 30% -> -7;
-    # ohne TFS -> -10).
-    merged_override = copy.deepcopy(merged)
-    merged_override['XA']['tfs_rate'] = 0.0
-    result_override = ui_model.recalc_wht_per_account(
-        [pool_a, pool_b], merged_override, False)
-    assert abs(result_override['creditable_tax_eur'] - (-14.0)) < 1e-9
-    assert abs(result['creditable_tax_eur'] - (-11.0)) < 1e-9
+def test_confirmed_fund_in_final_and_form():
+    # Gewinn 100, Verlust -50, Ausschüttung 20, Tageskurs 10. Unbestätigt
+    # zählt nichts; bestätigt zählt alles genau einmal, auch mit 0 %.
+    report = unknown_fund_report()
+    for overrides, taxable, tageskurs, wht, lines in (
+            ({}, 0, 0, 0, {}),
+            ({'XX0000000009': 0.30}, 0, 0, 0, {}),
+            ({UNKNOWN: 0.0}, 80.0, 10.0, 3.0, {8: 20.0, 26: 60.0}),
+            ({UNKNOWN: 0.30}, 56.0, 7.0, 2.1, {4: 20.0, 14: 60.0})):
+        confirmed = ui_model.confirm_funds(report, overrides)
+        vm = ui_model.build_view_model(confirmed, {}, {})
+        final = vm['final']
+        assert abs(final['etf_net_taxable'] - taxable) < 1e-9, overrides
+        assert abs(final['tageskurs_kapinv_corr'] - tageskurs) < 1e-9, overrides
+        assert abs(final['etf_wht'] - wht) < 1e-9, overrides
+        assert abs(final['quellensteuer'] - (15.0 + wht)) < 1e-9, overrides
+        assert {line['line']: line['amount_raw_eur']
+                for line in vm['kap_inv_form']['lines']} == lines, overrides
+        ids = {n['id'] for n in vm['notices']}
+        assert ('etf_unknown_classification' in ids) is (not lines), overrides
 
 
 # ── Immutabilitaets-Guard ────────────────────────────────────────────────────
 
 def full_trigger_report():
     return make_report(
-        has_trade_price=False,
         xml_has_fx_data=False,
         fx_source='none',
         partnership_tax_items={'XP': {'ticker': 'USO'}},
@@ -497,18 +637,35 @@ def full_trigger_report():
         anlage_so={'by_isin': {'XS': {'total': 1.0}}, 'unknown_gain': 5.0,
                    'unknown_loss': 0.0},
         anlage_so_overrides_applied=[],
+        no_invstg_overrides_applied=['XN'],
         fx_option_a_meta={'open_rows_with_pnl': [{'date': '2025-01-02'}]},
-        kap_inv=make_kap_inv_with_unknown(),
-        fx_correction_kap_inv_by_isin={},
+        kap_inv=dict(unknown_fund_report()['kap_inv'], wht_review_items=[
+            {'status': 'dba_unverified', 'creditable_tax_eur': 1.0}]),
+        dba_wht_beta_enabled=True,
+        withholding_tax_eur=-5.0, zeile_41_withholding_tax_eur=-5.0,
+        fx_correction_details=[
+            {'symbol': '912797RZ2', 'isin': 'US912797RZ29',
+             'fx_open_date': '2024-11-14',
+             'fx_open_substitute_date': '2025-01-02', 'topf': 'Topf2'},
+            {'symbol': 'XYZ', 'isin': 'US0000000077', 'assetCategory': 'STK',
+             'fx_open_date': '2024-11-14', 'fx_open_ecb_date': '2024-11-14',
+             'topf': 'Topf1'}],
         audit={
             'stillhalter_details': [
                 {'is_cross_year': True, 'premium_eur': 40.0}],
             'cross_year_premium_eur': 40.0,
+            'prior_zufluss_details': [
+                {'symbol': 'III', 'sell_year': 2024, 'quantity': 1,
+                 'premium_eur': 25.0}],
+            'prior_zufluss_correction_eur': 25.0,
             'stillhalter_unmatched': [
                 {'symbol': 'AAA', 'expiry': '2025-01-17'},
                 {'symbol': 'BBB', 'type': 'cross_year'},
             ],
             'zufluss_unmatched': [{'symbol': 'CCC'}],
+            'prior_openings_from_lots': [
+                {'open_date': '2023-05-02', 'premium_eur': 1234.5,
+                 'fx_source': 'substitute', 'fx_day': '2025-01-02'}],
             'option_close_open_unresolved': [
                 {'symbol': 'RUTW 260227P02470000', 'date': '2025-12-26'}],
             'unrouted_asset_categories': [
@@ -528,6 +685,21 @@ def full_trigger_report():
                                     'lots_without_closing_execution': 2},
             'corporate_actions_coverage': {
                 'section_missing': 1, 'stock_assignments_without_section': 2},
+            'fx_ledger': [
+                {'account_id': 'U2', 'currency': 'USD', 'booked': True,
+                 'net_eur': -500.0, 'gain_eur': 100.0, 'loss_eur': -600.0,
+                 'openings': [{'date': '2025-01-01', 'quantity': 9000.0,
+                               'rate': 0.9, 'value_eur': 8100.0}],
+                 'gaps': [{'date': '2025-12-31', 'quantity': 400.0,
+                           'rate': 0.9, 'value_eur': 360.0}],
+                 'estimated_quantity': 9000.0,
+                 'estimated_result_eur': -450.0, 'credit_interest': False}],
+            'funds_gaps': [
+                {'account_id': 'U2', 'from_date': '2025-01-01',
+                 'to_date': '2025-12-31', 'currency': 'USD',
+                 'cash_report': 'complete', 'dividends': 1200.5,
+                 'interest': 30.0, 'withholding_tax': -150.0,
+                 'transaction_tax': 0.0, 'cfd_charges': 0.0}],
             'fx_rate_parse_failures': {'funds': 1, 'trades': 0},
             'occ_rename_matches': [{'sell_symbol': 'MMM', 'sell_date': 'x',
                                     'close_symbol': 'MMM1', 'close_date': 'y',
@@ -549,13 +721,29 @@ def full_trigger_report():
                 {'assignment_symbol': 'FFF P100', 'future_symbol': 'FFF',
                  'mode': 'deferred_close', 'quantity': 1.0,
                  'amount_eur': 12.5, 'assignment_commission_raw': -2.47}],
+            'account_ids': ['U2'],
+            'option_transfers_in': [
+                {'from_account': 'U1', 'transfer_date': '2025-12-04',
+                 'open_date': '2025-10-12', 'side': 'short', 'quantity': 1},
+                {'from_account': 'U1', 'transfer_date': '2025-12-04',
+                 'open_date': '2025-12-04', 'side': 'long', 'quantity': 1,
+                 'open_estimated': True, 'cost_known': True}],
+            'transfer_zufluss_details': [
+                {'symbol': 'GGG', 'from_account': 'U1', 'premium_eur': 10.0,
+                 'transfer_date': '2025-12-04', 'lot_unmatched': True}],
+            'option_transfer_assignments': [
+                {'symbol': 'HHH', 'from_account': 'U1', 'quantity': 1}],
+            'prior_assignments_suspected': [
+                {'account_id': 'U1', 'symbol': 'XYZ', 'side': 'long'}],
+            'transferred_assignment_sales': [
+                {'symbol': 'JJJ', 'from_account': 'U1', 'quantity': 100,
+                 'premium_raw': 200.0, 'currency': 'USD'}],
         },
     )
 
 
 def full_trigger_context():
     return {
-        'multi_stmt_files': [{'name': 'multi.xml', 'account_ids': ['U1', 'U2']}],
         'accounts_skipped': ['U9 (nur bis 2023)'],
         'dropped_duplicates': ['dup.xml'],
         'csv_disabled_multi_account': True,
@@ -566,33 +754,39 @@ def full_trigger_context():
                 {'isin': 'XX1', 'paid_distribution_eur': -5.0}],
             'lines': [{'kind': 'sale', 'line': 14}],
         },
-        'wht_review_items': [{'status': 'dba_unverified',
-                              'creditable_tax_eur': 1.0}],
-        'dba_beta_enabled': True,
         'invstg_on': True,
+        'zufluss_on': False,
     }
 
 
 NOTICE_REGISTRY = {
     'stillhalter_unmatched', 'stillhalter_prior_lot_unmatched',
-    'zufluss_unmatched', 'option_close_open_unresolved',
+    'zufluss_unmatched', 'prior_openings_from_lots', 'zufluss_off',
+    'option_close_open_unresolved',
     'unrouted_asset_categories',
     'unhandled_activity_codes', 'partnership_included_topf2',
+    'no_invstg_manual_assignment',
     'transaction_tax_processed',
     'classification_review', 'etf_unknown_classification',
     'kap_inv_form_warning', 'kap_inv_paid_distributions',
     'kap_inv_sale_preliminary', 'dba_wht_review', 'fx_open_rows_with_pnl',
-    'missing_trade_price', 'missing_fx_transactions', 'fx_from_csv',
+    'missing_fx_transactions', 'fx_from_csv',
     'fx_rate_parse_failures', 'so_unknown_holding_period',
-    'multi_statement_file', 'accounts_skipped', 'duplicate_uploads_dropped',
+    'accounts_skipped', 'duplicate_uploads_dropped',
     'csv_disabled_multi_account', 'plausibility_mismatch',
     'occ_rename_matches', 'underlying_symbol_aliases',
     'stock_split_adjustments',
     'stillhalter_corrections_dropped', 'stillhalter_open_short',
     'future_assignment_corrections', 'closed_lots_missing',
     'closing_execution_unlinked', 'corporate_actions_missing',
-    'prior_year_withholding', 'withholding_refund_surplus',
+    'fx_ledger_computed', 'fx_ledger_opening_estimated', 'fx_ledger_gap',
+    'fx_ledger_no_interest',
+    'funds_section_missing', 'tageskurs_kaufkurs_ersatz',
+    'tageskurs_kaufkurs_ezb', 'prior_assignment_suspected', 'prior_year_withholding', 'withholding_refund_surplus',
     'withholding_year_unresolved',
+    'option_transfers', 'option_transfer_source_missing',
+    'option_transfer_estimated', 'option_transfer_lot_unmatched',
+    'option_transfer_assigned', 'transferred_assigned_stock',
 }
 
 
@@ -615,52 +809,27 @@ def test_collect_notices_registry_is_complete():
     for n in ui_model.collect_notices(report, ctx):
         assert n['class'] in ui_model.NOTICE_CLASSES
         assert n['severity'] in ('kritisch', 'normal')
+        # Beträge in deutscher Schreibweise (ui_model.fmt_de)
+        assert not re.search(r'\.\d{2} (EUR|USD)', n['body']), n['body']
 
 
 def test_builders_do_not_mutate_inputs():
-    # Genau hier entstand die fruehere In-place-Mutation (Einzelkonto-Report
-    # aus merge_report_data). Single- UND Multi-Account-Formen pruefen.
-    report = full_trigger_report()
-    ctx = full_trigger_context()
-    pools = [
-        {'XA': {'wht': 10.0, 'tfs_rate': 0.30, 'wht_events': []}},
-        {'XB': {'wht': 4.0, 'tfs_rate': 0.0, 'wht_events': []}},
-    ]
-    domain = {
-        'toggles': ui_model.default_toggles(),
-        'etf_overrides': {'XX0000000001': 0.30},
-        'dba_beta_enabled': False,
-    }
-    report_before = copy.deepcopy(report)
-    ctx_before = copy.deepcopy(ctx)
-    pools_before = copy.deepcopy(pools)
-    domain_before = copy.deepcopy(domain)
-
-    availability = ui_model.toggle_availability(report)
-    toggles = ui_model.effective_toggles(domain['toggles'], availability)
-    ui_model.build_final_values(report, toggles)
-    ui_model.apply_etf_overrides(
-        report['kap_inv'], report.get('fx_correction_kap_inv_by_isin', {}),
-        domain['etf_overrides'], True)
-    ui_model.recalc_wht_per_account(pools, pools[0], False)
-    ui_model.collect_notices(report, ctx)
-    ui_model.build_view_model(report, pools, domain, ctx)
-
-    assert report == report_before, "Compute-Snapshot wurde mutiert"
-    assert ctx == ctx_before, "Kontext wurde mutiert"
-    assert pools == pools_before, "Per-Account-Pools wurden mutiert"
-    assert domain == domain_before, "Domain-State wurde mutiert"
+    report, ctx = full_trigger_report(), full_trigger_context()
+    domain = {'toggles': ui_model.default_toggles(),
+              'etf_overrides': {UNKNOWN: 0.30}}
+    before = copy.deepcopy((report, ctx, domain))
+    confirmed = ui_model.confirm_funds(report, domain['etf_overrides'])
+    assert confirmed['kap_inv']['etf_unknown_isins'] == []
+    ui_model.build_view_model(confirmed, domain, ctx)
+    ui_model.build_per_account_finals([report], domain['toggles'])
+    assert (report, ctx, domain) == before
 
 
 # ── View-Model und Navigation ────────────────────────────────────────────────
 
 def test_view_model_pages_and_notice_counts():
     report = full_trigger_report()
-    vm = ui_model.build_view_model(report, [], {
-        'toggles': ui_model.default_toggles(),
-        'etf_overrides': {},
-        'dba_beta_enabled': False,
-    }, full_trigger_context())
+    vm = ui_model.build_view_model(report, {}, full_trigger_context())
     assert 'kap_inv' in vm['visible_pages']       # ETF-Daten vorhanden
     assert 'anlage_so' in vm['visible_pages']     # SO-Daten vorhanden
     assert vm['notice_counts']['prueffaelle'] > 0
@@ -668,11 +837,7 @@ def test_view_model_pages_and_notice_counts():
     assert vm['view_key']
 
     plain = make_report()
-    vm2 = ui_model.build_view_model(plain, [], {
-        'toggles': ui_model.default_toggles(),
-        'etf_overrides': {},
-        'dba_beta_enabled': False,
-    }, {})
+    vm2 = ui_model.build_view_model(plain, {}, {})
     assert 'kap_inv' not in vm2['visible_pages']
     assert 'anlage_so' not in vm2['visible_pages']
     assert 'prueffaelle' in vm2['visible_pages']  # bleibt immer sichtbar
@@ -682,7 +847,7 @@ def test_per_account_finals_include_active_display_corrections():
     corrected = make_report(
         fx_correction_total=15.0,
         fx_correction_by_topf={'Topf1': 10.0, 'Topf2': 5.0},
-        fx_corr_gain_adj={'Topf1': 10.0},
+        fx_corr_gain_adj={'Topf1': 10.0, 'Topf2': 5.0},
         audit={
             'stillhalter_details': [
                 {'is_cross_year': True, 'premium_eur': 40.0}],
@@ -690,32 +855,14 @@ def test_per_account_finals_include_active_display_corrections():
         },
     )
     plain = make_report()
-    domain = {
-        'toggles': ui_model.default_toggles(),
-        'etf_overrides': {},
-        'dba_beta_enabled': False,
-    }
     finals = ui_model.build_per_account_finals(
-        [corrected, plain], [{}, {}], domain)
+        [corrected, plain], ui_model.default_toggles())
 
     assert len(finals) == 2
     assert abs(finals[0]['topf_1'] - 810.0) < 1e-9
     assert abs(finals[0]['topf_2'] - 475.0) < 1e-9
     assert abs(finals[0]['zeile_19'] - 1285.0) < 1e-9
     assert abs(finals[1]['zeile_19'] - 1310.0) < 1e-9
-    assert corrected['zeile_19_netto_eur'] == 1310.0
-
-
-def test_per_account_finals_reject_misaligned_wht_pools():
-    try:
-        ui_model.build_per_account_finals(
-            [make_report(), make_report()], [{}],
-            {'toggles': ui_model.default_toggles()},
-        )
-    except ValueError as exc:
-        assert 'nicht ausgerichtet' in str(exc)
-    else:
-        raise AssertionError("Fehlender Pool muss sichtbar fehlschlagen")
 
 
 def test_normalize_nav_falls_back_to_overview():
@@ -812,7 +959,7 @@ def test_closed_lots_missing_is_critical_with_put_assignments():
               ui_model.collect_notices(with_puts)}['closed_lots_missing']
     assert notice['severity'] == 'kritisch'
     assert '1 Put-Andienung' in notice['body']
-    assert '1,234.50 EUR' in notice['body']
+    assert '1.234,50 EUR' in notice['body']
     calls_only = make_report(audit={
         'closed_lot_coverage': coverage,
         'stillhalter_details': [{'putCall': 'C'}],
@@ -856,7 +1003,7 @@ def test_withholding_year_unresolved_is_flagged():
     found = notice(make_report(audit={'withholding_year_unresolved': items}))
     assert found['class'] == 'prueffall' and found['severity'] == 'normal'
     assert found['count'] == 2
-    assert 'FUNDB: +1.00 EUR' in found['body']
+    assert 'FUNDB: +1,00 EUR' in found['body']
     assert 'Zeile 41 dieses Jahres verrechnet' in found['body']
     assert 'erst ab 01.04.2025 lückenlos ab' in found['body']
     assert 'nicht bekannt' not in found['body']
@@ -880,8 +1027,8 @@ def test_prior_year_withholding_without_dated_year_reads_before_tax_year():
          'distribution_year': 2024}]})
     body = {n['id']: n for n in ui_model.collect_notices(report)}[
         'prior_year_withholding']['body']
-    assert 'FUNDC vor 2025: +1.26 EUR' in body
-    assert 'FUNDD 2024: +3.00 EUR' in body
+    assert 'FUNDC vor 2025: +1,26 EUR' in body
+    assert 'FUNDD 2024: +3,00 EUR' in body
 
 
 def test_partnership_notice_is_non_blocking_and_summary_respects_tageskurs():
@@ -936,20 +1083,129 @@ def test_unresolved_wht_notice_distinguishes_uncredited_partnership_rows():
     ]})
     mixed_body = {n['id']: n for n in ui_model.collect_notices(mixed)}[
         'withholding_year_unresolved']['body']
-    assert '1 Buchung(en) (netto +5.00 EUR) sind in Zeile 41' in mixed_body
-    assert '1 Buchung(en) auf US-Personengesellschaften (netto +4.00 EUR) wurden' in mixed_body
+    assert '1 Buchung(en) (netto +5,00 EUR) sind in Zeile 41' in mixed_body
+    assert '1 Buchung(en) auf US-Personengesellschaften (netto +4,00 EUR) wurden' in mixed_body
 
 
-if __name__ == '__main__':
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith('test_') and callable(fn):
-            try:
-                fn()
-                print(f"  {name}: OK")
-            except AssertionError as exc:
-                failures += 1
-                print(f"  {name}: FAIL - {exc}")
-    if failures:
-        raise SystemExit(1)
-    print("OK: ui_model Schicht (Keys, Guard, Builder, Notices, Nav)")
+def test_preview_uses_adjusted_pools_once_and_preserves_export():
+    context = {'preview': {'pending': [], 'groups': []}}
+    report = make_report()
+    before = copy.deepcopy(report)
+    vm = ui_model.build_view_model(report, {}, context)
+    final = vm['final']
+    estimate = vm['preview']['booked']
+    assert 'preview' in vm['visible_pages']
+    assert abs(estimate['taxable'] - (final['topf_1'] + final['topf_2']
+               + final['etf_net_taxable'] + final['zeile_7'])) < 1e-8
+    settings = {'preview': {'stock_loss': 100000, 'other_loss': 100, 'allowance': 50}}
+    adjusted = ui_model.build_view_model(report, settings, context)
+    assert adjusted['final'] == final
+    assert adjusted['view_key'] == vm['view_key']
+    assert adjusted['preview']['baseline']['taxable'] == (
+        final['topf_2'] + final['zeile_7'] + final['etf_net_taxable'] - 150)
+    assert report == before
+
+
+def test_estimate_loss_restriction_withholding_and_incomplete_fx():
+    import tax_preview
+    final = ui_model.build_final_values(make_report(
+        stocks_gain_eur=0, stocks_loss_eur=-2000, dividends_eur=900,
+        interest_eur=0, options_gain_eur=0, options_loss_eur=0,
+        zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur=100,
+        zeile_37_kapitalertragsteuer_eur=25,
+        zeile_38_solidaritaetszuschlag_eur=1.38,
+        zeile_41_withholding_tax_eur=50), {'invstg': True})
+    assert tax_preview.estimate(final, {})['balance'] == 184.62
+    assert tax_preview.estimate(final, {}, -950)['balance'] == -26.38
+    final.update(topf_1=1500, topf_2=-600, quellensteuer=0)
+    assert tax_preview.estimate(final, {})['taxable'] == 1000
+    # An FX gap is a caution next to the estimate, not a reason to hide it.
+    final.update(fx_incomplete=True)
+    assert tax_preview.estimate(final, {})['taxable'] == 1000
+
+
+def test_preview_withholding_invariant_to_variante_b_and_split_by_funds():
+    import tax_preview
+    report = make_report(
+        zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur=100.0,
+        zeile_37_kapitalertragsteuer_eur=25.0,
+        zeile_38_solidaritaetszuschlag_eur=1.375,
+        withholding_tax_eur=5.0,  # e.g. after a refund booked separately
+    )
+    report['audit']['preview_distributions'] = [dict(
+        isin='US0378331005', gross=100.0, withheld=15.0, refunded=0.0,
+        unidentified_payments=1)]
+    off = all_toggles_off()
+    plain = tax_preview.withholding_for_estimate(
+        ui_model.build_final_values(report, off), report, {})
+    moved = tax_preview.withholding_for_estimate(
+        ui_model.build_final_values(report, dict(off, variante_b=True)), report, {})
+    # Variante B moves German KESt into Zeile 41 on the form. It stays a
+    # prepayment in the estimate and never becomes a foreign tax credit.
+    assert plain['quellensteuer'] == moved['quellensteuer'] == 5.0
+    assert tax_preview.estimate(plain, {}) == tax_preview.estimate(moved, {})
+
+    # Fund and other credits are capped separately against the form values.
+    report['audit']['preview_distributions'] = [
+        dict(isin='US78462F1030', gross=100.0, withheld=15.0, refunded=0.0,
+             unidentified_payments=1),
+        dict(isin='US0378331005', gross=100.0, withheld=0.0, refunded=0.0,
+             unidentified_payments=1),
+    ]
+    final = dict(ui_model.build_final_values(report, off), quellensteuer=15.0,
+                 etf_wht=5.0)
+    funds = {'US78462F1030': {'tfs_rate': 0.3}}
+    assert tax_preview.withholding_for_estimate(final, report, funds)['quellensteuer'] == 5.0
+
+    # A refund surplus reduces only its own part: Zeile 41 = 35 (fund) - 10.
+    report['audit']['preview_distributions'] = [
+        dict(isin='US78462F1030', gross=1000.0, withheld=35.0, refunded=0.0,
+             unidentified_payments=1),
+        dict(isin='US0378331005', gross=0.0, withheld=0.0, refunded=10.0,
+             unidentified_payments=1),
+    ]
+    final = dict(final, quellensteuer=25.0, etf_wht=35.0)
+    assert tax_preview.withholding_for_estimate(final, report, funds)['quellensteuer'] == 25.0
+
+    # An unconfirmed fund gets no credit on the form, nor in the estimate.
+    report['audit']['preview_distributions'] = [
+        dict(isin='US78462F1030', gross=1000.0, withheld=300.0, refunded=0.0,
+             unidentified_payments=1),
+        dict(isin='XX0000000001', gross=400.0, withheld=60.0, refunded=0.0,
+             unidentified_payments=1),
+    ]
+    final = dict(final, quellensteuer=210.0, etf_wht=210.0)
+    alone = tax_preview.withholding_for_estimate(
+        final, dict(report, audit={'preview_distributions':
+                                   report['audit']['preview_distributions'][:1]}), funds)
+    unconfirmed = dict(funds, XX0000000001={'tfs_rate': 0, 'classification': None})
+    both = tax_preview.withholding_for_estimate(final, report, unconfirmed)
+    assert both['quellensteuer'] == alone['quellensteuer'] < 210.0
+    assert both['unverified_credit'] == alone['unverified_credit']
+
+
+def test_manual_no_invstg_notice_names_symbol_and_target():
+    report = make_report(
+        no_invstg_overrides_applied=['XN0000000001'],
+        trade_details=[{'isin': 'XN0000000001', 'symbol': 'BRNX',
+                        'assetCategory': 'STK', 'topf': 'Topf2'}],
+    )
+    notices = {n['id']: n for n in ui_model.collect_notices(report)}
+    notice = notices['no_invstg_manual_assignment']
+    assert notice['class'] == 'prueffall'
+    assert notice['target'] == 'prueffaelle'
+    assert notice['count'] == 1
+    assert 'BRNX (XN0000000001)' in notice['body']
+    assert 'Topf 2' in notice['body']
+    assert 'Zeile 22' in notice['body']
+    assert '\u2014' not in notice['body']
+    assert 'no_invstg_manual_assignment' not in {
+        n['id'] for n in ui_model.collect_notices(make_report())}
+
+
+def test_unknown_fund_notice_points_to_manual_no_invstg_assignment():
+    report = unknown_fund_report()
+    notices = {n['id']: n for n in ui_model.collect_notices(report)}
+    body = notices['etf_unknown_classification']['body']
+    assert 'Kein Investmentfonds' in body
+    assert 'Prüffälle' in body

@@ -3,7 +3,10 @@ EZB-Referenzkurse USD/EUR (statisch eingebettet).
 Quelle: EZB Statistical Data Warehouse, EXR/D.USD.EUR.SP00.A
 Werte: USD pro 1 EUR (z.B. 1.08 = 1 EUR kostet 1.08 USD).
 Für USD→EUR: 1/Kurs.
-Nur für USD-Basiswährungskonten relevant — EUR-Konten haben fxRateToBase pro Transaktion.
+Genutzt bei USD-Basiswährung und als Eröffnungskurs von USD-Positionen, deren
+Eröffnungstag in keinem Export einen Kurs hat, meist weil das Vorjahres-XML fehlt
+(calculate_tax_report.ecb_opening_rate). Sonst haben EUR-Konten fxRateToBase pro
+Transaktion.
 """
 
 ECB_USD_PER_EUR = {
@@ -117,13 +120,13 @@ ECB_USD_PER_EUR = {
 
 def get_ecb_rates(tax_year):
     """Statische EZB-Tageskurse als {date -> eur_per_usd} dict zurückgeben."""
-    from datetime import datetime
+    from datetime import date
     rates = {}
     prefix = str(tax_year)
     for date_str, usd_per_eur in ECB_USD_PER_EUR.items():
         if date_str.startswith(prefix):
             try:
-                d = datetime.strptime(date_str, "%Y-%m-%d").date()
+                d = date.fromisoformat(date_str)
                 rates[d] = 1.0 / usd_per_eur  # EUR per USD
             except ValueError:
                 pass

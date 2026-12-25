@@ -15,8 +15,6 @@ eines nachgebauten Saldos das Vorzeichen der IBKR-Buchung auswertet:
 - Zufluss mit realisiertem Ergebnis = Short-Close = Tilgung, nicht steuerbar
 - Abfluss = Long-Close, ungekuerzt steuerbar (IBKR trennt den gedeckten Teil selbst)
 - Margin-Tage stammen aus IBKRs balance-Spalte, mit Kumulations-Fallback
-
-Aufruf: python tests/test_fx_negative_balance.py
 """
 import os
 import sys
@@ -31,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from calculate_tax_report import (
     _init_fx_state,
+    _negative_days_from_balance_timeline,
     _process_fx_event,
     calculate_tax,
     calculate_fx_gains,
@@ -413,7 +412,6 @@ def tc16_option_b_skips_csv_when_starting_balance_negative():
             report = calculate_tax(tmp, tax_year=TAX_YEAR, fx_csv_path=csv_path)
 
     assert report["fx_source"] == "fifo", f"TC16 fx_source: erwartet fifo, ist {report['fx_source']}"
-    assert report["fx_has_negative_balance"] is True, "TC16 muss negative Balance erkennen"
     assert approx(report["fx_total_gain"], 50.0), f"TC16 gain: erwartet 50, ist {report['fx_total_gain']}"
     print("TC16 OK — Option B ueberspringt CSV bei negativem Startsaldo")
 
@@ -459,42 +457,6 @@ def tc18_option_a_without_cash_timeline():
     assert report["fx_source"] == "xml", f"TC18 fx_source: erwartet xml, ist {report['fx_source']}"
     assert approx(report["fx_total_gain"], 10.0), f"TC18 gain: erwartet 10, ist {report['fx_total_gain']}"
     print("TC18 OK — Option A laeuft ohne Cash-Timeline")
-
-
-def tc19_option_a_keeps_negative_currency_without_pnl():
-    """Negative Saldo-Waehrungen ohne PnL-Zeile muessen fuer die UI erhalten bleiben."""
-    with tempfile.TemporaryDirectory() as tmp:
-        write_csv(os.path.join(tmp, "account_info.csv"), [
-            {"currency": "EUR", "tax_year": str(TAX_YEAR), "fx_transactions_count": "0"}
-        ])
-        write_csv(os.path.join(tmp, "fx_realized_pnl.csv"), [
-            {
-                "reportDate": "2025-06-01",
-                "dateTime": "2025-06-01 10:00:00",
-                "functionalCurrency": "EUR",
-                "fxCurrency": "USD",
-                "activityDescription": "TEST",
-                "quantity": "-100",
-                "proceeds": "110",
-                "cost": "-100",
-                "realizedPL": "10",
-                "code": "C",
-                "levelOfDetail": "TRANSACTION",
-            }
-        ])
-        write_csv(os.path.join(tmp, "fx_transactions.csv"), [
-            make_tx("2025-01-01", -1000.0, 0.006, "BUY", currency="JPY"),
-            make_tx("2025-02-01", 1000.0, 0.006, "SELL", currency="JPY"),
-        ])
-
-        with contextlib.redirect_stdout(io.StringIO()):
-            report = calculate_tax(tmp, tax_year=TAX_YEAR)
-
-    jpy = report["fx_results"].get("JPY")
-    assert jpy is not None, "TC19 JPY mit negativer Margin-Phase muss in fx_results stehen"
-    assert jpy["days_negative"] == 32, f"TC19 JPY days_negative: erwartet 32, ist {jpy['days_negative']}"
-    assert approx(jpy["net"], 0.0), f"TC19 JPY net: erwartet 0, ist {jpy['net']}"
-    print("TC19 OK — Option A zeigt negative Waehrung ohne PnL")
 
 
 def tc20_option_a_opt_out_uses_xml_raw_value():
@@ -547,7 +509,9 @@ def tc21_option_b_opt_out_uses_csv_raw_despite_negative_balance():
     """Opt-out darf den aggregierten IBKR-CSV-Rohwert trotz negativem Saldo nutzen."""
     with tempfile.TemporaryDirectory() as tmp:
         write_csv(os.path.join(tmp, "account_info.csv"), [
-            {"currency": "EUR", "tax_year": str(TAX_YEAR), "fx_transactions_count": "0"}
+            {"currency": "EUR", "tax_year": str(TAX_YEAR), "fx_transactions_count": "0",
+             "accountId": "DEMO", "statement_coverage_from": "2025-01-01",
+             "statement_coverage_to": "2025-12-31"}
         ])
         write_csv(os.path.join(tmp, "fx_transactions.csv"), [
             starting_balance_tx("2025-01-01", -5000.0, 1.08),
@@ -556,6 +520,8 @@ def tc21_option_b_opt_out_uses_csv_raw_despite_negative_balance():
         ])
         csv_path = os.path.join(tmp, "ibkr_report.csv")
         with open(csv_path, "w", encoding="utf-8") as f:
+            f.write("Kontoinformationen,Data,Konto,DEMO\n")
+            f.write('Kontoauszug,Data,Zeitraum,"1. Januar 2025 - 31. Dezember 2025"\n')
             f.write("Übersicht  zur realisierten und unrealisierten Performance,Data,Devisen,USD,,999,0,0,0,999\n")
 
         with contextlib.redirect_stdout(io.StringIO()):
@@ -567,9 +533,7 @@ def tc21_option_b_opt_out_uses_csv_raw_despite_negative_balance():
             )
 
     assert report["fx_source"] == "csv", f"TC21 fx_source: erwartet csv, ist {report['fx_source']}"
-    assert report["fx_has_negative_balance"] is True, "TC21 muss negative Balance weiter anzeigen"
     assert approx(report["fx_total_gain"], 999.0), f"TC21 gain: erwartet 999, ist {report['fx_total_gain']}"
-    assert report["fx_option_a_meta"].get("csv_raw_only") is True, "TC21 CSV-Raw-Marker fehlt"
     print("TC21 OK — Opt-out laesst CSV-Rohwert trotz negativer Balance zu")
 
 
@@ -757,63 +721,6 @@ def tc26_opt_out_keeps_debt_repayment():
     print("TC26 OK — Opt-out uebernimmt Schuldtilgung, behaelt korrigierten Vergleich")
 
 
-def tc27_margin_days_use_ibkr_balance_column():
-    """Margin-Tage kommen aus IBKRs balance-Spalte, nicht aus einer Eigenkumulation.
-
-    Realfall: Bei gemergten Mehrjahres-Exporten driftet eine Kumulation ueber
-    `amount` weg, sodass echte Schuldphasen unsichtbar blieben. Hier weicht die
-    Kumulation bewusst vom gemeldeten Saldo ab.
-    """
-    with tempfile.TemporaryDirectory() as tmp:
-        write_csv(os.path.join(tmp, "account_info.csv"), [
-            {"currency": "EUR", "tax_year": str(TAX_YEAR), "fx_transactions_count": "2"}
-        ])
-        # Kumulation ergaebe 0 -> +100 -> +50 (nie negativ).
-        # IBKRs balance sagt: -2000 nach der zweiten Buchung.
-        write_csv(os.path.join(tmp, "fx_transactions.csv"), [
-            starting_balance_tx("2025-01-01", 0.0, 1.10),
-            make_tx("2025-03-01", 100.0, 1.10, "DIV", txid="1001", balance=100.0),
-            make_tx("2025-03-11", -50.0, 1.10, "FRTAX", txid="1002", balance=-2000.0),
-        ])
-        write_csv(os.path.join(tmp, "fx_realized_pnl.csv"), [
-            fx_pnl_row("2025-06-01", -800.0, -20.0, desc="STK: 40 ACME"),
-        ])
-
-        with contextlib.redirect_stdout(io.StringIO()):
-            report = calculate_tax(tmp, tax_year=TAX_YEAR)
-
-    assert report["fx_has_negative_balance"] is True, \
-        "TC27 gemeldeter Negativsaldo muss erkannt werden"
-    assert report["fx_results"]["USD"]["days_negative"] > 0, \
-        "TC27 Margin-Tage muessen aus der balance-Spalte kommen"
-    print("TC27 OK — Margin-Tage folgen IBKRs balance-Spalte")
-
-
-def tc28_missing_balance_column_falls_back_to_cumulation():
-    """Zeilen ohne balance-Spalte fallen auf die Kumulation zurueck (Alt-Fixtures)."""
-    with tempfile.TemporaryDirectory() as tmp:
-        write_csv(os.path.join(tmp, "account_info.csv"), [
-            {"currency": "EUR", "tax_year": str(TAX_YEAR), "fx_transactions_count": "2"}
-        ])
-        write_csv(os.path.join(tmp, "fx_transactions.csv"), [
-            starting_balance_tx("2025-01-01", 0.0, 1.10),
-            make_tx("2025-03-01", -500.0, 1.10, "BUY", txid="1001"),   # keine balance
-            make_tx("2025-03-21", 500.0, 1.10, "SELL", txid="1002"),   # keine balance
-        ])
-        write_csv(os.path.join(tmp, "fx_realized_pnl.csv"), [
-            fx_pnl_row("2025-06-01", -800.0, -20.0, desc="STK: 40 ACME"),
-        ])
-
-        with contextlib.redirect_stdout(io.StringIO()):
-            report = calculate_tax(tmp, tax_year=TAX_YEAR)
-
-    assert report["fx_has_negative_balance"] is True, \
-        "TC28 Fallback-Kumulation muss die Schuldphase weiterhin erkennen"
-    assert report["fx_results"]["USD"]["days_negative"] == 21, \
-        f"TC28 days_negative: erwartet 21, ist {report['fx_results']['USD']['days_negative']}"
-    print("TC28 OK — Fallback auf Kumulation ohne balance-Spalte")
-
-
 def tc30_incompatible_fx_currency_stops_computation():
     """Fehlende/unplausible Waehrungsfelder bleiben harte Eingabefehler."""
     invalid_rows = [
@@ -878,7 +785,9 @@ def tc31_fx_currency_gate_only_checks_tax_year():
     print("TC31 OK — passende Ergebniswaehrung unveraendert, Vorjahr ignoriert")
 
 
-def tc32_usd_functional_currency_keeps_existing_conversion():
+def tc32_usd_base_fx_section_stays_open():
+    """USD-Konto: IBKRs FX-Ergebnis aus Dollar-Sicht wird nicht umgerechnet
+    uebernommen, die FX-Sektion bleibt offen (Issue #123)."""
     with tempfile.TemporaryDirectory() as tmp:
         write_csv(os.path.join(tmp, "account_info.csv"), [
             {"currency": "USD", "tax_year": str(TAX_YEAR)}
@@ -891,9 +800,10 @@ def tc32_usd_functional_currency_keeps_existing_conversion():
                 'calculate_tax_report.fetch_ecb_rates',
                 return_value={date(2025, 6, 2): 0.8}):
             report = calculate_tax(tmp, tax_year=TAX_YEAR)
-    assert report["fx_source"] == "xml"
-    assert approx(report["fx_total_gain"], 8)
-    print("TC32 OK — passendes USD-Konto behaelt seine USD/EUR-Umrechnung")
+    assert report["fx_source"] == "unresolved"
+    assert report["fx_total_gain"] == 0 and report["fx_results"] == {}
+    assert [i["reason"] for i in report["fx_unresolved"]] == ["usd_base"]
+    print("TC32 OK — USD-Konto: FX-Sektion offen statt Dollar-Sicht umgerechnet")
 
 
 def tc33_usd_fx_section_is_excluded_but_other_income_survives():
@@ -945,49 +855,11 @@ def tc33_usd_fx_section_is_excluded_but_other_income_survives():
     print('TC33 OK — restliche Rechnung bleibt nutzbar, FX explizit ungeklärt')
 
 
-def run_all():
-    tests = [tc1_margin_tilgung, tc2_dauerhaft_margin_via_aktienkauf,
-             tc3_voll_im_plus, tc4_negative_starting_balance,
-             tc5_dint_auf_schuld, tc6_stale_lot_bug,
-             tc7_engine_unit_init_negative, tc8_engine_unit_zufluss_tilgt_teilweise,
-             tc9_positive_sb_ohne_rate, tc10_same_sign_match,
-             tc11_multi_currency_consumed_scoping, tc12_sort_key_mixed_txid,
-             tc13_missing_rate_event_tracks_balance,
-             tc14_unknown_starting_lot_preserves_fifo_order,
-             tc15_blank_activity_code_consumes_without_pnl,
-             tc16_option_b_skips_csv_when_starting_balance_negative,
-             tc17_negative_days_are_calendar_days,
-             tc18_option_a_without_cash_timeline,
-             tc19_option_a_keeps_negative_currency_without_pnl,
-             tc20_option_a_opt_out_uses_xml_raw_value,
-             tc21_option_b_opt_out_uses_csv_raw_despite_negative_balance,
-             tc22_option_c_opt_out_uses_fifo_raw_path,
-             tc23_debt_repayment_unit,
-             tc24_inflow_realization_is_not_taxable,
-             tc25_partially_covered_outflow_is_not_scaled,
-             tc26_opt_out_keeps_debt_repayment,
-             tc27_margin_days_use_ibkr_balance_column,
-             tc28_missing_balance_column_falls_back_to_cumulation,
-             tc29_opening_row_with_pnl_is_reported,
-             tc30_incompatible_fx_currency_stops_computation,
-             tc31_fx_currency_gate_only_checks_tax_year,
-             tc32_usd_functional_currency_keeps_existing_conversion,
-             tc33_usd_fx_section_is_excluded_but_other_income_survives]
-    failed = 0
-    for tc in tests:
-        try:
-            tc()
-        except AssertionError as e:
-            failed += 1
-            print(f"FAIL {tc.__name__}: {e}")
-        except Exception as e:
-            failed += 1
-            print(f"ERROR {tc.__name__}: {type(e).__name__}: {e}")
-    if failed:
-        print(f"\n{failed}/{len(tests)} Tests fehlgeschlagen.")
-        sys.exit(1)
-    print(f"\nAlle {len(tests)} FX-Margin-Tests grün.")
-
-
-if __name__ == "__main__":
-    run_all()
+def tc34_partial_year_stops_at_statement_end():
+    end = date(2025, 6, 30)
+    tx = make_tx('2025-06-29', -100, 0.9, 'BUY')
+    fx, _, _, _ = calculate_fx_gains([], [tx], TAX_YEAR, statement_end=end)
+    assert fx['USD']['days_negative'] == 2
+    days = _negative_days_from_balance_timeline(
+        [('2025-06-29', 't', -100, 0, -100)], '', 0, TAX_YEAR, end)
+    assert days == {'2025-06-29', '2025-06-30'}

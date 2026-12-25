@@ -1,17 +1,10 @@
-"""Completeness-Guard fuer den Multi-Account-Merge.
+"""Mehrkonten-Merge: Zahlen addieren, Listen anhängen, Widersprüche brechen ab.
 
-merge_report_data (app.py) ist eine Allowlist: jedes neue report_data-Feld
-muss dort manuell eingepflegt werden. Historischer Realfall: topf2_by_category
-fehlte, wodurch die "Aufschluesselung Topf 2" bei Multi-Account-Nutzern
-komplett verschwand. Dieser Test vergleicht die Schluesselmengen eines echten
-calculate_tax()-Outputs gegen den Merge-Output (Top-Level + audit-Subkeys) und
-schlaegt fehl, sobald ein Feld beim Merge still herausfaellt.
-
-app.py ist ein Streamlit-Skript und kann nicht importiert werden (der Import
-wuerde die UI ausfuehren) — merge_report_data wird deshalb per ast extrahiert
-und isoliert kompiliert.
+Ein neues Feld in report_data läuft über die Grundregel mit. Diese Datei prüft
+die Regel über alle Felder eines echten calculate_tax-Ergebnisses, jede
+Ausnahme in calculate_tax_report._MERGE_RULES und Kontopaare, die sehr
+unterschiedliche Exporte tragen.
 """
-import ast
 import copy
 import csv
 import os
@@ -20,226 +13,155 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import calculate_tax_report
-from calculate_tax_report import calculate_tax
+import ui_model
+from calculate_tax_report import _MERGE_RULES, calculate_tax, merge_report_data
 
-APP_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'app.py')
-
-# Felder, die bewusst NICHT gemergt werden (aktuell keine). Neue Eintraege nur
-# mit Begruendung — ein Eintrag hier bedeutet: das Feld existiert im
-# Einzel-Report, fehlt aber im Multi-Account-Ergebnis.
-KNOWN_UNMERGED_TOP_LEVEL = set()
-KNOWN_UNMERGED_AUDIT = set()
+US_FUND, UNKNOWN_FUND = 'US78462F1030', 'XX0000000001'
 
 
-def load_merge_report_data():
-    with open(APP_PATH, encoding='utf-8') as f:
-        tree = ast.parse(f.read())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == 'merge_report_data':
-            module = ast.Module(body=[node], type_ignores=[])
-            namespace = {'calculate_tax_report': calculate_tax_report, 'copy': copy}
-            exec(compile(module, APP_PATH, 'exec'), namespace)
-            return namespace['merge_report_data']
-    raise AssertionError('merge_report_data nicht in app.py gefunden')
+def cash(code, amount, transaction_id, isin='US0378331005', **fields):
+    return {'activityCode': code, 'amount': str(amount), 'assetCategory': 'STK',
+            'activityDescription': 'Cash Dividend', 'currency': 'EUR',
+            'date': '2025-02-14', 'reportDate': '2025-02-14', 'fxRateToBase': '1',
+            'isin': isin, 'symbol': 'SYM', 'transactionID': transaction_id, **fields}
 
 
-def build_sample_report():
+def sale(trade_id, pnl, isin='US0378331005', **fields):
+    return {'tradeID': trade_id, 'levelOfDetail': 'EXECUTION',
+            'assetCategory': 'STK', 'transactionType': 'ExchTrade',
+            'buySell': 'SELL', 'quantity': '-10', 'symbol': 'SYM', 'isin': isin,
+            'dateTime': '2025-03-10 10:00:00', 'tradeDate': '2025-03-10',
+            'reportDate': '2025-03-10', 'closePrice': '150', 'tradePrice': '150',
+            'fifoPnlRealized': str(pnl), 'fxRateToBase': '1', 'currency': 'EUR',
+            'multiplier': '1', 'strike': '', 'expiry': '', 'putCall': '',
+            'underlyingSymbol': '', 'ibCommission': '-1', 'subCategory': '',
+            **fields}
+
+
+STOCKS = ([cash('DIV', 500, 'T1'), cash('FRTAX', -75, 'T2')], [sale('TR1', 120)])
+FUNDS = ([cash('DIV', 100, 'F1', US_FUND, subCategory='ETF'),
+          cash('FRTAX', -15, 'F2', US_FUND, subCategory='ETF')],
+         [sale('TR2', 80, US_FUND, subCategory='ETF', dateTime='2025-01-05 10:00:00')])
+UNKNOWN = ([cash('XYZ', 7, 'X1'), cash('ABC', 1, 'X2', activityDescription='Eins')],
+           [sale('TR3', -40, UNKNOWN_FUND, subCategory='ETF'),
+            sale('TR4', 9, assetCategory='NEU')])
+UNKNOWN_B = ([cash('XYZ', 5, 'Y1', activityDescription='Zwei')],
+             [sale('TR5', 3, assetCategory='NEU', symbol='SYM2')])
+
+
+def report(account):
+    funds, trades = account
     with tempfile.TemporaryDirectory() as tmp:
-        with open(os.path.join(tmp, 'statement_of_funds.csv'), 'w', newline='', encoding='utf-8') as f:
-            rows = [
-                {
-                    'activityCode': 'DIV', 'activityDescription': 'AAPL Cash Dividend',
-                    'amount': '500', 'assetCategory': 'STK', 'currency': 'EUR',
-                    'date': '2025-02-14', 'fxRateToBase': '1',
-                    'isin': 'US0378331005', 'reportDate': '2025-02-14',
-                    'symbol': 'AAPL', 'transactionID': 'T1',
-                },
-                {
-                    'activityCode': 'FRTAX', 'activityDescription': 'AAPL Cash Dividend - US Tax',
-                    'amount': '-75', 'assetCategory': 'STK', 'currency': 'EUR',
-                    'date': '2025-02-14', 'fxRateToBase': '1',
-                    'isin': 'US0378331005', 'reportDate': '2025-02-14',
-                    'symbol': 'AAPL', 'transactionID': 'T2',
-                },
-            ]
-            writer = csv.DictWriter(f, fieldnames=sorted(rows[0].keys()))
-            writer.writeheader()
-            writer.writerows(rows)
-        with open(os.path.join(tmp, 'trades.csv'), 'w', newline='', encoding='utf-8') as f:
-            rows = [{
-                'tradeID': 'TR1', 'levelOfDetail': 'EXECUTION', 'assetCategory': 'STK',
-                'transactionType': 'ExchTrade', 'buySell': 'SELL', 'quantity': '-10',
-                'symbol': 'AAPL', 'isin': 'US0378331005',
-                'dateTime': '2025-03-10 10:00:00', 'tradeDate': '2025-03-10',
-                'reportDate': '2025-03-10', 'closePrice': '150', 'tradePrice': '150',
-                'fifoPnlRealized': '120', 'fxRateToBase': '1', 'currency': 'EUR',
-                'multiplier': '1', 'strike': '', 'expiry': '', 'putCall': '',
-                'underlyingSymbol': '', 'ibCommission': '-1',
-            }]
-            writer = csv.DictWriter(f, fieldnames=sorted(rows[0].keys()))
-            writer.writeheader()
-            writer.writerows(rows)
+        for name, rows in (('statement_of_funds.csv', funds), ('trades.csv', trades)):
+            with open(os.path.join(tmp, name), 'w', newline='', encoding='utf-8') as f:
+                writer = csv.DictWriter(f, fieldnames=sorted({k for r in rows for k in r}))
+                writer.writeheader()
+                writer.writerows(rows)
         return calculate_tax(tmp, tax_year=2025)
 
 
-def test_merge_keeps_every_report_data_field():
-    merge_report_data = load_merge_report_data()
-    report = build_sample_report()
-    merged = merge_report_data([copy.deepcopy(report), copy.deepcopy(report)])
+def test_base_rule_covers_every_field():
+    def check(a, merged, path, by_rule):
+        name = path.rsplit('.', 1)[-1]
+        if name in _MERGE_RULES or by_rule:
+            return
+        if isinstance(a, dict):
+            assert a.keys() == merged.keys(), path
+            for key in a:
+                check(a[key], merged[key], f'{path}.{key}', by_rule)
+        elif isinstance(a, list):
+            assert len(merged) == 2 * len(a), path
+        elif isinstance(a, (int, float)) and not isinstance(a, bool):
+            assert abs(merged - 2 * a) < 1e-9, path
+        else:
+            assert merged == a, path
 
-    missing = set(report.keys()) - set(merged.keys()) - KNOWN_UNMERGED_TOP_LEVEL
-    assert not missing, (
-        f"merge_report_data verliert Top-Level-Felder: {sorted(missing)} — "
-        f"Merge-Regel in app.py ergaenzen (oder bewusst in KNOWN_UNMERGED_TOP_LEVEL eintragen)"
-    )
-
-    audit_missing = (
-        set(report.get('audit', {}).keys())
-        - set(merged.get('audit', {}).keys())
-        - KNOWN_UNMERGED_AUDIT
-    )
-    assert not audit_missing, (
-        f"merge_report_data verliert audit-Felder: {sorted(audit_missing)} — "
-        f"merged_audit in app.py ergaenzen (oder bewusst in KNOWN_UNMERGED_AUDIT eintragen)"
-    )
-
-
-def test_merge_sums_topf2_by_category():
-    merge_report_data = load_merge_report_data()
-    report = build_sample_report()
-    merged = merge_report_data([copy.deepcopy(report), copy.deepcopy(report)])
-
-    single = report.get('topf2_by_category', {})
-    combined = merged.get('topf2_by_category', {})
-    assert set(combined.keys()) == set(single.keys())
-    for label, vals in single.items():
-        assert abs(combined[label]['gain'] - 2 * vals['gain']) < 1e-9
-        assert abs(combined[label]['loss'] - 2 * vals['loss']) < 1e-9
+    for account in (STOCKS, FUNDS, UNKNOWN):
+        single = report(account)
+        before = copy.deepcopy(single)
+        check(single, merge_report_data([single, single]), 'report', False)
+        assert single == before, 'Einzelreport verändert'
+        assert merge_report_data([single]) is single
 
 
-def test_merge_keeps_partnership_notice_and_included_amounts():
-    merge_report_data = load_merge_report_data()
-    report = build_sample_report()
-    report['partnership_tax_items'] = {
-        'US91232N2071': {
-            'ticker': 'USO', 'name': 'United States Oil Fund LP',
-            'classification': 'personengesellschaft',
-            'status': 'included_in_topf2_with_notice',
-            'required_documents': ['K-1/K-3 fuer 2025'],
-            'sources': ['https://www.sec.gov/example'],
-            'observed_trade_pnl_eur': 100.0,
-            'observed_trade_gain_eur': 120.0,
-            'observed_trade_loss_eur': -20.0,
-            'observed_distributions_eur': 20.0,
-            'observed_withholding_tax_eur': -3.0,
-            'observed_other_cash_eur': 5.0,
-            'observed_tageskurs_delta_eur': 4.0,
-            'observed_tageskurs_gain_adj_eur': 6.0,
-            'observed_tageskurs_loss_adj_eur': -2.0,
-            'observed_transactions': 3,
-            'excluded_from_automatic_tax_calculation': False,
-        },
-    }
-    report['audit']['partnership_gain'] = 120.0
-    report['audit']['partnership_loss'] = -20.0
-    report['audit']['partnership_correction_cy'] = 30.0
-    report['audit']['partnership_ttax_eur'] = 2.5
-    merged = merge_report_data([copy.deepcopy(report), copy.deepcopy(report)])
-    item = merged['partnership_tax_items']['US91232N2071']
-    assert item['status'] == 'included_in_topf2_with_notice'
-    assert item['excluded_from_automatic_tax_calculation'] is False
-    assert item['observed_trade_pnl_eur'] == 200.0
-    assert item['observed_trade_gain_eur'] == 240.0
-    assert item['observed_trade_loss_eur'] == -40.0
-    assert item['observed_distributions_eur'] == 40.0
-    assert item['observed_withholding_tax_eur'] == -6.0
-    assert item['observed_other_cash_eur'] == 10.0
-    assert item['observed_tageskurs_delta_eur'] == 8.0
-    assert item['observed_tageskurs_gain_adj_eur'] == 12.0
-    assert item['observed_tageskurs_loss_adj_eur'] == -4.0
-    assert item['observed_transactions'] == 6
-    assert item['required_documents'] == ['K-1/K-3 fuer 2025']
-    assert item['sources'] == ['https://www.sec.gov/example']
-    assert merged['audit']['partnership_gain'] == 240.0
-    assert merged['audit']['partnership_loss'] == -40.0
-    assert merged['audit']['partnership_correction_cy'] == 60.0
-    assert merged['audit']['partnership_ttax_eur'] == 5.0
+def test_different_accounts_merge_into_a_usable_report():
+    """Konto ohne Trades, ohne Fonds, mit unbekannten Fonds und Codes."""
+    accounts = [report(a) for a in (
+        STOCKS, FUNDS, UNKNOWN, UNKNOWN_B, (STOCKS[0], []), ([], FUNDS[1]))]
+    for first in accounts:
+        for second in accounts:
+            for reports in ([first, second], [second, first, accounts[0]]):
+                merged = merge_report_data(reports)
+                vm = ui_model.build_view_model(merged, {})
+                expected = sum(
+                    ui_model.build_final_values(r, ui_model.default_toggles())['zeile_19']
+                    for r in reports)
+                assert abs(vm['final']['zeile_19'] - expected) < 1e-9
+    dates = [row['dateTime'] for row in
+             merge_report_data([accounts[0], accounts[1]])['trade_details']]
+    assert dates == sorted(dates) and len(dates) == 2
 
 
-def test_merge_sums_transaction_tax_audit():
-    merge_report_data = load_merge_report_data()
-    report = build_sample_report()
-    report['audit']['transaction_tax'] = {
-        'found_count': 3,
-        'applied_count': 1,
-        'applied_eur': 0.05,
-        'deferred_count': 1,
-        'deferred_eur': 0.02,
-        'already_in_trade_count': 1,
-        'historical_count': 0,
-        'unmatched_count': 0,
-        'details': [{'status': 'applied_to_close', 'symbol': 'ITALYOPT'}],
-    }
-    merged = merge_report_data([copy.deepcopy(report), copy.deepcopy(report)])
-    audit = merged['audit']['transaction_tax']
-    assert audit['found_count'] == 6
-    assert audit['applied_count'] == 2
-    assert abs(audit['applied_eur'] - 0.10) < 1e-9
-    assert audit['deferred_count'] == 2
-    assert abs(audit['deferred_eur'] - 0.04) < 1e-9
-    assert audit['already_in_trade_count'] == 2
-    assert len(audit['details']) == 2
+def test_exceptions():
+    a, b = report(UNKNOWN), report(UNKNOWN_B)
+    a['audit']['underlying_symbol_aliases'] = {'CONd': ['CON', 'XCON']}
+    b['audit']['underlying_symbol_aliases'] = {'CONd': ['CON', 'CON1'], 'BRK B': ['BRKB']}
+    a.update(fx_source='xml', xml_has_fx_data=True, fx_has_negative_balance=False)
+    b.update(fx_source='csv', xml_has_fx_data=False, fx_has_negative_balance=True)
+    a['fx_results'] = {'USD': {'net': 1.0, 'days_negative': 5}}
+    b['fx_results'] = {'USD': {'net': 2.0, 'days_negative': 3}, 'CHF': {'net': 4.0}}
+    a['audit']['account_ids'], b['audit']['account_ids'] = ['U1'], ['U1', 'U2']
+    merged = merge_report_data([a, b])
+    assert merged['tax_year'] == 2025
+    assert merged['fx_source'] == 'mixed'
+    assert merged['xml_has_fx_data'] is False
+    assert merged['fx_has_negative_balance'] is True
+    assert merged['fx_results'] == {
+        'USD': {'net': 3.0, 'days_negative': 5}, 'CHF': {'net': 4.0}}
+    audit = merged['audit']
+    assert audit['account_ids'] == ['U1', 'U2']
+    assert audit['underlying_symbol_aliases'] == {
+        'CONd': ['CON', 'XCON', 'CON1'], 'BRK B': ['BRKB']}
+    codes = {e['code']: e for e in audit['unhandled_activity_codes']}
+    assert codes['XYZ']['count'] == 2 and codes['XYZ']['amount_eur'] == 12.0
+    assert codes['XYZ']['descriptions'] == ['Cash Dividend', 'Zwei']
+    assert codes['ABC']['count'] == 1
+    category, = audit['unrouted_asset_categories']
+    assert (category['count'], category['pnl_eur'], category['symbols']) == (
+        2, 12.0, ['SYM', 'SYM2'])
 
 
-def test_merge_keeps_closed_lot_coverage_fields():
-    """Jede Kennzahl der Lot-Abdeckung ist kontoweise gezählt und wird
-    summiert; eine fehlende Merge-Regel ließe den Prüffall bei mehreren
-    Konten still verschwinden (Codex-Runde 6: lots_without_closing_execution)."""
-    merge_report_data = load_merge_report_data()
-    report = build_sample_report()
-    coverage = report['audit']['closed_lot_coverage']
-    assert 'lots_without_closing_execution' in coverage, coverage
-    for index, key in enumerate(sorted(coverage), start=1):
-        coverage[key] = index
-    merged = merge_report_data([copy.deepcopy(report), copy.deepcopy(report)])
-    merged_coverage = merged['audit']['closed_lot_coverage']
-    assert set(merged_coverage) == set(coverage), merged_coverage
-    for key, value in coverage.items():
-        assert merged_coverage[key] == 2 * value, (key, merged_coverage)
+def test_product_names_survive_accounts_without_them():
+    """Nur ein Konto liefert Symbol und Produktbezeichnung des Fonds."""
+    funds, (fund_sale, _) = UNKNOWN
+    named = report((funds, [{**fund_sale, 'symbol': 'FAKE', 'description': 'FAKE ETF'}]))
+    unnamed = report((funds, [{**fund_sale, 'symbol': ''}]))
+    for account, ticker, name in ((named, 'FAKE', 'FAKE ETF'), (unnamed, UNKNOWN_FUND, '')):
+        fund = account['kap_inv']['etf_by_isin'][UNKNOWN_FUND]
+        assert (fund['ticker'], fund['name']) == (ticker, name)
+        account['classification_review_items'] = [
+            {'isin': UNKNOWN_FUND, 'ticker': ticker, 'name': name}]
+    for reports in ([named, unnamed], [unnamed, named]):
+        merged = merge_report_data(reports)
+        review_item, = merged['classification_review_items']
+        for item in (merged['kap_inv']['etf_by_isin'][UNKNOWN_FUND], review_item):
+            assert (item['ticker'], item['name']) == ('FAKE', 'FAKE ETF')
 
 
-def test_merge_keeps_stock_split_fields():
-    """Split-Korrekturen werden aneinandergehängt, die Abdeckung der
-    Kapitalmaßnahmen kontoweise summiert: ein Konto mit Sektion darf die
-    fehlende Sektion eines anderen nicht verdecken (Issue #98)."""
-    merge_report_data = load_merge_report_data()
-    report = build_sample_report()
-    audit = report['audit']
-    coverage = audit['corporate_actions_coverage']
-    for index, key in enumerate(sorted(coverage), start=1):
-        coverage[key] = index
-    audit['stock_split_adjustments'] = [
-        {'symbol': 'TEST', 'status': 'umgerechnet', 'correction_raw': 10.0}]
-    merged = merge_report_data([copy.deepcopy(report), copy.deepcopy(report)])
-    merged_coverage = merged['audit']['corporate_actions_coverage']
-    assert set(merged_coverage) == set(coverage), merged_coverage
-    for key, value in coverage.items():
-        assert merged_coverage[key] == 2 * value, (key, merged_coverage)
-    assert merged['audit']['stock_split_adjustments'] == (
-        audit['stock_split_adjustments'] * 2)
-
-
-if __name__ == '__main__':
-    test_merge_keeps_every_report_data_field()
-    print('OK: Merge verliert keine report_data-Felder')
-    test_merge_sums_topf2_by_category()
-    print('OK: topf2_by_category wird summiert')
-    test_merge_keeps_partnership_notice_and_included_amounts()
-    print('OK: Partnership-Blocker wird gemergt')
-    test_merge_sums_transaction_tax_audit()
-    print('OK: TTAX-Audit wird gemergt')
-    test_merge_keeps_closed_lot_coverage_fields()
-    print('OK: Lot-Abdeckung wird kontoweise summiert')
-    test_merge_keeps_stock_split_fields()
-    print('OK: Split-Korrekturen und Kapitalmaßnahmen-Abdeckung werden gemergt')
+def test_contradictions_are_loud():
+    a, b = report(FUNDS), report(FUNDS)
+    for change, error in (
+            (lambda r: r.update(base_currency='USD'), ValueError),
+            (lambda r: r.update(tax_year=2024), ValueError),
+            (lambda r: r['kap_inv']['etf_by_isin'][US_FUND].update(
+                classification='mischfonds'), ValueError),
+            (lambda r: r['kap_inv']['etf_by_isin'][US_FUND].update(tfs_rate=0.15), ValueError),
+            (lambda r: r.update(stocks_gain_eur=None), TypeError)):
+        other = copy.deepcopy(b)
+        change(other)
+        try:
+            merge_report_data([a, other])
+        except error as exc:
+            assert 'Mehrkonten-Merge report' in str(exc)
+        else:
+            raise AssertionError('Widerspruch blieb unbemerkt')

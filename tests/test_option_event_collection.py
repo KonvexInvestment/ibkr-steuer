@@ -14,7 +14,6 @@ from calculate_tax_report import (
     _collect_option_assignments,
     _collect_option_series_events,
     _detect_zufluss_unmatched,
-    _occ_family_key,
     _option_key,
     _run_zufluss_fifo,
 )
@@ -22,7 +21,7 @@ from calculate_tax_report import (
 
 def _run_fifo_on(trades, tax_year=2025):
     """Collector + FIFO mit Recording-Callbacks; liefert (prior, current, renames)."""
-    events, _ = _collect_option_series_events(trades, tax_year)
+    events = _collect_option_series_events(trades, tax_year)
     prior, current = [], []
     renames = _run_zufluss_fifo(
         events, tax_year,
@@ -87,21 +86,6 @@ def test_small_pnl_tolerance():
     print("  OK  Detection: PnL-Toleranzgrenze 0.01")
 
 
-def test_occ_family_key_groups_renamed_opt_series_only():
-    """MMM1 -> MMM-Familie (OPT); FOP-Ziffern-Suffixe (ESZ4) bleiben eigenstaendig."""
-    original = ('OPT', 'MMM', '95', '2025-06-20', 'P')
-    renamed = ('OPT', 'MMM1', '95', '2025-06-20', 'P')
-    assert _occ_family_key(original) == _occ_family_key(renamed)
-    fop_dec = ('FOP', 'ESZ4', '5000', '2024-12-20', 'C')
-    fop_dec5 = ('FOP', 'ESZ5', '5000', '2024-12-20', 'C')
-    assert _occ_family_key(fop_dec) == fop_dec
-    assert _occ_family_key(fop_dec) != _occ_family_key(fop_dec5)
-    # Rein numerisches Underlying darf nicht zu leerem Root kollabieren
-    numeric = ('OPT', '123', '10', '2025-01-17', 'C')
-    assert _occ_family_key(numeric) == numeric
-    print("  OK  _occ_family_key: OPT-Familien, FOP unangetastet")
-
-
 def _series_row(**overrides):
     base = {
         'assetCategory': 'OPT',
@@ -111,28 +95,30 @@ def _series_row(**overrides):
         'putCall': 'P',
         'transactionType': 'ExchTrade',
         'buySell': 'SELL',
+        'conid': '501',
         'fifoPnlRealized': '0',
         'reportDate': '2025-03-03',
     }
     base.update(overrides)
+    base.setdefault('openCloseIndicator',
+                    'C' if base['buySell'] == 'BUY' else 'O')
     return base
 
 
 def test_series_events_classification():
     sell_open = _series_row()
     buy_close = _series_row(buySell='BUY', fifoPnlRealized='120.5')
-    buy_no_pnl = _series_row(buySell='BUY')                       # Long-Open: kein Event
+    buy_open = _series_row(buySell='BUY', openCloseIndicator='O')  # Long-Open: kein Event
     booktrade = _series_row(transactionType='BookTrade', buySell='BUY')
     stk = _series_row(assetCategory='STK')
     next_year = _series_row(reportDate='2026-01-05')
     prior_year = _series_row(reportDate='2024-11-11')             # History-Sell
 
-    events, open_keys = _collect_option_series_events(
-        [sell_open, buy_close, buy_no_pnl, booktrade, stk, next_year, prior_year], 2025)
+    events = _collect_option_series_events(
+        [sell_open, buy_close, buy_open, booktrade, stk, next_year, prior_year], 2025)
 
     key = _option_key(sell_open)
     assert events[key] == [sell_open, buy_close, booktrade, prior_year]
-    assert open_keys == {key}
     print("  OK  series_events: SELL-open/BUY-close/BookTrade, Jahr-Filter")
 
 
@@ -140,7 +126,7 @@ def test_series_events_separate_underlyings_same_strike():
     """KWEB P30 und FXI P30 duerfen nicht in einer Series landen."""
     kweb = _series_row(underlyingSymbol='KWEB', strike='30')
     fxi = _series_row(underlyingSymbol='FXI', strike='30')
-    events, _ = _collect_option_series_events([kweb, fxi], 2025)
+    events = _collect_option_series_events([kweb, fxi], 2025)
     assert len(events) == 2
     print("  OK  series_events: Underlying trennt gleiche Strike/Expiry")
 
@@ -239,8 +225,7 @@ def test_fifo_split_uses_conid_and_cost_basis():
     assert matches[0]['close_quantity'] == 2
     assert matches[0]['ratio'] == 2
 
-    _, open_keys = _collect_option_series_events([sell, close], 2025)
-    assert _detect_zufluss_unmatched([sell, close], 2025, open_keys) == []
+    assert _detect_zufluss_unmatched([sell, close], 2025) == []
     print("  OK  FIFO: XLE 2:1-Split via conid und FIFO-Kostenbasis")
 
 
@@ -341,8 +326,7 @@ def test_fifo_same_terms_different_conid_stay_separate():
     prior, current, matches = _run_fifo_on([sell, close])
     assert prior == [] and matches == []
     assert current == [(_option_key(sell), sell, 1)]
-    _, open_keys = _collect_option_series_events([sell, close], 2025)
-    assert len(_detect_zufluss_unmatched([sell, close], 2025, open_keys)) == 1
+    assert len(_detect_zufluss_unmatched([sell, close], 2025)) == 1
     print("  OK  FIFO: identische Terms mit verschiedener conid bleiben getrennt")
 
 
@@ -354,8 +338,7 @@ def test_fifo_changed_terms_without_cost_evidence_do_not_match():
     prior, current, matches = _run_fifo_on([sell, close])
     assert prior == [] and matches == []
     assert current == [(_option_key(sell), sell, 1)]
-    _, open_keys = _collect_option_series_events([sell, close], 2025)
-    assert len(_detect_zufluss_unmatched([sell, close], 2025, open_keys)) == 1
+    assert len(_detect_zufluss_unmatched([sell, close], 2025)) == 1
     print("  OK  FIFO: kein Split-Match ohne belastbare Kostenbasis")
 
 
@@ -381,8 +364,8 @@ def test_fifo_exact_conid_uses_contract_quantity():
     print("  OK  FIFO: exakte conid-Serie schliesst nach Stückzahl, nicht cost")
 
 
-def test_fifo_occ_rename_family_fallback():
-    """TC33-Analog: MMM1-Buyback matcht Original-MMM-SELL inkl. Tracking."""
+def test_fifo_occ_rename_keeps_the_contract():
+    """TC33-Analog: MMM1-Buyback derselben conid matcht den MMM-SELL inkl. Tracking."""
     sell = _series_row(underlyingSymbol='MMM', symbol='MMM 250620P95',
                        reportDate='2024-12-01', quantity='-1')
     close = _series_row(underlyingSymbol='MMM1', symbol='MMM1 250620P95',
@@ -395,25 +378,7 @@ def test_fifo_occ_rename_family_fallback():
     assert renames[0]['sell_underlying'] == 'MMM'
     assert renames[0]['close_underlying'] == 'MMM1'
     assert renames[0]['quantity'] == 1
-    print("  OK  FIFO: OCC-Umbenennung via Familien-Fallback + Tracking")
-
-
-def test_fifo_exact_key_priority_over_family():
-    """TC34-Analog: Close konsumiert die exakte Serie vor der Schwester-Serie."""
-    sell_orig = _series_row(underlyingSymbol='MMM', reportDate='2024-12-01',
-                            quantity='-1')
-    sell_renamed = _series_row(underlyingSymbol='MMM1', reportDate='2024-12-02',
-                               quantity='-1')
-    close_renamed = _series_row(underlyingSymbol='MMM1', buySell='BUY',
-                                fifoPnlRealized='50.0',
-                                reportDate='2025-02-02', quantity='1')
-    prior, current, renames = _run_fifo_on([sell_orig, sell_renamed, close_renamed])
-    # Exakte Serie (MMM1) wird konsumiert, Original-MMM bleibt unberuehrt offen
-    # (Vorjahres-SELL, kein Zufluss im Steuerjahr) — kein Familien-Fallback.
-    assert prior == [(_option_key(sell_renamed), sell_renamed, 1)]
-    assert renames == []
-    assert current == []
-    print("  OK  FIFO: Exact-Key-Prioritaet vor Familien-Fallback")
+    print("  OK  FIFO: OCC-Umbenennung via conid + Tracking")
 
 
 def test_unmatched_close_without_history_is_warned_once():
@@ -425,49 +390,19 @@ def test_unmatched_close_without_history_is_warned_once():
                           quantity='2')
     assignment = _series_row(transactionType='BookTrade', buySell='BUY',
                              reportDate='2025-06-20', quantity='1')  # PnL≈0
-    result = _detect_zufluss_unmatched([buyback, verfall, assignment], 2025, set())
+    result = _detect_zufluss_unmatched([buyback, verfall, assignment], 2025)
     assert len(result) == 1, result
     assert result[0]['underlyingSymbol'] == 'TLT'
     print("  OK  unmatched: Warnung dedupliziert, Assignment ausgenommen")
 
 
-def test_unmatched_respects_exact_and_family_open_keys():
-    """Offener SELL der exakten Serie ODER der OCC-Familie unterdrueckt die Warnung."""
+def test_unmatched_respects_renamed_contract():
+    """Der offene SELL derselben conid unterdrückt die Warnung auch nach Umbenennung."""
+    sell = _series_row(underlyingSymbol='MMM', reportDate='2024-12-01',
+                       quantity='-1')
     close = _series_row(underlyingSymbol='MMM1', buySell='BUY',
                         fifoPnlRealized='75.0', reportDate='2025-02-02',
                         quantity='1')
-    exact_key = _option_key(close)
-    family_original = ('OPT', 'MMM', close['strike'], close['expiry'], 'P')
-    assert _detect_zufluss_unmatched([close], 2025, {exact_key}) == []
-    assert _detect_zufluss_unmatched([close], 2025, {family_original}) == []
-    assert len(_detect_zufluss_unmatched([close], 2025, set())) == 1
-    print("  OK  unmatched: Exact- und Familien-Match unterdruecken Warnung")
-
-
-if __name__ == '__main__':
-    print("Options-Event-Sammlung (reine Kerne)")
-    test_valid_call_and_put_assignments_detected()
-    test_non_assignments_excluded()
-    test_date_fallback_chain_and_original_order()
-    test_small_pnl_tolerance()
-    test_occ_family_key_groups_renamed_opt_series_only()
-    test_series_events_classification()
-    test_series_events_separate_underlyings_same_strike()
-    test_fifo_open_current_year_sell_is_zufluss()
-    test_fifo_prior_year_sell_closed_in_tax_year()
-    test_fifo_assignment_consumes_without_callback()
-    test_fifo_prior_year_closed_short_stays_done()
-    test_fifo_same_year_partial_close()
-    test_fifo_split_uses_conid_and_cost_basis()
-    test_fifo_split_partial_close_leaves_proportional_open_premium()
-    test_fifo_cross_year_split_corrects_full_prior_premium()
-    test_assignment_fifo_reuses_split_allocation()
-    test_assignment_fifo_partial_assignments_share_original_lot()
-    test_fifo_same_terms_different_conid_stay_separate()
-    test_fifo_changed_terms_without_cost_evidence_do_not_match()
-    test_fifo_exact_conid_uses_contract_quantity()
-    test_fifo_occ_rename_family_fallback()
-    test_fifo_exact_key_priority_over_family()
-    test_unmatched_close_without_history_is_warned_once()
-    test_unmatched_respects_exact_and_family_open_keys()
-    print("Alle Tests bestanden.")
+    assert _detect_zufluss_unmatched([sell, close], 2025) == []
+    assert len(_detect_zufluss_unmatched([close], 2025)) == 1
+    print("  OK  unmatched: umbenannte Serie derselben conid gilt als eröffnet")
