@@ -621,6 +621,7 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
         'financial_instruments.csv': section('SecuritiesInfo'),
         'corporate_actions.csv': section('CorporateActions', ordered),
         'transfers.csv': [r for e in ordered for r in _option_transfers(e, base)],
+        'position_transfers.csv': section('Transfers', ordered),
         'pnl_summary.csv': _pnl_summary(current),
         'fx_realized_pnl.csv': [
             r for r in fx_rows if r.get('levelOfDetail') == 'TRANSACTION'
@@ -641,6 +642,9 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
             # Without the section in any export a split stays invisible.
             'corporate_actions_section': 'present' if all(
                 e['stmt'].find('CorporateActions') is not None
+                for e in exports) else 'missing',
+            'transfers_section': 'present' if all(
+                e['stmt'].find('Transfers') is not None
                 for e in exports) else 'missing'}],
         **_fx_references(current, base),
     }

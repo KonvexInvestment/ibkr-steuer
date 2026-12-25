@@ -37,6 +37,14 @@ Das Steuerjahr wird aus dem Berichtszeitraum der XML automatisch erkannt. Für g
 
 Die technischen XML-Felder sind grundsätzlich unabhängig von der Portalsprache. Am besten getestet ist derzeit eine englische Flex Query; einzelne von IBKR gelieferte Beschreibungstexte können sprachabhängig sein.
 
+### Anschaffungskosten bei Depotüberträgen ergänzen
+
+Aktiviere für Depotüberträge in der Flex-Abfrage die Sektion **Transfers** mit den Detailstufen **Transfer** und **Lot**. Lade auch den Bericht aus dem Jahr des Übertrags hoch, wenn er vor dem Steuerjahr lag.
+
+Unter **Prüffälle → Anschaffungskosten** kannst du pro Übertrag oder eindeutig zugeordnetem Verkauf mehrere ursprüngliche Kauftranchen mit Datum, Stückzahl und Stückpreis oder Gesamtkosten erfassen. Dort lassen sich auch IBKR-Anschaffungsdaten als CSV importieren und zur späteren Wiederverwendung exportieren. Die CSV verwendet `Data Discriminator`, `Entry ID`, `Symbol`, `Currency`, `Quantity`, `Acquisition Date`, `TotalCost` und `Editable`. Auf jede `Summary`-Zeile folgen ihre `Lot`-Zeilen. `TotalCost` sind die Gesamtkosten der jeweiligen Kauftranche in der angegebenen Währung.
+
+Fehlt die Kostenbasis einer geschlossenen Tranche, zeigt der Rechner einen kritischen Prüffall an. Er verwendet ergänzte Kosten für eindeutig belegte Verkäufe und lässt den Hinweis offen, wenn die Zuordnung unklar ist oder der benötigte Anschaffungskurs fehlt. Die vorläufigen Berichte enthalten den Hinweis ebenfalls.
+
 ## Steuervorschau und Jahreswechsel
 
 1. Pro Konto eine Flex Query vom Jahresanfang bis zum gewünschten Stichtag exportieren. Getrennte, überschneidungsfreie Zeiträume funktionieren ebenfalls. Jedes Kalenderjahr benötigt eine eigene XML, weil die FIFO-Summen sonst nicht trennbar sind. Für Optionen **Trades → Executions** mit Ausführungspreis und Wechselkurs, **Open Positions → Summary und Lot** mit allen Feldern und die XMLs der Eröffnungsjahre laden. Für USD-Basiskonten unter General Configuration **Include Currency Rates?** auf Yes stellen und **Statement of Funds** mit allen Optionen und Feldern aktivieren; für die Anschaffungskurse des USD-Guthabens auch die Exporte der Vorjahre laden. Vor Übernahme aggregierter Devisenergebnisse aus einer optionalen CSV müssen Kontonummer und Zeitraum mit den XMLs übereinstimmen.

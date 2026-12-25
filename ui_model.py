@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 38  # Berichtsfelder ohne Wirkung entfallen.
+SCHEMA_VERSION = 39  # Anschaffungskosten bei Depotüberträgen.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 18  # Anzeigen ohne Wirkung auf Werte entfallen.
+VIEW_SCHEMA_VERSION = 19  # Hinweise zu ungeklärten Anschaffungskosten.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -194,7 +194,7 @@ def append_xml_uploads(existing, xml_entries):
 
 def build_input_key(dataset_id, csv_digest, fx_margin_correction_enabled,
                     dba_wht_beta_enabled, anlage_so_overrides,
-                    no_invstg_overrides=None):
+                    no_invstg_overrides=None, acquisition_entries=None):
     """Key over every parameter that reaches extraction/calculate_tax()."""
     parts = [
         f"schema={SCHEMA_VERSION}",
@@ -204,6 +204,11 @@ def build_input_key(dataset_id, csv_digest, fx_margin_correction_enabled,
         f"dba_beta={bool(dba_wht_beta_enabled)}",
         "so=" + ",".join(sorted(anlage_so_overrides or [])),
         "nv=" + ",".join(sorted(no_invstg_overrides or [])),
+        "acquisition=" + repr(tuple(
+            (key, tuple((lot.day, str(lot.quantity), str(lot.total_cost))
+                        for lot in lots))
+            for key, lots in sorted((acquisition_entries or {}).items())
+        )),
     ]
     return hashlib.sha256("|".join(parts).encode('utf-8')).hexdigest()
 
@@ -527,6 +532,7 @@ def build_final_values(report, toggles):
         'zufluss_prior_premium_kept': (
             0 if zufluss_on else audit['cross_year_premium_eur'] + zufluss_shift),
         'fx_incomplete': bool(report['fx_unresolved']),
+        'acquisition_incomplete': bool(audit['acquisition_costs']['missing']),
     }
 
 
@@ -1074,6 +1080,23 @@ def notice_affects(notice, page_id):
     return page_id in (notice.get('target'), *notice.get('also_targets', ()))
 
 
+def acquisition_review_note(report):
+    audit = report.get('audit', {}).get('acquisition_costs', {})
+    count = len(audit.get('missing', []))
+    if not count:
+        return ''
+    affected = 'einer geschlossenen Tranche' if count == 1 else f'{count} geschlossenen Tranchen'
+    return (
+        f"Vorläufig: Bei {affected} fehlen belegte "
+        "Anschaffungskosten oder die eingegebenen Kosten sind noch nicht "
+        "sicher zugeordnet. Die betroffenen Beträge basieren auf IBKRs "
+        "Verkaufsergebnis. Tranchen ohne Kostenbasis bleiben bei der "
+        "Tageskurskorrektur offen. "
+        "Unter Prüffälle lassen sich Kauftranchen für eindeutig "
+        "zugeordnete Verkäufe erfassen."
+    )
+
+
 def collect_notices(report, context=None):
     """The complete notice inventory derived from a compute snapshot.
 
@@ -1093,6 +1116,36 @@ def collect_notices(report, context=None):
     ctx = context or {}
     audit = report.get('audit', {}) or {}
     notices = []
+    acquisition = audit.get('acquisition_costs', {})
+    missing_basis = acquisition.get('missing', [])
+    if missing_basis:
+        notices.append(_notice(
+            'acquisition_costs_missing', 'prueffall', 'kritisch',
+            'Anschaffungskosten geschlossener Tranchen ungeklärt',
+            acquisition_review_note(report), 'prueffaelle',
+            len(missing_basis), missing_basis,
+        ))
+    missing_transfer_section = acquisition.get('transfers_section_missing', [])
+    if missing_transfer_section:
+        notices.append(_notice(
+            'transfers_section_missing', 'prueffall', 'normal',
+            'Sektion „Transfers“ im Flex-Export fehlt',
+            'Die Sektion „Transfers“ fehlt in mindestens einer hochgeladenen '
+            'XML-Datei. Für diese Berichtszeiträume fehlen die Depotüberträge '
+            'zur Zuordnung von Anschaffungsdaten. Aktiviere in der Flex Query '
+            '„Transfers“ mit den Detailstufen „Transfer“ und „Lot“ und '
+            'ersetze die betroffenen XML-Dateien durch neue Exporte.',
+            'prueffaelle', len(missing_transfer_section), missing_transfer_section,
+        ))
+    transfer_basis = acquisition.get('transfer_missing', [])
+    if transfer_basis:
+        notices.append(_notice(
+            'transfer_acquisition_costs_missing', 'prueffall', 'normal',
+            'Depotüberträge ohne belegte Kauftranchen',
+            'Unter Anschaffungskosten lassen sich die ursprünglichen '
+            'Kauftranchen erfassen oder aus einer IBKR-Anschaffungsdaten-CSV übernehmen.',
+            'prueffaelle', len(transfer_basis), transfer_basis,
+        ))
     fx_note = fx_review_note(report)
     if fx_note:
         notices.append(_notice(
