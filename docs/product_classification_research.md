@@ -35,6 +35,18 @@ Die Entscheidungen sind:
   des Prospekts gilt für diese Zielfonds, eine Mindestquote für
   Kapitalbeteiligungen (§ 2 Abs. 8 InvStG) enthält er nicht
   ([Prospekt vom 27.02.2026, ergänzt am 18.06.2026](https://www.sec.gov/Archives/edgar/data/0001924868/000199937126013072/yieldmax-497_061826.htm)).
+- Die Defiance-Daily-Target-2X-ETFs (Tidal Trust II, ergänzt am
+  25. Dezember 2026) sind `sonstiger_fonds`. Sie bilden die doppelte
+  Tagesrendite eines Basiswerts laut Prospekten mit Swaps und gelisteten
+  Optionen ab, besichert mit Staatsanleihen, Geldmarktfonds und ähnlichen
+  Anlagen. Eine Mindestquote für Kapitalbeteiligungen (§ 2 Abs. 8 InvStG)
+  enthalten sie nicht
+  ([Prospekt vom 24.08.2026](https://www.sec.gov/Archives/edgar/data/0001924868/000199937126018549/defiance-485bpos_082426.htm)).
+  Bei den eingestellten Fonds ASTN, BTFL, DKNX, MPL, OKLS, RCAX, RKLZ, RKTL und
+  STSM beruht die Zuordnung auf der gleichen Bauart. Reverse Splits ändern die
+  ISIN; frühere ISINs stammen aus den
+  [Mitteilungen](https://www.globenewswire.com/en/search/organization/Defiance%20ETFs)
+  des Jahres 2026.
 - Registered Closed-End Funds sind ebenfalls Investmentfonds. BXMX, ETB und
   EXG sind wegen ihrer verbindlichen 80-%-Stammaktienpolitik `aktienfonds`.
   Die übrigen geprüften CEFs sind `sonstiger_fonds`, weil ihre maßgeblichen
