@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 38  # Berichtsfelder ohne Wirkung entfallen.
+SCHEMA_VERSION = 39  # Quellensteuer auf Zinsen nicht in Zeile 41.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 18  # Anzeigen ohne Wirkung auf Werte entfallen.
+VIEW_SCHEMA_VERSION = 19  # Eigener Abschnitt im Textreport.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -1433,6 +1433,21 @@ def collect_notices(report, context=None):
             "können Ausschüttungen dieses Jahres später noch korrigiert "
             "werden.",
             'prueffaelle', len(prior_wht), prior_wht,
+        ))
+
+    interest_wht = audit['interest_withholding']
+    if interest_wht:
+        withheld = -sum(i['amount_eur'] for i in interest_wht)
+        notices.append(_notice(
+            'interest_withholding', 'prueffall', 'normal',
+            'Quellensteuer auf Guthabenzinsen nicht anrechenbar',
+            f"IBKR hat auf Guthabenzinsen {fmt_de(withheld)} EUR Quellensteuer "
+            "einbehalten. IBKR Ireland behält 20 % ein, nach Art. 11 "
+            "DBA-Irland darf aber nur Deutschland diese Zinsen besteuern. "
+            "Die Steuer ist deshalb nicht in Zeile 41 enthalten (§ 32d Abs. 5 "
+            "EStG). Sie lässt sich nur in Irland erstatten oder dort vorab "
+            "vermeiden (Befreiungsantrag für Gebietsfremde).",
+            'prueffaelle', len(interest_wht), interest_wht,
         ))
 
     # Korrektur einer Ausschuettung, die nicht im Export steht, bei Abdeckung
