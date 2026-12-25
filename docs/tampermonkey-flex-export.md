@@ -15,15 +15,17 @@ Das Userscript erstellt die Flex-Abfrage im IBKR-Kundenportal und lädt die XML-
 2. Erlaube in einem Chromium-Browser wie Chrome, Edge oder Brave die Ausführung von Userscripts in den Erweiterungsdetails. Die Option kann **Allow User Scripts** heißen. [Tampermonkey-Hilfe](https://www.tampermonkey.net/faq.php?locale=en#Q209)
 3. Öffne die Skriptdatei auf GitHub, klicke **Raw** und bestätige in Tampermonkey mit **Installieren**. [Skriptdatei](../scripts/ibkr-flex-export.user.js)
 
-## 2. Flex-Abfragen in IBKR öffnen
+## 2. Im IBKR-Kundenportal anmelden
 
-Melde dich im IBKR-Kundenportal an und öffne **Performance & Berichte → Flex-Abfragen**. Wähle das gewünschte Konto aus, wenn dein Zugang mehrere Konten umfasst. [Flex-Abfragen bei IBKR Irland](https://www.interactivebrokers.ie/AccountManagement/AmAuthentication?action=FlexQueries)
+Melde dich im IBKR-Kundenportal an. Du kannst den Export von jeder Seite des Portals aus starten oder vorher selbst **Performance & Berichte → Flex-Abfragen** öffnen. Wähle das gewünschte Konto aus, wenn dein Zugang mehrere Konten umfasst. [Flex-Abfragen bei IBKR Irland](https://www.interactivebrokers.ie/AccountManagement/AmAuthentication?action=FlexQueries)
 
 Das Skript unterstützt die deutsche und englische Oberfläche des IBKR-Kundenportals. Das Tampermonkey-Kommando und die Jahresauswahl sind auf Englisch beschriftet.
 
 ## 3. Export starten
 
-Öffne das Tampermonkey-Menü in der Browserleiste und wähle **Export ibkr-steuer XML…**. Beim ersten Start legt das Skript die Abfrage an. Sobald die Abfrage gespeichert ist, erscheint die Jahresauswahl.
+Öffne das Tampermonkey-Menü in der Browserleiste und wähle **Export ibkr-steuer XML…**. Auf der Seite mit den Flex-Abfragen läuft der Export im aktuellen Tab. Von einer anderen Seite aus öffnet das Skript die Flex-Abfragen in einem neuen Tab und startet dort automatisch. Der bisherige Tab bleibt unverändert. Falls IBKR im neuen Tab eine Anmeldung verlangt, geht es danach dort weiter.
+
+Beim ersten Start legt das Skript die Abfrage an. Sobald die Abfrage gespeichert ist, erscheint die Jahresauswahl.
 
 ![Tampermonkey-Menü mit dem Kommando „Export ibkr-steuer XML…“](images/tampermonkey-export-menu.png)
 

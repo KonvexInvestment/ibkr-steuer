@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ibkr-steuer XML export
 // @namespace    https://github.com/KonvexInvestment/ibkr-steuer
-// @version      0.3.8
+// @version      0.3.10
 // @description  Create or reuse an IBKR Activity Flex Query and export selected years as XML with the year in each filename.
 // @match        https://*.interactivebrokers.com/*
 // @match        https://*.interactivebrokers.co.uk/*
@@ -10,7 +10,11 @@
 // @match        https://*.interactivebrokers.ca/*
 // @match        https://*.interactivebrokers.com.au/*
 // @match        https://*.interactivebrokers.com.hk/*
+// @grant        GM_deleteValue
+// @grant        GM_getValue
+// @grant        GM_openInTab
 // @grant        GM_registerMenuCommand
+// @grant        GM_setValue
 // @grant        unsafeWindow
 // @run-at       document-idle
 // @noframes
@@ -21,7 +25,7 @@
 
     const queryRevision = 2;
     const queryName = `KonvexInvestment ibkr-steuer - v${queryRevision}`;
-    const logPrefix = '[ibkr-steuer 0.3.8]';
+    const logPrefix = '[ibkr-steuer 0.3.10]';
     const log = (...args) => console.info(logPrefix, ...args);
     const activityListSelector = 'am-item-manipulator[manipulator-id="ACTIVITY_FLEX"] flex-queries-data';
     const queryRowSelector = '[ng-repeat^="flexQuery in "]';
@@ -721,6 +725,62 @@
         if (skipped.length) window.alert(`ibkr-steuer: ${summary}${skippedMessage}`);
     }
 
+    const flexQueriesPath = '/AccountManagement/AmAuthentication?action=FlexQueries';
+    const autostartKey = 'ibkr-steuer-autostart';
+    const isFlexQueriesUrl = () => location.pathname.startsWith('/AccountManagement/')
+        && new URLSearchParams(location.search).get('action') === 'FlexQueries';
+    const canExportHere = () => runDialog() || creationConfirmation() || createForm() || activityList();
+
+    // IBKR keeps the Flex Queries URL when the user moves on to another tab or edits a query.
+    function flexQueriesLoading() {
+        const tab = document.getElementById('tab-FlexQueries');
+        const activeTab = visible(tab) && tab.closest('.nav')?.querySelector('.nav-link.active');
+        return activeTab ? activeTab === tab : isFlexQueriesUrl() && performance.now() < 10000;
+    }
+
+    async function startExport() {
+        sessionStorage.removeItem(autostartKey);
+        await waitFor(() => canExportHere() || !flexQueriesLoading(), 'the Flex Queries page').catch(() => null);
+        if (canExportHere()) {
+            await exportReports();
+            return;
+        }
+        log('Opening Flex Queries in a new tab.');
+        GM_setValue(autostartKey, Date.now() + 2 * 60000);
+        GM_openInTab(location.origin + flexQueriesPath, { active: true, insert: true, setParent: true });
+    }
+
+    // The opened tab moves the request to its sessionStorage, which survives a login in that tab.
+    function claimAutostart() {
+        const offeredUntil = GM_getValue(autostartKey);
+        if (!offeredUntil || !(isFlexQueriesUrl() || location.pathname.startsWith('/sso/'))) return;
+        GM_deleteValue(autostartKey);
+        if (Date.now() < offeredUntil) {
+            sessionStorage.setItem(autostartKey, JSON.stringify({ until: Date.now() + 30 * 60000 }));
+        }
+    }
+
+    async function resumeExport() {
+        claimAutostart();
+        let request;
+        while ((request = JSON.parse(sessionStorage.getItem(autostartKey)))) {
+            if (Date.now() > request.until) {
+                sessionStorage.removeItem(autostartKey);
+                log('The automatic start expired.');
+            } else if (readyActivityList()) {
+                await onCommand('annual XML export', startExport);
+                return;
+            } else if (location.pathname.startsWith('/portal') && !request.redirected) {
+                // After a login, IBKR opens the portal home page instead of the requested page.
+                sessionStorage.setItem(autostartKey, JSON.stringify({ ...request, redirected: true }));
+                log('Returning to Flex Queries after login.');
+                location.assign(flexQueriesPath);
+                return;
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+    }
+
     let running = false;
     async function onCommand(description, task) {
         if (running) {
@@ -740,5 +800,6 @@
     }
 
     log('Userscript loaded.');
-    GM_registerMenuCommand('Export ibkr-steuer XML…', () => onCommand('annual XML export', exportReports));
+    GM_registerMenuCommand('Export ibkr-steuer XML…', () => onCommand('annual XML export', startExport));
+    resumeExport().catch(error => console.error(logPrefix, error.message));
 })();
