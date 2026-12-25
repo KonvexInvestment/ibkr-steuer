@@ -129,7 +129,7 @@ def test_history_only_upload_products_are_final_and_evidenced():
 
 def test_transparency_catalog_covers_every_active_classification_once():
     catalog = get_classification_catalog()
-    assert len(catalog) == len(ETF_CLASSIFICATION) == 263
+    assert len(catalog) == len(ETF_CLASSIFICATION) == 358
     assert {row["isin"] for row in catalog} == set(ETF_CLASSIFICATION)
 
     required_fields = {
