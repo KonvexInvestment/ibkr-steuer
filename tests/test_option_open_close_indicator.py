@@ -84,7 +84,7 @@ def _svol_close_open_buy():
 
 
 def _run_fifo_on(trades, tax_year):
-    events, _ = _collect_option_series_events(trades, tax_year)
+    events = _collect_option_series_events(trades, tax_year)
     prior, current = [], []
     _run_zufluss_fifo(
         events, tax_year,
@@ -156,11 +156,9 @@ def test_indicator_wins_over_result():
                               openCloseIndicator="C")
     breakeven_long_sale = _with(make_sell("2025-03-01", 1, 1.0),
                                 openCloseIndicator="C")
-    no_indicator_sell = make_sell("2025-03-01", 1, 1.0)
     assert _option_opening_closing_quantities(breakeven_buyback) == (0.0, 1.0)
     assert _option_opening_closing_quantities(breakeven_long_sale) == (0.0, 1.0)
-    assert _option_opening_closing_quantities(no_indicator_sell) == (1.0, 0.0)
-    print("  OK  Kennzeichen vor Ergebnis; ohne Kennzeichen bisherige Regel")
+    print("  OK  Kennzeichen vor Ergebnis")
 
 
 def test_breakeven_buyback_creates_no_premium():
@@ -258,8 +256,7 @@ def test_close_open_buy_closes_only_closing_part():
 def test_breakeven_buyback_without_opening_sell_warns():
     trades = [_with(make_buy_close("2025-02-03", 1, 2.0, 0, expiry="2025-06-20"),
                     openCloseIndicator="C")]
-    events, open_keys = _collect_option_series_events(trades, 2025)
-    assert len(_detect_zufluss_unmatched(trades, 2025, open_keys)) == 1
+    assert len(_detect_zufluss_unmatched(trades, 2025)) == 1
     print("  OK  Rückkauf zum Einstand ohne Eröffnung: Warnung fehlendes Vorjahr")
 
 
@@ -276,11 +273,6 @@ def test_open_sells_for_assignment_ignore_long_sales():
                                    underlying="TEST")
     assert [s["tradeID"] for s in state] == [short["tradeID"]]
     assert state[0]["_open_qty"] == 1
-    no_indicator = [{k: v for k, v in row.items() if k != "openCloseIndicator"}
-                    for row in trades]
-    state = _get_open_option_sells(no_indicator, "OPT", "100", "2024-12-20", "P",
-                                   1, underlying="TEST")
-    assert [s["tradeID"] for s in state] == [short["tradeID"]]
     print("  OK  Andienung: offener Verkauf ist der Short, nicht der Long-Verkauf")
 
 
@@ -327,22 +319,3 @@ def test_close_open_without_derivable_split_is_review_case():
     notices = ui_model.collect_notices(rd, {})
     assert any(n["id"] == "option_close_open_unresolved" for n in notices)
     print("  OK  C;O ohne belegbare Aufteilung: Prüffall statt stiller Annahme")
-
-
-if __name__ == "__main__":
-    print("Options-Eröffnung/-Schließung nach openCloseIndicator")
-    test_close_open_split_follows_ibkr_amounts()
-    test_lots_are_primary_source_of_the_split()
-    test_opened_quantity_is_exact_for_assignment_lookup()
-    test_indicator_wins_over_result()
-    test_breakeven_buyback_creates_no_premium()
-    test_breakeven_long_sale_is_no_short_opening()
-    test_close_open_sell_adds_opened_short_to_zufluss()
-    test_close_open_short_is_corrected_in_closing_year()
-    test_breakeven_buyback_of_prior_year_short_is_corrected()
-    test_close_open_buy_closes_only_closing_part()
-    test_breakeven_buyback_without_opening_sell_warns()
-    test_open_sells_for_assignment_ignore_long_sales()
-    test_breakeven_buyback_keeps_tageskurs_correction()
-    test_close_open_without_derivable_split_is_review_case()
-    print("Alle Tests bestanden.")

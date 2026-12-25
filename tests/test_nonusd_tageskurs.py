@@ -352,7 +352,3 @@ class BookingRateOnLaterBooking(unittest.TestCase):
         self.assertAlmostEqual(detail['booking_rate_delta_eur'], -5.0)
         self.assertAlmostEqual(final['stocks_gain'], 530.0)
         self.assertAlmostEqual(final['options_gain'], 191.0)
-
-
-if __name__ == '__main__':
-    unittest.main()

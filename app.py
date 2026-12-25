@@ -28,19 +28,21 @@ from datetime import datetime as _dt
 from uuid import uuid4
 
 import streamlit as st
+from streamlit import config as _st_config
 
 import acquisition_costs
 import extract_ibkr_data
 import calculate_tax_report
+import tax_preview
 import ui_model
 from etf_classification import (
+    PRODUCT_CLASSIFICATION_EVIDENCE,
     classification_catalog_to_csv,
     get_classification,
     get_classification_catalog,
     get_etf_info,
     is_anlage_so,
 )
-from ibkr_dates import is_supported_ibkr_date, normalize_ibkr_date
 
 st.set_page_config(
     page_title="IBKR Steuerbericht",
@@ -54,28 +56,246 @@ st.set_page_config(
 # Akzentblau, semantische Statusfarben, System-Font-Stack (Offline-Paritaet
 # lokal/stlite). Signatur: die ELSTER-Formularzeile als Objekt (Zeilen-Chip,
 # gepunktete Fuehrungslinie, tabellarischer Betrag).
+#
+# Zwei Farbschemata: dunkel (Standard) und hell, umschaltbar ueber den Knopf
+# oben rechts. Die Wahl gilt fuer die laufende Sitzung; nach dem Neuladen ist
+# die Seite wieder dunkel. Alle Farben des eigenen CSS stehen in
+# DESIGN_PALETTES. Streamlits eigene Bedienelemente (Tabellen, Auswahlfelder,
+# Upload) faerbt das Streamlit-Theme in NATIVE_THEMES. Streamlit schickt das
+# Theme zu Beginn jedes Laufs an den Browser; ein Wechsel wird deshalb erst mit
+# dem naechsten Lauf sichtbar und am Laufende per st.rerun() nachgeschoben.
 
-st.markdown("""
-<style>
+DEFAULT_DESIGN = 'dunkel'
+
+# Die dunkle Fassung muss mit .streamlit/config.toml und der Theme-Konfiguration
+# in index.html uebereinstimmen (tests/test_app_ui.py prueft das): Von dort
+# kommt das Theme des allerersten Laufs, bevor app.py etwas setzen kann.
+NATIVE_THEMES = {
+    'dunkel': {
+        'base': 'dark',
+        'primaryColor': '#7aa5f8',
+        'backgroundColor': '#0c0e12',
+        'secondaryBackgroundColor': '#151924',
+        'textColor': '#eef1f6',
+    },
+    'hell': {
+        'base': 'light',
+        'primaryColor': '#1e5cd6',
+        'backgroundColor': '#f6f7f9',
+        'secondaryBackgroundColor': '#eef0f4',
+        'textColor': '#14171d',
+    },
+}
+
+DESIGN_PALETTES = {
+    'dunkel': {
+        'bg': '#0c0e12',
+        'bg-raised': '#10131a',
+        'card': '#151924',
+        'card-soft': 'rgba(255,255,255,0.025)',
+        'line': 'rgba(255,255,255,0.07)',
+        'line-soft': 'rgba(255,255,255,0.045)',
+        'leader': 'rgba(255,255,255,0.14)',
+        'accent': '#7aa5f8',
+        'accent-dim': 'rgba(122,165,248,0.13)',
+        'accent-border': 'rgba(122,165,248,0.28)',
+        'accent-hover': 'rgba(122,165,248,0.22)',
+        'accent-strong': 'rgba(122,165,248,0.55)',
+        'on-accent': '#0c0e12',
+        'ok': '#3ecf8e',
+        'ok-dim': 'rgba(62,207,142,0.10)',
+        'ok-border': 'rgba(62,207,142,0.3)',
+        'ok-border-soft': 'rgba(62,207,142,0.25)',
+        'warn': '#e8b04b',
+        'warn-dim': 'rgba(232,176,75,0.10)',
+        'warn-border': 'rgba(232,176,75,0.3)',
+        'crit': '#f0716c',
+        'crit-dim': 'rgba(240,113,108,0.10)',
+        'crit-border': 'rgba(240,113,108,0.3)',
+        'ink': '#eef1f6',
+        'ink-2': '#9aa3b2',
+        'ink-3': '#8a93a3',
+        'on-overlay': '#eef1f6',
+        'sv-code': 'rgba(255,255,255,0.10)',
+        'start-glow-accent': 'rgba(122,165,248,0.10)',
+        'start-glow-ok': 'rgba(62,207,142,0.045)',
+        'upload-card-bg': 'rgba(21,25,36,0.92)',
+        'upload-card-border': 'rgba(122,165,248,0.18)',
+        'upload-card-shadow': '0 24px 70px rgba(0,0,0,0.24)',
+        'play-shadow': '0 6px 22px rgba(0,0,0,0.45), 0 0 0 6px rgba(122,165,248,0.22)',
+        'uploader-start-bg': 'rgba(122,165,248,0.055)',
+        'uploader-start-hover-bg': 'rgba(122,165,248,0.09)',
+        'control-border': '#646c7b',
+        'placeholder': '#7b8597',
+    },
+    'hell': {
+        'bg': '#f6f7f9',
+        'bg-raised': '#eef0f4',
+        'card': '#ffffff',
+        'card-soft': 'rgba(15,23,42,0.025)',
+        'line': 'rgba(15,23,42,0.10)',
+        'line-soft': 'rgba(15,23,42,0.065)',
+        'leader': 'rgba(15,23,42,0.20)',
+        'accent': '#1e5cd6',
+        'accent-dim': 'rgba(30,92,214,0.08)',
+        'accent-border': 'rgba(30,92,214,0.30)',
+        'accent-hover': 'rgba(30,92,214,0.14)',
+        'accent-strong': 'rgba(30,92,214,0.55)',
+        'on-accent': '#ffffff',
+        'ok': '#0b7345',
+        'ok-dim': 'rgba(11,115,69,0.08)',
+        'ok-border': 'rgba(11,115,69,0.3)',
+        'ok-border-soft': 'rgba(11,115,69,0.25)',
+        'warn': '#925309',
+        'warn-dim': 'rgba(146,83,9,0.08)',
+        'warn-border': 'rgba(146,83,9,0.3)',
+        'crit': '#b53530',
+        'crit-dim': 'rgba(181,53,48,0.07)',
+        'crit-border': 'rgba(181,53,48,0.3)',
+        'ink': '#14171d',
+        'ink-2': '#4a5263',
+        'ink-3': '#5d6574',
+        'on-overlay': '#ffffff',
+        'sv-code': 'rgba(15,23,42,0.10)',
+        'start-glow-accent': 'rgba(30,92,214,0.07)',
+        'start-glow-ok': 'rgba(11,115,69,0.04)',
+        'upload-card-bg': 'rgba(255,255,255,0.92)',
+        'upload-card-border': 'rgba(30,92,214,0.16)',
+        'upload-card-shadow': '0 24px 70px rgba(15,23,42,0.08)',
+        'play-shadow': '0 6px 22px rgba(15,23,42,0.25), 0 0 0 6px rgba(30,92,214,0.16)',
+        'uploader-start-bg': 'rgba(30,92,214,0.04)',
+        'uploader-start-hover-bg': 'rgba(30,92,214,0.07)',
+        'control-border': '#7d8491',
+        'placeholder': '#5d6574',
+    },
+}
+
+
+def _normalize_design(value):
+    return value if value in NATIVE_THEMES else DEFAULT_DESIGN
+
+
+def _applied_design():
+    """Farbschema, das Streamlit dem Browser zu Beginn dieses Laufs geschickt
+    hat. Ohne gesetztes Theme (etwa im AppTest) gilt das dunkle."""
+    return 'hell' if _st_config.get_option('theme.base') == 'light' else 'dunkel'
+
+
+def _queue_native_theme(design):
+    """Setzt Streamlits Theme fuer den naechsten Lauf. Die Optionen gelten
+    prozessweit: lokal teilen sich alle Tabs eines Servers dieses Theme, jeder
+    Tab gleicht es bei seinem naechsten Lauf auf die eigene Wahl an. Im
+    Browser (stlite) hat jeder Tab einen eigenen Prozess."""
+    for option, value in NATIVE_THEMES[design].items():
+        _st_config.set_option(f'theme.{option}', value)
+
+
+def _design_vars_css(design):
+    variables = ''.join(f'--{name}: {value}; '
+                        for name, value in DESIGN_PALETTES[design].items())
+    return f':root {{ {variables}}}'
+
+
+# WCAG 2.2 AA in beiden Schemata: Text mindestens 4,5:1 (1.4.3), Feldgrenzen,
+# offene Checkboxen und Fokusringe mindestens 3:1 (1.4.11). Die Paletten oben
+# halten das ein (tests/test_app_ui.py rechnet es nach); _WCAG_CSS hebt
+# Streamlits eigene Elemente darauf: Streamlit zeichnet Textfelder ohne
+# sichtbaren Rahmen, Checkboxen mit zu schwachem Rand, Fokusringe in der
+# Akzentfarbe mit 50 % Deckkraft und Captions mit 60 % Deckkraft; die
+# allgemeine Select-Regel im Design-CSS ueberdeckt ausserdem Streamlits
+# Fokusrahmen, und ein Zahlenfeld verliert ihn, solange sein Plus/Minus den
+# Fokus haelt.
+_WCAG_CSS = """
+    [data-testid="stTextInputRootElement"]:not(:focus-within),
+    [data-testid="stNumberInputContainer"]:not(:focus-within),
+    [data-baseweb="select"] > div:not(:focus-within) {
+        border-color: var(--control-border) !important;
+    }
+    [data-testid="stTextInputRootElement"]:focus-within,
+    [data-testid="stNumberInputContainer"]:focus-within,
+    [data-baseweb="select"] > div:focus-within {
+        border-color: var(--accent) !important;
+    }
+    [data-testid="stCheckbox"] label:has(> input:not(:checked)) > span:first-child {
+        border-color: var(--control-border) !important;
+    }
+    button:focus-visible,
+    [data-testid="stExpander"] summary:focus-visible,
+    [data-testid="stCheckbox"] label:has(> input:focus-visible) > span:first-child {
+        outline: 2px solid var(--accent) !important; outline-offset: 2px;
+    }
+    [data-testid="stTextInputRootElement"] input::placeholder,
+    [data-testid="stNumberInputContainer"] input::placeholder {
+        color: var(--placeholder) !important; opacity: 1;
+    }
+    [data-testid="stCaptionContainer"] {
+        opacity: 1; color: var(--ink-3);
+    }
+    [data-testid="stFileUploaderFile"] small,
+    [data-testid="stFileUploaderPagination"] small {
+        color: var(--ink-3) !important;
+    }
+"""
+
+
+# Beschriftung, Symbol und Tooltip des Schalters bleiben gleich: stlite
+# (Streamlit 1.45) bildet daraus die Widget-ID, ein Wechsel wuerde den Knopf
+# neu anlegen und den Tastaturfokus verlieren. Das sichtbare Symbol nennt das
+# Ziel des Klicks (Sonne: hell, Mond: dunkel) und kommt deshalb aus dem CSS.
+_DESIGN_TOGGLE_LABEL = "Farbschema wechseln"
+_DESIGN_TOGGLE_HELP = "Helles oder dunkles Design"
+_DESIGN_TOGGLE_GLYPHS = {'dunkel': 'light_mode', 'hell': 'dark_mode'}
+
+
+def _design_toggle_glyph_css(design):
+    glyph = _DESIGN_TOGGLE_GLYPHS[_normalize_design(design)]
+    return ('.st-key-_ui_design_toggle button [data-testid="stIconMaterial"]'
+            '::before { content: "' + glyph + '"; }')
+
+
+def _toggle_design():
+    current = _normalize_design(st.session_state.get('ui_design'))
+    st.session_state['ui_design'] = 'hell' if current == 'dunkel' else 'dunkel'
+    # Jeder Klick bekommt eigene Folgelaeufe, auch wenn fastReruns einen
+    # Folgelauf vor dem Lesen seines Zaehlers abgebrochen hat.
+    st.session_state.pop('_design_followup', None)
+
+
+# Hoechstens so viele Folgelaeufe in Serie: Lokal koennen zwei Tabs mit
+# verschiedener Wahl das prozessweite Theme wechselseitig umstellen; die
+# Grenze verhindert, dass sie sich dabei endlos neu starten.
+_DESIGN_FOLLOWUP_LIMIT = 2
+
+_design_wanted = _normalize_design(st.session_state.get('ui_design'))
+# Zaehlt die Folgelaeufe in Serie; ein vom Nutzer ausgeloester Lauf beginnt
+# bei 0, weil nur _finish_run den Zaehler fuer den naechsten Lauf setzt.
+_design_followup = st.session_state.pop('_design_followup', 0)
+# Das CSS folgt dem Theme, das der Browser in diesem Lauf tatsaechlich hat;
+# ein offener Wechsel wird am Laufende per Neulauf nachgeschoben.
+_design_shown = _applied_design()
+_design_pending = _design_wanted != _design_shown
+if _design_pending:
+    _queue_native_theme(_design_wanted)
+
+
+def _finish_run():
+    """Ein offener Farbschema-Wechsel braucht einen weiteren Lauf, weil
+    Streamlit das Theme nur zu Laufbeginn schickt. Erst am Laufende neu starten,
+    damit alle Widgets dieses Laufs gerendert sind und ihren State behalten."""
+    if _design_pending and _design_followup < _DESIGN_FOLLOWUP_LIMIT:
+        st.session_state['_design_followup'] = _design_followup + 1
+        st.rerun()
+
+
+def _stop():
+    _finish_run()
+    st.stop()
+
+
+st.markdown("<style>" + _design_vars_css(_design_shown)
+            + _WCAG_CSS
+            + _design_toggle_glyph_css(_design_wanted) + """
     :root {
-        --bg: #0c0e12;
-        --bg-raised: #10131a;
-        --card: #151924;
-        --card-soft: rgba(255,255,255,0.025);
-        --line: rgba(255,255,255,0.07);
-        --line-soft: rgba(255,255,255,0.045);
-        --accent: #7aa5f8;
-        --accent-dim: rgba(122,165,248,0.13);
-        --accent-border: rgba(122,165,248,0.28);
-        --ok: #3ecf8e;
-        --ok-dim: rgba(62,207,142,0.10);
-        --warn: #e8b04b;
-        --warn-dim: rgba(232,176,75,0.10);
-        --crit: #f0716c;
-        --crit-dim: rgba(240,113,108,0.10);
-        --ink: #eef1f6;
-        --ink-2: #9aa3b2;
-        --ink-3: #667082;
         --radius-xs: 6px;
         --radius-sm: 10px;
         --radius: 12px;
@@ -163,10 +383,11 @@ st.markdown("""
     }
     .kap-leader {
         flex: 1; min-width: 1.2rem;
-        border-bottom: 1px dotted rgba(255,255,255,0.14);
+        border-bottom: 1px dotted var(--leader);
         transform: translateY(-0.28em);
     }
     .kap-value {
+        color: var(--ink);
         font-size: 0.95rem; font-weight: 650;
         font-variant-numeric: tabular-nums;
         text-align: right; white-space: nowrap; flex-shrink: 0;
@@ -174,7 +395,7 @@ st.markdown("""
     .kap-row.highlight .kap-desc { color: var(--ink); font-weight: 600; }
     .kap-row.highlight .kap-value { font-size: 1.05rem; font-weight: 700; }
     .kap-row.highlight .kap-badge {
-        background: var(--accent); color: #0c0e12; border-color: var(--accent);
+        background: var(--accent); color: var(--on-accent); border-color: var(--accent);
     }
 
     /* ── Status-Chips ── */
@@ -186,9 +407,9 @@ st.markdown("""
         border: 1px solid var(--line);
         color: var(--ink-2); background: var(--card-soft);
     }
-    .status-chip.ok { color: var(--ok); border-color: rgba(62,207,142,0.3); background: var(--ok-dim); }
-    .status-chip.warning { color: var(--warn); border-color: rgba(232,176,75,0.3); background: var(--warn-dim); }
-    .status-chip.crit { color: var(--crit); border-color: rgba(240,113,108,0.3); background: var(--crit-dim); }
+    .status-chip.ok { color: var(--ok); border-color: var(--ok-border); background: var(--ok-dim); }
+    .status-chip.warning { color: var(--warn); border-color: var(--warn-border); background: var(--warn-dim); }
+    .status-chip.crit { color: var(--crit); border-color: var(--crit-border); background: var(--crit-dim); }
     .kap-row-status { margin-left: 0.5rem; transform: translateY(-0.1em); }
 
     /* ── Metric-Grid ── */
@@ -235,6 +456,93 @@ st.markdown("""
     .notice.fehler { border-left-color: var(--crit); background: var(--crit-dim); }
     .notice.fehler .notice-title { color: var(--crit); }
     .notice-target { color: var(--ink-3); font-size: 0.72rem; margin-top: 0.3rem; }
+
+    /* ── Steuervorschau: vor dem Jahreswechsel schließen ── */
+    .close-card, .st-key-close_block {
+        border: 1px solid var(--accent-border);
+        background: var(--accent-dim);
+        border-radius: var(--radius-lg);
+        padding: 1.1rem 1.2rem;
+        margin: 0.2rem 0 1rem;
+    }
+    .st-key-close_block { gap: 0.2rem; }
+    .st-key-close_block [data-testid="stHorizontalBlock"] {
+        gap: 0.6rem; align-items: center;
+        border-bottom: 1px solid var(--line-soft);
+        padding: 0.1rem 0;
+    }
+    .st-key-close_block [data-testid="stCheckbox"] label p {
+        color: var(--ink); font-size: 0.86rem; font-weight: 550;
+    }
+    .st-key-close_block [data-testid="stColumn"] { align-self: center; }
+    .st-key-close_block [data-testid="stCheckbox"] label { margin-bottom: 0; }
+    .close-title {
+        color: var(--ink); font-size: 1.12rem; font-weight: 700;
+        letter-spacing: -0.01em; line-height: 1.35; margin-bottom: 0.3rem;
+    }
+    .close-amount { color: var(--ok); white-space: nowrap; }
+    .close-sub {
+        color: var(--ink-2); font-size: 0.86rem; line-height: 1.55;
+        margin-bottom: 0.7rem;
+    }
+    .close-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; margin: 0; }
+    .close-table th, .close-th {
+        text-align: left; color: var(--ink-3); font-size: 0.72rem; font-weight: 600;
+        padding: 0.3rem 0.5rem 0.3rem 0; border: none; text-transform: none;
+        letter-spacing: 0; border-bottom: 1px solid var(--line); background: none;
+    }
+    .close-th { border-bottom: none; padding: 0; }
+    .close-table td {
+        color: var(--ink); padding: 0.45rem 0.5rem 0.45rem 0; border: none;
+        border-bottom: 1px solid var(--line-soft); background: none;
+    }
+    /* Markdown sits lower in its column than the checkbox label beside it. */
+    .close-td { color: var(--ink); font-size: 0.86rem; position: relative; top: -0.28rem; }
+    .close-table .num, .close-th.num, .close-td.num {
+        text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+    .close-table .save, .close-td.save { color: var(--ok); font-weight: 650; }
+    .close-more { color: var(--ink-2); font-size: 0.8rem; margin-top: 0.5rem; }
+    .close-foot {
+        color: var(--ink-3); font-size: 0.74rem; line-height: 1.55; margin-top: 0.7rem;
+    }
+
+    /* ── Farbschema-Schalter oben rechts (beide Zustände) ──
+       Rundes Symbol im Platz des ausgeblendeten Streamlit-Menüs; links
+       daneben bleibt Streamlits Laufanzeige sichtbar. Die Beschriftung steht
+       im Tooltip und bleibt für Screenreader im Button. Das Symbol im Button
+       ist fest; sichtbar ist das Ersatzsymbol aus _design_toggle_glyph_css. */
+    .st-key-_ui_design_toggle {
+        position: fixed; top: 1rem; right: 1rem; z-index: 999991;
+        width: auto !important;
+    }
+    .st-key-_ui_design_toggle button {
+        width: 2rem; height: 2rem; min-height: 2rem; padding: 0;
+        display: flex; align-items: center; justify-content: center; gap: 0;
+        border-radius: 999px; border: 1px solid var(--line);
+        background: var(--card); color: var(--ink-2);
+    }
+    .st-key-_ui_design_toggle button:hover,
+    .st-key-_ui_design_toggle button:focus-visible {
+        border-color: var(--accent-border); color: var(--ink);
+    }
+    .st-key-_ui_design_toggle button:focus-visible {
+        outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+    .st-key-_ui_design_toggle button [data-testid="stMarkdownContainer"] {
+        position: absolute; width: 1px; height: 1px; margin: -1px;
+        overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+    }
+    .st-key-_ui_design_toggle button > span,
+    .st-key-_ui_design_toggle button [data-testid="stIconMaterial"] {
+        margin: 0 !important;
+    }
+    .st-key-_ui_design_toggle button [data-testid="stIconMaterial"] {
+        font-size: 0 !important;
+    }
+    .st-key-_ui_design_toggle button [data-testid="stIconMaterial"]::before {
+        font-size: 1.25rem; line-height: 1;
+    }
 
     /* ── Sidebar ── */
     [data-testid="stSidebar"] {
@@ -292,8 +600,8 @@ st.markdown("""
     }
     .stApp:has(.start-title) {
         background:
-            radial-gradient(circle at 18% 20%, rgba(122,165,248,0.10), transparent 28rem),
-            radial-gradient(circle at 82% 72%, rgba(62,207,142,0.045), transparent 24rem),
+            radial-gradient(circle at 18% 20%, var(--start-glow-accent), transparent 28rem),
+            radial-gradient(circle at 82% 72%, var(--start-glow-ok), transparent 24rem),
             var(--bg);
     }
     .start-title {
@@ -312,7 +620,7 @@ st.markdown("""
     .start-trust-chip {
         display: inline-flex; align-items: center;
         color: var(--ok); background: var(--ok-dim);
-        border: 1px solid rgba(62,207,142,0.25); border-radius: 999px;
+        border: 1px solid var(--ok-border-soft); border-radius: 999px;
         padding: 0.28rem 0.62rem; font-size: 0.7rem; font-weight: 650;
     }
     /* Ablauf-Grafik: dieselbe Formular-Sprache wie die kap-row
@@ -321,7 +629,7 @@ st.markdown("""
     .start-visual svg { width: 100%; height: auto; display: block; }
     .start-visual text { font-family: inherit; }
     .sv-card { fill: var(--card); stroke: var(--line); }
-    .sv-code { fill: rgba(255,255,255,0.10); }
+    .sv-code { fill: var(--sv-code); }
     .sv-glyph {
         fill: var(--accent); font-size: 13px; font-weight: 650;
         font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -339,9 +647,9 @@ st.markdown("""
     .sv-badge { fill: var(--accent-dim); stroke: var(--accent-border); }
     .sv-badge.fill { fill: var(--accent); stroke: var(--accent); }
     .sv-badge-text { fill: var(--accent); font-size: 9.5px; font-weight: 700; }
-    .sv-badge-text.fill { fill: var(--bg); }
+    .sv-badge-text.fill { fill: var(--on-accent); }
     .sv-leader {
-        stroke: rgba(255,255,255,0.14); stroke-width: 1.4;
+        stroke: var(--leader); stroke-width: 1.4;
         stroke-dasharray: 1.5 3.6;
     }
     .sv-value {
@@ -355,10 +663,10 @@ st.markdown("""
         .sv-flow { animation: none; }
     }
     .st-key-start_upload_card {
-        background: rgba(21,25,36,0.92);
-        border: 1px solid rgba(122,165,248,0.18);
+        background: var(--upload-card-bg);
+        border: 1px solid var(--upload-card-border);
         border-radius: var(--radius-lg); padding: 1.15rem 1.2rem 1rem 1.2rem;
-        box-shadow: 0 24px 70px rgba(0,0,0,0.24);
+        box-shadow: var(--upload-card-shadow);
     }
     .start-upload-kicker {
         color: var(--accent); font-size: 0.68rem; font-weight: 700;
@@ -391,7 +699,7 @@ st.markdown("""
        Station 1 sitzt bei x = 57 von 520 der Grafik, also bei knapp 11 %. */
     .video-card::before {
         content: ""; position: absolute; left: calc(57 / 520 * 100% - 1px);
-        top: -31px; height: 30px; border-left: 2px dashed rgba(122,165,248,0.55);
+        top: -31px; height: 30px; border-left: 2px dashed var(--accent-strong);
     }
     .video-card::after {
         content: ""; position: absolute; left: calc(57 / 520 * 100% - 4px);
@@ -413,15 +721,15 @@ st.markdown("""
         width: 42px; height: 42px; margin: -21px 0 0 -21px;
         border-radius: 50%; background: var(--accent);
         display: flex; align-items: center; justify-content: center;
-        box-shadow: 0 6px 22px rgba(0,0,0,0.45), 0 0 0 6px rgba(122,165,248,0.22);
+        box-shadow: var(--play-shadow);
         transition: transform 160ms ease;
     }
     .video-card:hover .video-card-play { transform: scale(1.08); }
-    .video-card-play svg { width: 18px; height: 18px; fill: #0c0e12; margin-left: 2px; }
+    .video-card-play svg { width: 18px; height: 18px; fill: var(--on-accent); margin-left: 2px; }
     .video-card-dauer {
         position: absolute; right: 6px; bottom: 6px;
         padding: 1px 6px; border-radius: 5px;
-        background: rgba(0,0,0,0.72); color: var(--ink);
+        background: rgba(0,0,0,0.72); color: var(--on-overlay);
         font-size: 0.66rem; font-weight: 700; font-variant-numeric: tabular-nums;
     }
     .video-card-text { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
@@ -435,14 +743,14 @@ st.markdown("""
     }
     .video-card-meta { color: var(--ink-3); font-size: 0.72rem; line-height: 1.45; }
     .stApp:has(.start-title) [data-testid="stFileUploader"] {
-        background: rgba(122,165,248,0.055);
-        border-color: rgba(122,165,248,0.28);
+        background: var(--uploader-start-bg);
+        border-color: var(--accent-border);
         transition: border-color 160ms ease, background 160ms ease,
                     transform 160ms ease;
     }
     .stApp:has(.start-title) [data-testid="stFileUploader"]:hover {
-        border-color: rgba(122,165,248,0.55);
-        background: rgba(122,165,248,0.09);
+        border-color: var(--accent-strong);
+        background: var(--uploader-start-hover-bg);
         transform: translateY(-1px);
     }
     .start-foot {
@@ -465,7 +773,7 @@ st.markdown("""
     /* ── Streamlit-Widgets angleichen ── */
     [data-testid="stFileUploader"] {
         background: var(--card-soft);
-        border: 1px dashed rgba(255,255,255,0.14);
+        border: 1px dashed var(--leader);
         border-radius: var(--radius-lg);
         padding: 0.4rem;
     }
@@ -519,7 +827,7 @@ st.markdown("""
         color: var(--accent);
         border-radius: var(--radius-sm); font-weight: 600; padding: 0.6rem;
     }
-    [data-testid="stDownloadButton"] > button:hover { background: rgba(122,165,248,0.22); }
+    [data-testid="stDownloadButton"] > button:hover { background: var(--accent-hover); }
     /* Sekundaere Buttons (ausserhalb der Navigation) in die Karten-Sprache */
     [data-testid="stButton"] button[kind="secondary"] {
         background: var(--card-soft);
@@ -661,6 +969,18 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
+# Der Schalter sitzt per CSS fest oben rechts und erscheint auf dem
+# Start-Screen wie im Bericht. Beschriftung, Symbol und Tooltip bleiben fest
+# (siehe _DESIGN_TOGGLE_LABEL); das Zielsymbol setzt _design_toggle_glyph_css.
+st.button(
+    _DESIGN_TOGGLE_LABEL,
+    key="_ui_design_toggle",
+    icon=":material/contrast:",
+    type="tertiary",
+    help=_DESIGN_TOGGLE_HELP,
+    on_click=_toggle_design,
+)
+
 
 # ── Format- und Baustein-Helper ──────────────────────────────────────────────
 
@@ -672,6 +992,12 @@ def fmt(value: float, decimals: int = 2) -> str:
 def fmt_de(value: float, decimals: int = 2) -> str:
     s = f"{value:,.{decimals}f}"
     return s.replace(',', 'X').replace('.', ',').replace('X', '.')
+
+
+def fmt_leftover(item) -> str:
+    """Prämie eines Prüffalls in Handelswährung; None heißt unbekannt, nicht null."""
+    amount = item.get('leftover_raw')
+    return 'unbekannt' if amount is None else fmt_de(float(amount))
 
 
 def color_class(value: float) -> str:
@@ -739,7 +1065,7 @@ def kap_row(zeile: str, label: str, value: float, highlight: bool = False,
         f'{status_html}'
         f'</div>'
         f'<span class="kap-leader"></span>'
-        f'<span class="kap-value" style="color:#eef1f6">{fmt(display_val)}</span>'
+        f'<span class="kap-value">{fmt(display_val)}</span>'
         f'</div>'
     )
 
@@ -785,13 +1111,17 @@ def build_tax_result_summary_html(
         kap_inv_status: str = "",
         kap_inv_status_tone: str = "ok",
         review_items=None,
-        so_rows=None) -> str:
+        so_rows=None,
+        is_preview=False) -> str:
     """Formularzentrierte Eintragungsuebersicht — keine Zeile faellt weg."""
     kap_inv_lines = list(kap_inv_lines or [])
     review_items = list(review_items or [])
     so_rows = list(so_rows or [])
     fx_incomplete = final.get('fx_incomplete', False)
     fx_status = 'vorläufig · FX fehlt' if fx_incomplete else ''
+    if is_preview:
+        kap_status, kap_status_tone = 'Teiljahr', 'warning'
+        kap_inv_status, kap_inv_status_tone = 'Teiljahr', 'warning'
     if fx_incomplete:
         kap_status, kap_status_tone = 'Vorläufig · FX ungeklärt', 'warning'
 
@@ -872,12 +1202,16 @@ def build_tax_result_summary_html(
             f'<ul style="margin:0.3rem 0 0 1.1rem;padding:0;">{items}</ul></div>'
         )
 
+    subtitle = ('Vorläufige Teilwerte: Zeile 19 und 22 erst nach Klärung der fehlenden FX-Sektion übernehmen.'
+                if fx_incomplete else 'Die Formularwerte zum Übertragen; Rechenwege und Nachweise stehen in den Bereichen links.')
+    if is_preview:
+        subtitle = 'Nur gebuchte Werte. Für die Abgabe bitte das vollständige Steuerjahr laden.'
     return f"""
     <div class="card">
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.6rem;">
             <div>
-                <div class="card-title">Eintragungsübersicht {steuerjahr}</div>
-                <div class="card-sub">{'Vorläufige Teilwerte: Zeile 19 und 22 erst nach Klärung der fehlenden FX-Sektion übernehmen.' if fx_incomplete else 'Die Formularwerte zum Übertragen; Rechenwege und Nachweise stehen in den Bereichen links.'}</div>
+                <div class="card-title">{'Zwischenstand' if is_preview else 'Eintragungsübersicht'} {steuerjahr}</div>
+                <div class="card-sub">{subtitle}</div>
             </div>
             <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">{status_html}</div>
         </div>
@@ -886,561 +1220,45 @@ def build_tax_result_summary_html(
     </div>
     """
 
-def classify_xmls(xml_files):
-    """Parse XMLs to extract accountId and date range, group by account.
-    Returns accounts, multi-statement files and invalid XML diagnostics.
+def classify_xmls(files):
+    """Exports of the upload per account, the latest one (tax year) last.
 
-    Latest XML per account = tax year, older = history.  Every selected file
-    must be an IBKR Flex export; callers fail closed when a file is invalid or
-    bundles several FlexStatements, because either case would otherwise create
-    a plausible-looking partial tax report.
+    Every selected file must be usable; otherwise a plausible-looking partial
+    report would result.
     """
-    import xml.etree.ElementTree as ET
-    accounts = {}
-    multi_stmt_files = []
-    invalid_files = []
-    for xml_file in xml_files:
+    accounts, errors = {}, []
+    for file in files:
         try:
-            content = xml_file.getvalue()
-            root = ET.fromstring(content)
-            all_stmts = root.findall('.//FlexStatement')
-            if not all_stmts:
-                invalid_files.append({
-                    'name': xml_file.name,
-                    'reason': 'kein FlexStatement gefunden',
-                })
-                continue
-            if len(all_stmts) > 1:
-                multi_stmt_files.append({
-                    'name': xml_file.name,
-                    'account_ids': [s.get('accountId', '?') for s in all_stmts],
-                })
-                continue
-            stmt = all_stmts[0]
-            acct = stmt.find('.//AccountInformation')
-            account_id = stmt.get('accountId', 'unknown')
-            raw_from_date = stmt.get('fromDate', '')
-            raw_to_date = stmt.get('toDate', '')
-            invalid_period_fields = [
-                field for field, value in (
-                    ('fromDate', raw_from_date), ('toDate', raw_to_date)
-                )
-                if value and not is_supported_ibkr_date(value)
-            ]
-            if invalid_period_fields:
-                invalid_files.append({
-                    'name': xml_file.name,
-                    'reason': (
-                        'nicht unterstütztes Datumsformat in '
-                        + ', '.join(invalid_period_fields)
-                    ),
-                })
-                continue
-            # Same base currency as the extraction: AccountInformation,
-            # otherwise derived from the bookings. If it cannot be
-            # determined, the extraction rejects the file with its message.
-            try:
-                currency = extract_ibkr_data.account_info_from_root(
-                    root, xml_file.name)['currency']
-            except extract_ibkr_data.FlexExportError:
-                currency = ''
-            entry = {
-                'file': xml_file,
-                'from_date': normalize_ibkr_date(raw_from_date),
-                'to_date': normalize_ibkr_date(raw_to_date),
-                'name': xml_file.name,
-                'account_name': acct.get('name', '') if acct is not None else '',
-                'currency': currency,
-            }
-            accounts.setdefault(account_id, []).append(entry)
-        except Exception as exc:
-            invalid_files.append({
-                'name': xml_file.name,
-                'reason': f'XML nicht lesbar: {exc}',
-            })
-    # Sort each account's XMLs by to_date (latest = tax year)
-    for account_id in accounts:
-        accounts[account_id].sort(key=lambda x: x['to_date'])
-    # Detect quarterly mode: multiple XMLs for same account, all within the same year
-    for account_id in accounts:
-        xmls = accounts[account_id]
-        if len(xmls) > 1:
-            years = set()
-            for x in xmls:
-                if x['from_date']:
-                    years.add(x['from_date'][:4])
-                if x['to_date']:
-                    years.add(x['to_date'][:4])
-            if len(years) == 1:
-                for x in xmls:
-                    x['is_quarterly'] = True
-    return accounts, multi_stmt_files, invalid_files
+            export = extract_ibkr_data.read_export(
+                io.BytesIO(file['data']), file['name'])
+        except extract_ibkr_data.FlexExportError as exc:
+            errors.append(str(exc))
+            continue
+        stmt, info = export['stmt'], export['info']
+        accounts.setdefault(export['account_id'], []).append({
+            **export,
+            'account_name': info.get('name', ''),
+            'opened': info.get('dateOpened', ''),
+            'funded': info.get('dateFunded', ''),
+            'closed': info.get('dateClosed', ''),
+            'open_options': extract_ibkr_data.extract_open_options(stmt),
+            'short_sales': extract_ibkr_data.extract_option_short_sales(stmt),
+            # USD/EUR-Kurse der Vorschau (USD-Basis) und Kurspool für
+            # andere Konten derselben Basiswährung (_run_compute).
+            'rates': extract_ibkr_data.extract_conversion_rates(stmt),
+            # Für Verkäufe in anderen Konten nach einem Depotübertrag.
+            'put_assignments':
+                extract_ibkr_data.extract_put_assignment_purchases(stmt),
+        })
+    for account_id, exports in accounts.items():
+        try:
+            accounts[account_id] = extract_ibkr_data.order_exports(exports)
+        except extract_ibkr_data.FlexExportError as exc:
+            errors.append(str(exc))
+    if errors:
+        raise UploadValidationError('\n\n'.join(errors))
+    return accounts
 
-def merge_report_data(reports):
-    """Merge multiple report_data dicts (one per account) by summing numeric fields."""
-    if not reports:
-        return {}
-    if len(reports) == 1:
-        return reports[0]
-
-    merged = {}
-
-    # Simple sum fields
-    for field in ['stocks_gain_eur', 'stocks_loss_eur', 'dividends_eur', 'interest_eur',
-                  'domestic_taxed_dividends_eur', 'domestic_withholding_tax_eur',
-                  'debit_interest_eur', 'other_fees_eur', 'options_gain_eur', 'options_loss_eur',
-                  'withholding_tax_eur', 'fx_total_gain', 'fx_total_loss', 'fx_translation',
-                  'fx_correction_total', 'fx_correction_kap_inv_taxable']:
-        merged[field] = sum(r.get(field, 0) for r in reports)
-
-    # Recalculated fields
-    merged['stocks_net_eur'] = merged['stocks_gain_eur'] + merged['stocks_loss_eur']
-    merged['options_net_eur'] = merged['options_gain_eur'] + merged['options_loss_eur']
-    merged['topf_1_aktien_netto'] = sum(r.get('topf_1_aktien_netto', 0) for r in reports)
-    merged['topf_2_sonstiges_netto'] = sum(r.get('topf_2_sonstiges_netto', 0) for r in reports)
-    merged['zeile_19_netto_eur'] = merged['topf_1_aktien_netto'] + merged['topf_2_sonstiges_netto']
-    merged['zeile_20_stock_gains_eur'] = sum(r.get('zeile_20_stock_gains_eur', 0) for r in reports)
-    merged['zeile_22_other_losses_eur'] = sum(r.get('zeile_22_other_losses_eur', 0) for r in reports)
-    merged['zeile_23_stock_losses_eur'] = sum(r.get('zeile_23_stock_losses_eur', 0) for r in reports)
-    merged['zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur'] = merged['domestic_taxed_dividends_eur']
-    merged['zeile_37_kapitalertragsteuer_eur'] = sum(r.get('zeile_37_kapitalertragsteuer_eur', 0) for r in reports)
-    merged['zeile_38_solidaritaetszuschlag_eur'] = sum(r.get('zeile_38_solidaritaetszuschlag_eur', 0) for r in reports)
-    merged['zeile_41_withholding_tax_eur'] = sum(
-        r.get('zeile_41_withholding_tax_eur', r.get('withholding_tax_eur', 0))
-        for r in reports
-    )
-
-    # Scalars (from first report)
-    merged['base_currency'] = reports[0].get('base_currency', 'EUR')
-    merged['tax_year'] = reports[0].get('tax_year', 2025)
-
-    # Booleans
-    merged['has_trade_price'] = all(r.get('has_trade_price', False) for r in reports)
-    merged['xml_has_fx_data'] = all(r.get('xml_has_fx_data', True) for r in reports)
-    merged['fx_has_prior_data'] = all(r.get('fx_has_prior_data', False) for r in reports)
-    merged['fx_has_negative_balance'] = any(r.get('fx_has_negative_balance', False) for r in reports)
-    merged['fx_margin_correction_enabled'] = all(
-        r.get('fx_margin_correction_enabled', True) for r in reports
-    )
-    merged['dba_wht_beta_enabled'] = all(
-        r.get('dba_wht_beta_enabled', False) for r in reports
-    )
-
-    # FX source
-    sources = set(r.get('fx_source', 'none') for r in reports)
-    merged['fx_source'] = sources.pop() if len(sources) == 1 else 'mixed'
-    merged['fx_unresolved'] = [
-        copy.deepcopy(item) for r in reports for item in r.get('fx_unresolved', [])
-    ]
-
-    # fx_results (by currency)
-    merged_fx = {}
-    fx_sum_keys = (
-        'gain', 'loss', 'net',
-        'raw_gain', 'raw_loss', 'raw_net',
-        'corrected_gain', 'corrected_loss', 'corrected_net',
-        'disposals_count', 'raw_disposals_count', 'corrected_disposals_count',
-    )
-    for r in reports:
-        for curr, data in r.get('fx_results', {}).items():
-            if curr not in merged_fx:
-                merged_fx[curr] = {k: 0 for k in fx_sum_keys}
-                merged_fx[curr].update({
-                    'lots_remaining': 0,
-                    'days_negative': 0,
-                    'final_balance': 0,
-                    'starting_balance': 0,
-                })
-            for k in fx_sum_keys:
-                merged_fx[curr][k] += data.get(k, 0)
-            merged_fx[curr]['lots_remaining'] += data.get('lots_remaining', 0)
-            merged_fx[curr]['days_negative'] = max(
-                merged_fx[curr].get('days_negative', 0),
-                data.get('days_negative', 0)
-            )
-            merged_fx[curr]['final_balance'] += data.get('final_balance', 0)
-            merged_fx[curr]['starting_balance'] += data.get('starting_balance', 0)
-    merged['fx_results'] = merged_fx
-
-    # Issue #59/#84 metadata for multi-account UI.
-    meta_sum_keys = ('debt_repayments', 'debt_repayment_pnl')
-    merged_meta = {k: 0 for k in meta_sum_keys}
-    merged_meta.update({
-        'has_negative_balance': merged['fx_has_negative_balance'],
-        'correction_enabled': merged['fx_margin_correction_enabled'],
-        'corrected_total': 0.0,
-        'raw_total': 0.0,
-        'csv_raw_only': False,
-        'open_rows_with_pnl': [],
-    })
-    for r in reports:
-        meta = r.get('fx_option_a_meta', {}) or {}
-        for k in meta_sum_keys:
-            merged_meta[k] += meta.get(k, 0)
-        merged_meta['open_rows_with_pnl'].extend(meta.get('open_rows_with_pnl', []) or [])
-        merged_meta['corrected_total'] += meta.get(
-            'corrected_total',
-            sum(d.get('corrected_net', d.get('net', 0.0)) for d in r.get('fx_results', {}).values())
-        )
-        merged_meta['raw_total'] += meta.get(
-            'raw_total',
-            sum(d.get('raw_net', d.get('net', 0.0)) for d in r.get('fx_results', {}).values())
-        )
-        merged_meta['csv_raw_only'] = merged_meta['csv_raw_only'] or meta.get('csv_raw_only', False)
-    merged['fx_option_a_meta'] = merged_meta
-
-    # fx_mtm
-    merged_mtm = {}
-    for r in reports:
-        for curr, val in r.get('fx_mtm', {}).items():
-            merged_mtm[curr] = merged_mtm.get(curr, 0) + (val or 0)
-    merged['fx_mtm'] = merged_mtm
-
-    # Dict sum fields
-    for dict_field in ['fx_correction_by_topf', 'fx_corr_gain_adj', 'fx_corr_loss_adj']:
-        merged_dict = {}
-        for r in reports:
-            for k, v in r.get(dict_field, {}).items():
-                merged_dict[k] = merged_dict.get(k, 0) + v
-        merged[dict_field] = merged_dict
-
-    merged_kap_inv_fx = {}
-    for r in reports:
-        for isin, data in r.get('fx_correction_kap_inv_by_isin', {}).items():
-            if isin not in merged_kap_inv_fx:
-                merged_kap_inv_fx[isin] = dict(data)
-            else:
-                existing = merged_kap_inv_fx[isin]
-                existing['raw_delta'] = existing.get('raw_delta', 0) + data.get('raw_delta', 0)
-                existing['taxable_delta'] = existing.get('taxable_delta', 0) + data.get('taxable_delta', 0)
-    merged['fx_correction_kap_inv_by_isin'] = merged_kap_inv_fx
-
-    # FX correction details (list concat)
-    merged['fx_correction_details'] = []
-    for r in reports:
-        merged['fx_correction_details'].extend(r.get('fx_correction_details', []))
-
-    # csv_category_totals (nested dict)
-    merged_csv = {}
-    for r in reports:
-        for cat, data in r.get('csv_category_totals', {}).items():
-            if cat not in merged_csv:
-                merged_csv[cat] = {}
-            for k, v in data.items():
-                merged_csv[cat][k] = merged_csv[cat].get(k, 0) + v
-    merged['csv_category_totals'] = merged_csv
-
-    # csv_income_totals
-    merged_income = {}
-    for r in reports:
-        for k, v in r.get('csv_income_totals', {}).items():
-            merged_income[k] = merged_income.get(k, 0) + v
-    merged['csv_income_totals'] = merged_income
-
-    # KAP-INV merge
-    merged_kap = {
-        'etf_gain_raw_eur': 0, 'etf_loss_raw_eur': 0,
-        'etf_gain_taxable_eur': 0, 'etf_loss_taxable_eur': 0,
-        'etf_dividends_raw_eur': 0, 'etf_dividends_taxable_eur': 0,
-        'etf_wht_eur': 0, 'etf_wht_anrechenbar_eur': 0, 'etf_net_taxable_eur': 0,
-        'etf_by_isin': {}, 'etf_unknown_isins': [],
-        'wht_events': [], 'wht_review_items': [],
-        'etf_stillhalter_premium_eur': 0,
-    }
-    for r in reports:
-        ki = r.get('kap_inv', {})
-        for k in ['etf_gain_raw_eur', 'etf_loss_raw_eur', 'etf_gain_taxable_eur',
-                   'etf_loss_taxable_eur', 'etf_dividends_raw_eur', 'etf_dividends_taxable_eur',
-                   'etf_wht_eur', 'etf_wht_anrechenbar_eur', 'etf_net_taxable_eur',
-                   'etf_stillhalter_premium_eur']:
-            if k != 'etf_wht_anrechenbar_eur':
-                merged_kap[k] += ki.get(k, 0)
-        for isin, data in ki.get('etf_by_isin', {}).items():
-            if isin not in merged_kap['etf_by_isin']:
-                merged_kap['etf_by_isin'][isin] = dict(data)
-                merged_kap['etf_by_isin'][isin]['wht_events'] = list(
-                    data.get('wht_events', [])
-                )
-            else:
-                existing = merged_kap['etf_by_isin'][isin]
-                for nk in ['gain', 'loss', 'div', 'div_received', 'div_paid',
-                           'wht', 'wht_anrechenbar',
-                           'gain_taxable', 'loss_taxable', 'div_taxable']:
-                    existing[nk] = existing.get(nk, 0) + data.get(nk, 0)
-                existing.setdefault('wht_events', []).extend(data.get('wht_events', []))
-        merged_kap['wht_events'].extend(ki.get('wht_events', []))
-        merged_kap['wht_review_items'].extend(ki.get('wht_review_items', []))
-        for isin in ki.get('etf_unknown_isins', []):
-            if isin not in merged_kap['etf_unknown_isins']:
-                merged_kap['etf_unknown_isins'].append(isin)
-    merged_kap['etf_wht_anrechenbar_eur'] = (
-        calculate_tax_report.merge_kap_inv_wht_for_reporting(
-            [r.get('kap_inv', {}) for r in reports]
-        )
-    )
-    merged['kap_inv'] = merged_kap
-    merged['kap_inv_form'] = calculate_tax_report.build_kap_inv_form(
-        merged_kap['etf_by_isin'],
-        merged.get('fx_correction_kap_inv_by_isin', {}),
-        merged_kap['etf_unknown_isins'],
-        include_tageskurs=True,
-    )
-    merged['kap_inv_form']['kap_line_41_creditable_tax_eur'] = merged_kap[
-        'etf_wht_anrechenbar_eur'
-    ]
-
-    # no_invstg income merge (Ausschüttungen/Quellensteuer je ISIN)
-    merged_no_invstg_income = {}
-    for r in reports:
-        for isin, data in (r.get('no_invstg_income_by_isin') or {}).items():
-            if isin not in merged_no_invstg_income:
-                merged_no_invstg_income[isin] = dict(data)
-            else:
-                existing = merged_no_invstg_income[isin]
-                existing['div'] = existing.get('div', 0) + data.get('div', 0)
-                existing['wht'] = existing.get('wht', 0) + data.get('wht', 0)
-    merged['no_invstg_income_by_isin'] = merged_no_invstg_income
-
-    # Auslaendische Personengesellschaften (LP/PTP): pragmatisch in Topf 2
-    # enthalten; je ISIN separat fuer Pruefhinweis und Export zusammenfuehren.
-    merged_partnership_items = {}
-    partnership_numeric_fields = (
-        'observed_trade_pnl_eur', 'observed_trade_gain_eur',
-        'observed_trade_loss_eur', 'observed_distributions_eur',
-        'observed_withholding_tax_eur', 'observed_other_cash_eur',
-        'observed_tageskurs_delta_eur', 'observed_tageskurs_gain_adj_eur',
-        'observed_tageskurs_loss_adj_eur', 'observed_transactions',
-    )
-    for r in reports:
-        for isin, data in (r.get('partnership_tax_items') or {}).items():
-            if isin not in merged_partnership_items:
-                merged_partnership_items[isin] = copy.deepcopy(data)
-                continue
-            existing = merged_partnership_items[isin]
-            for field in partnership_numeric_fields:
-                existing[field] = existing.get(field, 0) + data.get(field, 0)
-            for field in ('required_documents', 'sources'):
-                existing[field] = list(dict.fromkeys(
-                    list(existing.get(field) or []) + list(data.get(field) or [])
-                ))
-    merged['partnership_tax_items'] = merged_partnership_items
-
-    # Anlage SO merge
-    merged_so = {
-        'total_gain': 0, 'total_loss': 0,
-        'taxable_gain': 0, 'taxable_loss': 0,
-        'tax_free_gain': 0, 'tax_free_loss': 0,
-        'unknown_gain': 0, 'unknown_loss': 0,
-        'details': [], 'by_isin': {},
-    }
-    for r in reports:
-        so = r.get('anlage_so', {})
-        for k in ['total_gain', 'total_loss', 'taxable_gain', 'taxable_loss',
-                   'tax_free_gain', 'tax_free_loss', 'unknown_gain', 'unknown_loss']:
-            merged_so[k] += so.get(k, 0)
-        merged_so['details'].extend(so.get('details', []))
-        for isin, data in so.get('by_isin', {}).items():
-            if isin not in merged_so['by_isin']:
-                merged_so['by_isin'][isin] = dict(data)
-            else:
-                existing = merged_so['by_isin'][isin]
-                for nk in ['taxable', 'tax_free', 'total']:
-                    existing[nk] = existing.get(nk, 0) + data.get(nk, 0)
-    merged['anlage_so'] = merged_so
-
-    # all_traded_etf_isins: Union aller Accounts (Issue #51 - für Override-UI)
-    merged_all_etfs = set()
-    for r in reports:
-        merged_all_etfs.update(r.get('all_traded_etf_isins', []))
-    merged['all_traded_etf_isins'] = sorted(merged_all_etfs)
-    merged['anlage_so_overrides_applied'] = list(reports[0].get('anlage_so_overrides_applied', []))
-    merged_review_items = {}
-    for r in reports:
-        for item in r.get('classification_review_items', []) or []:
-            isin = item.get('isin', '')
-            if isin:
-                merged_review_items[isin] = dict(item)
-    merged['classification_review_items'] = list(merged_review_items.values())
-
-    # Audit merge
-    merged_audit = {
-        'funds_processed': sum(r.get('audit', {}).get('funds_processed', 0) for r in reports),
-        'funds_skipped_year': sum(r.get('audit', {}).get('funds_skipped_year', 0) for r in reports),
-        'raw_div_base': sum(r.get('audit', {}).get('raw_div_base', 0) for r in reports),
-        'raw_tax_base': sum(r.get('audit', {}).get('raw_tax_base', 0) for r in reports),
-        'added_from_summary': sum(r.get('audit', {}).get('added_from_summary', 0) for r in reports),
-        'usd_to_eur_rates_count': max(r.get('audit', {}).get('usd_to_eur_rates_count', 0) for r in reports),
-        'ecb_rates_used': any(r.get('audit', {}).get('ecb_rates_used', False) for r in reports),
-        'stillhalter_count': sum(r.get('audit', {}).get('stillhalter_count', 0) for r in reports),
-        'stillhalter_premium_eur': sum(r.get('audit', {}).get('stillhalter_premium_eur', 0) for r in reports),
-        'stillhalter_unmatched': [],
-        'stillhalter_details': [],
-        'cross_year_premium_eur': sum(r.get('audit', {}).get('cross_year_premium_eur', 0) for r in reports),
-        'cross_year_by_year': {},
-        'cross_year_put_corrections': [],
-        'invstg_put_basis_adjustments': [],
-        'cross_year_put_total': sum(r.get('audit', {}).get('cross_year_put_total', 0) for r in reports),
-        'no_invstg_gain': sum(r.get('audit', {}).get('no_invstg_gain', 0) for r in reports),
-        'no_invstg_loss': sum(r.get('audit', {}).get('no_invstg_loss', 0) for r in reports),
-        'partnership_gain': sum(r.get('audit', {}).get('partnership_gain', 0) for r in reports),
-        'partnership_loss': sum(r.get('audit', {}).get('partnership_loss', 0) for r in reports),
-        'partnership_ttax_eur': sum(r.get('audit', {}).get('partnership_ttax_eur', 0) for r in reports),
-        'partnership_tax_items_count': len(merged_partnership_items),
-        'zufluss_premium_eur': sum(r.get('audit', {}).get('zufluss_premium_eur', 0) for r in reports),
-        'zufluss_count': sum(r.get('audit', {}).get('zufluss_count', 0) for r in reports),
-        'zufluss_details': [],
-        'prior_zufluss_correction_eur': sum(r.get('audit', {}).get('prior_zufluss_correction_eur', 0) for r in reports),
-        'prior_zufluss_details': [],
-        'zufluss_unmatched': [],
-        'option_close_open_unresolved': [],
-        'occ_rename_matches': [],
-        'stock_split_adjustments': [],
-        'acquisition_costs': {key: [] for key in (
-            'cases', 'missing', 'transfer_missing', 'adjustments',
-            'transfers_section_missing')},
-        'stillhalter_corrections_dropped': [],
-        'future_assignment_corrections': [],
-        'stillhalter_open_short': [],
-        'prior_year_withholding': [],
-        'withholding_year_unresolved': [],
-        'stk_correction_cy': sum(r.get('audit', {}).get('stk_correction_cy', 0) for r in reports),
-        'etf_correction_cy': sum(r.get('audit', {}).get('etf_correction_cy', 0) for r in reports),
-        'partnership_correction_cy': sum(
-            r.get('audit', {}).get('partnership_correction_cy', 0) for r in reports
-        ),
-        'put_nosell_premium_eur': sum(r.get('audit', {}).get('put_nosell_premium_eur', 0) for r in reports),
-        'underlying_symbol_aliases': {},
-        'unrouted_asset_categories': [],
-        'cfd_interest_income_eur': sum(r.get('audit', {}).get('cfd_interest_income_eur', 0) for r in reports),
-        'cfd_financing_cost_eur': sum(r.get('audit', {}).get('cfd_financing_cost_eur', 0) for r in reports),
-        'fee_by_activity_code': {},
-        'transaction_tax': {
-            key: sum(
-                r.get('audit', {}).get('transaction_tax', {}).get(key, 0)
-                for r in reports
-            )
-            for key in (
-                'found_count', 'applied_count', 'applied_eur',
-                'deferred_count', 'deferred_eur',
-                'already_in_trade_count', 'historical_count',
-                'distributed_count', 'net_aggregate_count', 'unmatched_count',
-            )
-        },
-        'unhandled_activity_codes': [],
-        'fx_rate_parse_failures': {
-            'funds': sum(r.get('audit', {}).get('fx_rate_parse_failures', {}).get('funds', 0) for r in reports),
-            'trades': sum(r.get('audit', {}).get('fx_rate_parse_failures', {}).get('trades', 0) for r in reports),
-        },
-        # CLOSED_LOT-Abdeckung je Konto summiert; die Notice greift, sobald
-        # ein Konto Schliessungen ohne jede Lot-Zeile hat (lot_rows kontoweise
-        # 0). Nach dem Merge ist das nur noch als Summe sichtbar; deshalb
-        # zaehlt closing_trades_without_lots die betroffenen Schliessungen.
-        'closed_lot_coverage': {
-            'lot_rows': sum(r.get('audit', {}).get('closed_lot_coverage', {}).get('lot_rows', 0) for r in reports),
-            'closing_trades': sum(r.get('audit', {}).get('closed_lot_coverage', {}).get('closing_trades', 0) for r in reports),
-            'closing_trades_without_lots': sum(r.get('audit', {}).get('closed_lot_coverage', {}).get('closing_trades_without_lots', 0) for r in reports),
-            'lots_without_closing_execution': sum(r.get('audit', {}).get('closed_lot_coverage', {}).get('lots_without_closing_execution', 0) for r in reports),
-        },
-        # Kontoweise gezählt: ein Konto mit Kapitalmaßnahmen-Sektion darf die
-        # fehlende Sektion eines anderen nicht verdecken (Issue #98).
-        'corporate_actions_coverage': {
-            'section_missing': sum((r.get('audit', {}).get('corporate_actions_coverage') or {}).get('section_missing', 0) for r in reports),
-            'stock_assignments_without_section': sum((r.get('audit', {}).get('corporate_actions_coverage') or {}).get('stock_assignments_without_section', 0) for r in reports),
-        },
-    }
-    _fees_by_code = {}
-    _unhandled_by_code = {}
-    for r in reports:
-        for _c, _v in (r.get('audit', {}).get('fee_by_activity_code') or {}).items():
-            _fees_by_code[_c] = _fees_by_code.get(_c, 0.0) + _v
-        for _e in r.get('audit', {}).get('unhandled_activity_codes', []):
-            _code = _e.get('code', '(leer)')
-            _agg = _unhandled_by_code.setdefault(
-                _code, {'code': _code, 'count': 0, 'amount_eur': 0.0, 'descriptions': []}
-            )
-            _agg['count'] += _e.get('count', 0)
-            _agg['amount_eur'] += _e.get('amount_eur', 0.0)
-            for _d in _e.get('descriptions', []):
-                if _d not in _agg['descriptions'] and len(_agg['descriptions']) < 3:
-                    _agg['descriptions'].append(_d)
-    merged_audit['fee_by_activity_code'] = dict(sorted(_fees_by_code.items()))
-    merged_audit['unhandled_activity_codes'] = sorted(
-        _unhandled_by_code.values(), key=lambda e: e['code']
-    )
-    _unrouted_by_cat = {}
-    for r in reports:
-        for _e in r.get('audit', {}).get('unrouted_asset_categories', []):
-            _cat = _e.get('category', '(leer)')
-            _agg = _unrouted_by_cat.setdefault(
-                _cat, {'category': _cat, 'count': 0, 'pnl_eur': 0.0, 'symbols': [], 'sources': []}
-            )
-            _agg['count'] += _e.get('count', 0)
-            _agg['pnl_eur'] += _e.get('pnl_eur', 0.0)
-            for _s in _e.get('symbols', []):
-                if _s not in _agg['symbols']:
-                    _agg['symbols'].append(_s)
-            for _src in _e.get('sources', []):
-                if _src not in _agg['sources']:
-                    _agg['sources'].append(_src)
-    merged_audit['unrouted_asset_categories'] = sorted(
-        _unrouted_by_cat.values(), key=lambda e: e['category']
-    )
-    for r in reports:
-        a = r.get('audit', {})
-        for _canon, _members in a.get('underlying_symbol_aliases', {}).items():
-            _existing = merged_audit['underlying_symbol_aliases'].setdefault(_canon, [])
-            for _m in _members:
-                if _m not in _existing:
-                    _existing.append(_m)
-        merged_audit['stillhalter_unmatched'].extend(a.get('stillhalter_unmatched', []))
-        merged_audit['stillhalter_details'].extend(a.get('stillhalter_details', []))
-        merged_audit['cross_year_put_corrections'].extend(a.get('cross_year_put_corrections', []))
-        merged_audit['invstg_put_basis_adjustments'].extend(
-            a.get('invstg_put_basis_adjustments', [])
-        )
-        merged_audit['zufluss_details'].extend(a.get('zufluss_details', []))
-        merged_audit['prior_zufluss_details'].extend(a.get('prior_zufluss_details', []))
-        merged_audit['zufluss_unmatched'].extend(a.get('zufluss_unmatched', []))
-        merged_audit['option_close_open_unresolved'].extend(
-            a.get('option_close_open_unresolved', []) or [])
-        merged_audit['occ_rename_matches'].extend(a.get('occ_rename_matches', []))
-        merged_audit['stock_split_adjustments'].extend(
-            a.get('stock_split_adjustments', []) or [])
-        for key, items in merged_audit['acquisition_costs'].items():
-            items.extend(a.get('acquisition_costs', {}).get(key, []))
-        merged_audit['stillhalter_corrections_dropped'].extend(a.get('stillhalter_corrections_dropped', []))
-        merged_audit['future_assignment_corrections'].extend(
-            a.get('future_assignment_corrections', []))
-        merged_audit['stillhalter_open_short'].extend(a.get('stillhalter_open_short', []))
-        merged_audit['prior_year_withholding'].extend(
-            a.get('prior_year_withholding', []) or [])
-        merged_audit['withholding_year_unresolved'].extend(
-            a.get('withholding_year_unresolved', []) or [])
-        merged_audit['transaction_tax'].setdefault('details', []).extend(
-            a.get('transaction_tax', {}).get('details', [])
-        )
-        for year, val in a.get('cross_year_by_year', {}).items():
-            merged_audit['cross_year_by_year'][year] = merged_audit['cross_year_by_year'].get(year, 0) + val
-    merged['audit'] = merged_audit
-
-    # Trade details merge (concatenate lists from all accounts)
-    merged['trade_details'] = []
-    for r in reports:
-        merged['trade_details'].extend(r.get('trade_details', []))
-    merged['trade_details'].sort(key=lambda r: r.get('dateTime', '') or r.get('reportDate', '') or 'zzzz')
-
-    # Aufschluesselung Topf 2 (Label -> gain/loss): per Kategorie summieren.
-    # Ohne diese Regel fiel das Feld beim Multi-Account-Merge still heraus und
-    # der Expander "Aufschluesselung Topf 2" verschwand komplett.
-    merged_topf2_cats = {}
-    for r in reports:
-        for label, vals in (r.get('topf2_by_category') or {}).items():
-            entry = merged_topf2_cats.setdefault(label, {'gain': 0.0, 'loss': 0.0})
-            entry['gain'] += vals.get('gain', 0.0)
-            entry['loss'] += vals.get('loss', 0.0)
-    merged['topf2_by_category'] = merged_topf2_cats
-
-    return merged
 
 def render_classification_catalog(
         catalog_rows, key_prefix, show_filters=True, offer_download=False):
@@ -1557,6 +1375,19 @@ def render_classification_catalog(
             for label, url in selected['product_sources']
         )
         st.markdown(f"**Produktbeleg:** {product_links}")
+    elif selected.get('evidence_status') == 'user_assigned':
+        st.caption(
+            "Manuelle Zuordnung aus dem Bereich Prüffälle; so wird das "
+            "Produkt berechnet. Ein produktindividueller Beleg ist nicht "
+            "hinterlegt."
+        )
+    elif selected.get('evidence_status') == 'user_confirmation_required':
+        st.caption(
+            "Nicht im Katalog klassifiziert. Wie das Produkt berechnet wird, "
+            "hängt von der Bestätigung der Fondsart im Bereich Anlage "
+            "KAP-INV, einer Zuordnung im Bereich Prüffälle oder dem "
+            "Schalter InvStG-Klassifizierung ab."
+        )
     else:
         st.caption(
             "Feste, aktiv berechnete Katalogzuordnung – kein Prüffall und keine "
@@ -1581,21 +1412,6 @@ def render_classification_catalog(
 
 
 # ── Upload-Snapshot ──────────────────────────────────────────────────────────
-
-class _MemUpload:
-    """Minimales File-Objekt ueber gesnapshotteten Bytes (classify_xmls und
-    die Extraktion arbeiten nur mit .name/.getvalue()/.getbuffer())."""
-
-    def __init__(self, name, data):
-        self.name = name
-        self._data = data
-
-    def getvalue(self):
-        return self._data
-
-    def getbuffer(self):
-        return self._data
-
 
 def _upload_widget_keys(scope):
     """Separate widget identities for start screen and persistent sidebar.
@@ -1729,7 +1545,8 @@ def _render_uploaders(scope):
             (("Die ausgewählten XMLs werden zum bestehenden Datensatz "
               "hinzugefügt. Für einen vollständigen Austausch zuerst "
               "'Alle Daten entfernen' verwenden. ") if append_existing else "")
-            + "Steuerjahr-XML hochladen; bei jahresübergreifenden Optionen "
+            + "Steuerjahr-XML hochladen; bei Optionen oder angedienten "
+              "Aktien, die über den Jahreswechsel gehalten wurden, "
               "zusätzlich die Vorjahres-XMLs. Mehrere Konten werden separat "
               "berechnet und addiert. Quartals-XMLs desselben Jahres werden "
               "automatisch zusammengeführt."
@@ -1738,9 +1555,17 @@ def _render_uploaders(scope):
     if scope == 'start':
         with st.expander("Flex-Query-XML in IBKR erstellen", expanded=False):
             st.caption(
-                "IBKR → Performance & Berichte → Flex-Abfragen → XML "
-                "exportieren. Bei jahresübergreifenden Optionen zusätzlich "
-                "die Vorjahres-XMLs gemeinsam auswählen."
+                "IBKR → Performance & Berichte → Flex-Abfragen: alle "
+                "Sektionen aktivieren, überall alle Felder auswählen, Format "
+                "XML. Bei Trades unter Levels of Detail Executions und Closed "
+                "Lots wählen, bei Open Positions Summary und Lot. Unter General "
+                "Configuration „Include Currency Rates?“ auf Yes stellen: Die "
+                "Tageskurse braucht die Tageskurs-Methode, bei USD-Basiskonten "
+                "ab dem Steuerjahr 2026 auch die Umrechnung in Euro. Für die "
+                "Steuervorschau vom Jahresanfang bis zum Stichtag exportieren. "
+                "Bei Optionen oder angedienten Aktien, die über den "
+                "Jahreswechsel gehalten wurden, zusätzlich die Vorjahres-XMLs "
+                "gemeinsam auswählen."
             )
         csv_context = st.expander(
             "Erweiterte Prüfung mit IBKR-CSV · optional", expanded=False,
@@ -1767,7 +1592,9 @@ def _render_uploaders(scope):
                 "FX-Fallback für EUR-Basiskonten ohne FxTransactions-Sektion. "
                 "Erstellen: IBKR → Performance & Berichte → Kontoauszüge → "
                 "Übersicht: realisierter G&V → CSV. Nur bei einem einzelnen "
-                "Konto aktiv."
+                "Konto aktiv. Als FX-Fallback müssen Konto und Berichtszeitraum "
+                "der CSV genau zur XML passen, sonst ist die Berechnung nicht "
+                "möglich."
             ),
         )
 
@@ -1780,6 +1607,7 @@ def _domain(dataset_id):
         'toggles': ui_model.default_toggles(),
         'etf_overrides': {},
         'anlage_so_overrides': [],
+        'no_invstg_overrides': [],
         'acquisition_entries': {},
         'acquisition_unmatched': {},
     })
@@ -1873,9 +1701,9 @@ if not _dataset_files:
             st.markdown(
                 '<div class="start-upload-kicker">Schritt 1</div>'
                 '<div class="start-upload-title">Flex Query hochladen</div>'
-                '<div class="start-upload-copy">Erforderlich für die '
-                'Berechnung. Mehrere XMLs können gemeinsam ausgewählt oder '
-                'hierher gezogen werden.</div>',
+                '<div class="start-upload-copy">Mehrere XMLs sind möglich. '
+                'Ein Export vom Jahresanfang bis heute öffnet die Steuervorschau '
+                'mit Vergleich für offene Optionen.</div>',
                 unsafe_allow_html=True,
             )
             _render_uploaders('start')
@@ -1889,7 +1717,7 @@ if not _dataset_files:
             'übernommen.' + _legal_links_html() + '</div>',
             unsafe_allow_html=True,
         )
-    st.stop()
+    _stop()
 
 _dataset_id = _dataset.get('dataset_id', '')
 _dom = _domain(_dataset_id)
@@ -1930,6 +1758,7 @@ _requested_key = ui_model.build_input_key(
     _dom['toggles'].get('fx_margin', True),
     _dom['toggles'].get('dba_beta', False),
     _dom.get('anlage_so_overrides', []),
+    _dom.get('no_invstg_overrides', []),
     _dom.get('acquisition_entries', {}),
 )
 
@@ -1945,54 +1774,13 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
     Allowlist-Zusammenfassung."""
     started = time.time()
     logbuf = io.StringIO()
-    mem_files = [_MemUpload(f['name'], f['data']) for f in dataset['files']]
 
     with ui_model.REDIRECT_LOCK:
         with contextlib.redirect_stdout(logbuf), \
                 contextlib.redirect_stderr(logbuf):
-            accounts, multi_stmt_files, invalid_files = classify_xmls(mem_files)
-            if invalid_files:
-                details = "; ".join(
-                    f"{item['name']}: {item['reason']}"
-                    for item in invalid_files
-                )
-                raise UploadValidationError(
-                    "Ungültige Upload-Datei(en). Jede ausgewählte XML muss "
-                    f"ein IBKR-Flex-Query-Export sein: {details}."
-                )
-            if multi_stmt_files:
-                details = "; ".join(
-                    f"{item['name']} ({', '.join(item['account_ids'])})"
-                    for item in multi_stmt_files
-                )
-                raise UploadValidationError(
-                    "Mehrere Konten innerhalb derselben XML werden nicht "
-                    f"teilweise verarbeitet: {details}. Bitte pro Konto eine "
-                    "eigene Flex Query exportieren und alle Dateien gemeinsam "
-                    "hochladen."
-                )
-            if not accounts:
-                raise UploadValidationError(
-                    "Keine der Dateien enthält ein lesbares FlexStatement."
-                )
-
-            overlaps = ui_model.find_period_overlaps(accounts)
-            if overlaps:
-                lines = "; ".join(
-                    f"Konto {o['account_id']} ({o['year']}): "
-                    f"{o['files'][0]} und {o['files'][1]} überschneiden sich "
-                    f"({o['periods'][0]} / {o['periods'][1]})"
-                    for o in overlaps
-                )
-                raise UploadValidationError(
-                    "Überlappende Berichtszeiträume desselben Kontos im "
-                    f"selben Jahr: {lines}. Der Quartalsmodus akzeptiert nur "
-                    "disjunkte Zeiträume, sonst würden Ergebnisse doppelt "
-                    "gezählt. Bitte die Exporte korrigieren."
-                )
-
+            accounts = classify_xmls(dataset['files'])
             all_to_dates = [x['to_date'] for xs in accounts.values() for x in xs]
-            global_tax_year = max(all_to_dates)[:4] if all_to_dates else '2025'
+            global_tax_year = max(all_to_dates)[:4]
 
             accounts_to_process = {}
             accounts_skipped = []
@@ -2012,7 +1800,7 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
             if len(accounts_to_process) > 1:
                 currencies = {
                     xs[-1]['currency'] for xs in accounts_to_process.values()
-                } - {''}
+                }
                 if len(currencies) > 1:
                     raise UploadValidationError(
                         "Unterschiedliche Basiswährungen erkannt: "
@@ -2029,15 +1817,13 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
             quarterly_infos = []
             for acct_id, xmls in sorted(accounts_to_process.items()):
                 main_xml = xmls[-1]
-                history_xmls = xmls[:-1]
-                is_quarterly = (
-                    all(x.get('is_quarterly') for x in xmls) and len(xmls) > 1
-                )
+                years = {x[field][:4] for x in xmls
+                         for field in ('from_date', 'to_date')}
                 acct_label = main_xml['account_name'] or acct_id
-                if is_quarterly:
+                if len(xmls) > 1 and len(years) == 1:
                     periods = [
                         f"{x['from_date'][5:7]}-{x['to_date'][5:7]}"
-                        for x in xmls if x['from_date'] and x['to_date']
+                        for x in xmls
                     ]
                     quarterly_infos.append({
                         'account': acct_label,
@@ -2052,38 +1838,19 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                         with open(csv_report_path, "wb") as fh:
                             fh.write(csv_entry['data'])
 
-                    def _materialize(folder, entry):
-                        # Eigener Unterordner je Datei: Fehlermeldungen der
-                        # Extraktion nennen so den Originalnamen des Uploads,
-                        # ohne dass gleichnamige Dateien kollidieren.
-                        folder = os.path.join(tmp, folder)
-                        os.makedirs(folder, exist_ok=True)
-                        name = os.path.basename(entry.get('name') or '')
-                        if name in ('', '.', '..'):
-                            name = 'upload.xml'
-                        path = os.path.join(folder, name)
-                        with open(path, "wb") as fh:
-                            fh.write(entry['file'].getbuffer())
-                        return path
-
-                    if is_quarterly:
-                        xml_paths = [
-                            _materialize(f"quarter_{i}", qxml)
-                            for i, qxml in enumerate(xmls)
-                        ]
-                        extract_ibkr_data.extract_quarterly_xmls(xml_paths, tmp)
-                    else:
-                        xml_path = _materialize("input", main_xml)
-                        history_paths = [
-                            _materialize(f"history_{i}", hxml)
-                            for i, hxml in enumerate(history_xmls)
-                        ]
-                        if history_paths:
-                            extract_ibkr_data.extract_fx_multi_xml(
-                                sorted(history_paths) + [xml_path], tmp
-                            )
-                        else:
-                            extract_ibkr_data.parse_ibkr_xml(xml_path, tmp)
+                    # Kurstage und angediente Aktien, die diesem Konto fehlen
+                    # (Depotübertrag), liefern die übrigen Exporte des Uploads,
+                    # auch die von Konten außerhalb des Steuerjahres.
+                    extract_ibkr_data.extract(
+                        xmls, tmp,
+                        other_rates=[
+                            row for xs in accounts.values() for x in xs
+                            if x['currency'] == main_xml['currency']
+                            for row in x['rates']],
+                        other_put_assignments=[
+                            row for other_id, xs in accounts.items()
+                            if other_id != acct_id
+                            for x in xs for row in x['put_assignments']])
 
                     d_acct = calculate_tax_report.calculate_tax(
                         tmp,
@@ -2093,6 +1860,8 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                             'fx_margin', True),
                         dba_wht_beta_enabled=dom['toggles'].get(
                             'dba_beta', False),
+                        no_invstg_overrides=dom.get(
+                            'no_invstg_overrides', []),
                         acquisition_entries=dom.get('acquisition_entries', {}),
                     )
                     if reports and d_acct.get('base_currency') != \
@@ -2105,11 +1874,7 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
                     reports.append(d_acct)
                     account_names.append(acct_label)
 
-            per_account_wht_pools = [
-                copy.deepcopy(r.get('kap_inv', {}).get('etf_by_isin', {}) or {})
-                for r in reports
-            ]
-            merged = merge_report_data(reports)
+            merged = calculate_tax_report.merge_report_data(reports)
             if len(reports) == 1:
                 # merge_report_data gibt bei Einzelkonto das Original zurueck —
                 # die Snapshot-Grenze kapselt defensiv per Deep-Copy, damit
@@ -2125,12 +1890,12 @@ def _run_compute(dataset, csv_entry, dom, requested_key, generation):
         'duration_s': round(time.time() - started, 2),
         'suppressed_log_lines': logbuf.getvalue().count('\n'),
         'payload': {
+            'preview': tax_preview.build_context(
+                accounts_to_process, reports, accounts),
             'reports': reports,
             'account_names': account_names,
             'merged': merged,
-            'per_account_wht_pools': per_account_wht_pools,
             'accounts_skipped': accounts_skipped,
-            'multi_stmt_files': multi_stmt_files,
             'quarterly_infos': quarterly_infos,
             'csv_enabled': csv_enabled,
             'csv_present': csv_entry is not None,
@@ -2149,14 +1914,14 @@ if not _cache_hit:
             _computed = _run_compute(
                 _dataset, _csv_entry, _dom, _requested_key, _generation,
             )
-    except (UploadValidationError, calculate_tax_report.FxCurrencyError,
+    except (UploadValidationError, calculate_tax_report.IncompleteReportError,
             extract_ibkr_data.FlexExportError) as exc:
         st.markdown(notice_html({
             'class': 'fehler', 'severity': 'kritisch',
             'title': 'Berechnung nicht möglich', 'body': str(exc),
             'target': None,
         }), unsafe_allow_html=True)
-        st.stop()
+        _stop()
     except Exception as exc:  # noqa: BLE001 — Fehler sichtbar machen
         st.markdown(notice_html({
             'class': 'fehler', 'severity': 'kritisch',
@@ -2164,7 +1929,7 @@ if not _cache_hit:
             'target': None,
         }), unsafe_allow_html=True)
         st.exception(exc)
-        st.stop()
+        _stop()
 
     # Atomarer Commit: ein alter Lauf darf keinen inzwischen neu
     # angeforderten Key ueberschreiben (fastReruns).
@@ -2175,14 +1940,16 @@ if not _cache_hit:
         st.session_state['snapshot'] = _computed
         _snapshot = _computed
     else:
-        st.stop()
+        _stop()
 
 _payload = _snapshot['payload']
 d = _payload['merged']
 reports = _payload['reports']
+if _dom['etf_overrides']:
+    reports = [ui_model.confirm_funds(r, _dom['etf_overrides']) for r in reports]
+    d = calculate_tax_report.merge_report_data(reports)
 account_names = _payload['account_names']
 n_accounts = _payload['n_accounts']
-per_account_wht_pools = _payload['per_account_wht_pools']
 steuerjahr = d.get('tax_year', 2025)
 created_at = _snapshot['computed_at']
 
@@ -2229,7 +1996,8 @@ def build_plausibility(d, toggles):
                        "Optionen auf Futures (Future-Style)",
                        "Optionen auf Futures", "Anleihen", "Treasury Bills"]
     zufluss_adj = (audit.get('zufluss_premium_eur', 0)
-                   - audit.get('prior_zufluss_correction_eur', 0))
+                   - audit.get('prior_zufluss_correction_eur', 0)
+                   - audit.get('transfer_premium_correction_eur', 0))
     # Future-Optionen: die Praemie wurde aus dem FUT-PnL herausgerechnet,
     # IBKRs Kategoriesumme enthaelt sie noch. Analog zum Aktien-Addback oben.
     future_addback = sum(
@@ -2281,7 +2049,10 @@ def build_plausibility(d, toggles):
         ("FX (Devisen) Netto", ibkr_fx.get('net', 0),
          fx_total_gain + fx_total_loss),
     ]
-    if d.get('fx_unresolved'):
+    # IBKR misst FX dort in Dollar; ein Vergleich mit dem Ergebnis in Euro
+    # wäre keiner.
+    if (d.get('fx_unresolved') or audit.get('fx_ledger')
+            or d.get('fx_source') == 'ledger'):
         rows = [row for row in rows if row[0] != 'FX (Devisen) Netto']
     csv_income = d.get('csv_income_totals', {})
     if 'dividends_eur' in csv_income:
@@ -2338,7 +2109,7 @@ plaus = build_plausibility(d, _eff_toggles)
 
 _vm_context = {
     'input_key': _requested_key,
-    'multi_stmt_files': _payload['multi_stmt_files'],
+    'preview': _payload['preview'],
     'accounts_skipped': _payload['accounts_skipped'],
     'dropped_duplicates': _dataset.get('dropped_duplicates', []),
     'csv_disabled_multi_account': (
@@ -2347,24 +2118,19 @@ _vm_context = {
     'plausibility_mismatch': bool(plaus) and not plaus['all_match'],
 }
 vm = ui_model.build_view_model(
-    d, per_account_wht_pools,
+    d,
     {
+        'preview': _dom.setdefault('preview', {}),
         'toggles': _dom['toggles'],
         'etf_overrides': _dom['etf_overrides'],
-        'dba_beta_enabled': _dom['toggles'].get('dba_beta', False),
     },
     _vm_context,
 )
 final = vm['final']
-per_account_finals = ui_model.build_per_account_finals(
-    reports,
-    per_account_wht_pools,
-    {
-        'toggles': _dom['toggles'],
-        'etf_overrides': _dom['etf_overrides'],
-        'dba_beta_enabled': _dom['toggles'].get('dba_beta', False),
-    },
-) if n_accounts > 1 else []
+preview = vm['preview']
+per_account_finals = (
+    ui_model.build_per_account_finals(reports, _dom['toggles'])
+    if n_accounts > 1 else [])
 toggles = vm['toggles']
 audit = d.get('audit', {}) or {}
 
@@ -2405,6 +2171,7 @@ def _select_nav(page_id):
 
 _nav_icons = {
     'overview': ':material/grid_view:',
+    'preview': ':material/query_stats:',
     'kap': ':material/description:',
     'kap_inv': ':material/account_balance:',
     'anlage_so': ':material/paid:',
@@ -2443,13 +2210,22 @@ with _toggle_slot:
         _bind_toggle(
             _dom, 'zufluss', f"_ui_tg_zufluss_{_dataset_id[:12]}",
             "Zuflussprinzip (BMF Rn. 25, 33)",
-            "Verschiebt Assignment-Prämien aus Vorjahren aus dem aktuellen "
-            "Steuerjahr heraus; sie gehören in die Erklärung des "
-            "Zuflussjahres. Offene Positionen und Vorjahres-Korrekturen sind "
-            "bereits automatisch berechnet.",
-            "ordnet Optionsprämien dem richtigen Zuflussjahr zu und "
-            "verhindert eine doppelte Erfassung; KAP-Zeilen können sich "
-            "dadurch ändern.",
+            "Ordnet Prämien aus Optionsverkäufen früherer Jahre dem "
+            "Verkaufsjahr zu (BMF Rn. 25, 33): Bei einer Andienung im "
+            "Steuerjahr wird die Prämie herausgerechnet, bei Glattstellung, "
+            "Verfall oder Barausgleich vom Ergebnis abgezogen. Ausgeschaltet "
+            "bleiben diese Prämien im Steuerjahr. Das ist eine "
+            "Vergleichsrechnung für den Fall, dass sie im Verkaufsjahr nicht "
+            "angesetzt wurden, kein Wahlrecht bei der Zuordnung; eine dort "
+            "fehlende Prämie gehört in die Berichtigung jenes Jahres. Prämien "
+            "von Shorts, die im Steuerjahr verkauft wurden, zählen immer im "
+            "Steuerjahr. Aktien und Fondsanteile aus Andienungen früherer "
+            "Jahre bleiben in "
+            "beiden Stellungen auf Strike-Basis korrigiert.",
+            "ordnet Optionsprämien dem Verkaufsjahr zu und verhindert eine "
+            "doppelte Erfassung; ausgeschaltet bleiben Vorjahres-Prämien als "
+            "Vergleichsrechnung im Steuerjahr. KAP-Zeilen können sich dadurch "
+            "ändern.",
         )
     if _avail.get('invstg'):
         _bind_toggle(
@@ -2457,7 +2233,11 @@ with _toggle_slot:
             "InvStG-Klassifizierung (KAP-INV)",
             "ETFs als Investmentfonds nach InvStG: separate Meldung auf "
             "Anlage KAP-INV mit Teilfreistellung je Fondsart. Deaktivieren "
-            "behandelt alle ETFs wie normale Aktien auf Anlage KAP.",
+            "behandelt alle ETFs wie normale Aktien auf Anlage KAP. Nicht "
+            "für ETCs oder ETNs gedacht: Solche ohne physische Deckung oder "
+            "ohne Lieferanspruch im Bereich Prüffälle als Kein "
+            "Investmentfonds zuordnen (Topf 2), physisch hinterlegte ETCs "
+            "mit Lieferanspruch dort ggf. als Anlage SO.",
             "meldet Fondswerte auf Anlage KAP-INV und berücksichtigt die "
             "hinterlegte Teilfreistellung; ohne die Methode laufen die "
             "Werte über Anlage KAP.",
@@ -2484,7 +2264,7 @@ with _toggle_slot:
             "FX-Saldo-Korrektur",
             "Negative Fremdwährungssalden werden als Margin-Schuld behandelt: "
             "die Tilgung einer Schuld veräußert kein Fremdwährungsguthaben "
-            "(BMF Rn. 131). Deaktivieren übernimmt die IBKR-Rohwerte. "
+            "(BMF Rn. 131). Deaktivieren übernimmt die Rohwerte ohne diese Prüfung. "
             "Ändert die Berechnung und löst einen Neulauf aus.",
             "entfernt Tilgungen von Fremdwährungsschulden aus dem "
             "steuerpflichtigen FX-Ergebnis; insbesondere Zeile 19 kann sich "
@@ -2518,9 +2298,9 @@ with _toggle_slot:
 
 # ── Gemeinsame Ableitungen fuer die Renderer (nur Lesezugriff auf vm/d) ──────
 
-kap_inv = vm['kap_inv']
-etf_by_isin = vm['etf_by_isin']
-has_etf_data = vm['has_etf_data']
+kap_inv = d['kap_inv']
+etf_by_isin = kap_inv['etf_by_isin']
+has_etf_data = bool(etf_by_isin)
 kap_inv_form = vm['kap_inv_form']
 no_invstg_summary = vm['no_invstg_summary']
 partnership_summary = vm['partnership_summary']
@@ -2531,7 +2311,7 @@ invstg_aktiv = toggles['invstg']
 tageskurs_aktiv = toggles['tageskurs']
 zuflussprinzip_aktiv = toggles['zufluss']
 de_kest_variante_b = toggles['variante_b']
-dba_wht_beta_enabled = vm['dba_beta_enabled']
+dba_wht_beta_enabled = toggles['dba_beta']
 
 cross_year_premium = audit.get('cross_year_premium_eur', 0)
 cross_year_by_year = audit.get('cross_year_by_year', {})
@@ -2543,6 +2323,11 @@ zufluss_details = audit.get('zufluss_details', [])
 zufluss_premium = audit.get('zufluss_premium_eur', 0)
 prior_zufluss_details = audit.get('prior_zufluss_details', [])
 prior_zufluss_correction = audit.get('prior_zufluss_correction_eur', 0)
+transfer_zufluss_details = audit.get('transfer_zufluss_details', []) or []
+transfer_premium_correction = audit.get('transfer_premium_correction_eur', 0)
+# Bei ausgeschaltetem Zuflussprinzip im Steuerjahr verbleibende
+# Vorjahres-Prämien (Andienungen und Glattstellungen).
+zufluss_off_total = final.get('zufluss_prior_premium_kept', 0)
 # Future-Optionen (FOP/FSFOP): Praemie separat in Topf 2, Gegenkorrektur am
 # realisierten Future-Ergebnis (audit['future_assignment_corrections']).
 future_option_details = [
@@ -2567,12 +2352,10 @@ tk_gain_adj = d.get('fx_corr_gain_adj', {}) or {}
 tk_loss_adj = d.get('fx_corr_loss_adj', {}) or {}
 tageskurs_kapinv_corr = final.get('tageskurs_kapinv_corr', 0)
 tageskurs_kapinv_corr_raw = final.get('tageskurs_kapinv_corr_raw', 0)
-adj_cross = final.get('adj_cross', 0)
 
 fx_results = d.get('fx_results', {}) or {}
 fx_total_gain = d.get('fx_total_gain', 0)
 fx_total_loss = d.get('fx_total_loss', 0)
-fx_mtm = d.get('fx_mtm', {}) or {}
 fx_source = d.get('fx_source', 'none')
 
 so_taxable = anlage_so.get('taxable_gain', 0) + anlage_so.get('taxable_loss', 0)
@@ -2592,7 +2375,9 @@ if topf2_cats:
         tageskurs_loss_adjustment=(
             tk_loss_adj.get('Topf2', 0) if tageskurs_aktiv else 0
         ),
-        zufluss_adjustment=(-adj_cross if zuflussprinzip_aktiv else 0),
+        # An: Vorjahres-Prämien aus Andienungen heraus. Aus: die vom Core
+        # abgezogene Prämie glattgestellter Vorjahres-Shorts zurück.
+        zufluss_adjustment=final['zufluss_shift'],
     )
 
 prueffall_notices = [
@@ -2611,7 +2396,8 @@ acquisition_review_text = ui_model.acquisition_review_note(d)
 
 def _inline_marker(page_id):
     """Schmaler Hinweis in Fachbereichen statt voller Warnboxen."""
-    related = [n for n in prueffall_notices if n.get('target') == page_id]
+    related = [n for n in prueffall_notices
+               if ui_model.notice_affects(n, page_id)]
     if related:
         if len(related) == 1:
             st.caption(
@@ -2625,10 +2411,378 @@ def _inline_marker(page_id):
             )
 
 
+def _preview_balance():
+    base = preview['booked']
+    if preview['cautions']:
+        st.markdown(notice_html({
+            'class': 'prueffall', 'severity': 'kritisch',
+            'title': (f"Schätzung mit {len(preview['cautions'])} offenen "
+                      f"{'Punkt' if len(preview['cautions']) == 1 else 'Punkten'}"),
+            'body': 'Reststeuer und Vergleich können abweichen, bis diese Punkte '
+                    'geklärt sind.\n\n' + '\n\n'.join(preview['cautions']),
+            'target': 'prueffaelle',
+        }), unsafe_allow_html=True)
+    st.markdown(metric_grid(
+        metric_card("Reststeuer am Stichtag · geschätzt", base['balance'], "saldo"),
+        metric_card("Steuerpflichtige Erträge", base['taxable'], "info"),
+        metric_card("Prämien offener Shorts im Jahr", zufluss_premium, "info"),
+    ), unsafe_allow_html=True)
+    settings = _dom['preview']
+    st.caption(
+        f"Freier Pauschbetrag {fmt(settings.get('allowance', 0))} · "
+        f"Verlustvorträge Aktien {fmt(settings.get('stock_loss', 0))}, "
+        f"Sonstige {fmt(settings.get('other_loss', 0))}. "
+        "Ohne Kirchensteuer, Günstigerprüfung und Anlage SO. "
+        "Quellensteuer je Ertrag begrenzt. Mögliche Erstattungsansprüche prüfen."
+    )
+    if base['balance'] < 0:
+        st.caption("Negative Reststeuer bedeutet eine mögliche Erstattung.")
+    if base['unverified_credit'] > 0:
+        st.caption(
+            f"Für bis zu {fmt(base['unverified_credit'])} der geschätzten Anrechnung "
+            "fehlt ein bestätigter DBA-Satz. Bei einem Ermäßigungsanspruch im "
+            "Ausland kann die deutsche Reststeuer höher ausfallen."
+        )
+    if preview['pending'] and preview['baseline']:
+        st.info(
+            f"**Index-Boxen mit Verfall bis 31.12. · {len(preview['pending'])}**  \n"
+            f"Bei Abrechnung noch im Steuerjahr ändert sich Topf 2 geschätzt um "
+            f"{fmt(preview['settlement'])}. Reststeuer beim Halten dann "
+            f"**{fmt(preview['baseline']['balance'])}**. Diese Boxen sind im "
+            "Vergleich bereits berücksichtigt. Angenommen sind Barausgleich "
+            "zur Strike-Differenz und unveränderte Wechselkurse."
+        )
+
+
+def _close_rows():
+    """Groups held beyond year-end whose close lowers this year's tax."""
+    multi = len({g['account'] for g in preview['groups']}) > 1
+    rows = []
+    for index in preview['candidates']:
+        group = preview['groups'][index]
+        cash = round(group['cash'], 2)
+        label = tax_preview.position_label(group)
+        rows.append({
+            'index': index,
+            'label': f"{label} · {group['account']}" if multi else label,
+            'expiry': f"{_dt.strptime(group['expiry'], '%Y-%m-%d'):%d.%m.%Y}",
+            'cash': (f"{fmt(-cash)} zahlen" if cash < 0
+                     else f"{fmt(cash)} erhalten" if cash > 0 else fmt(0)),
+            'saving': fmt(-group['scenario']['difference']),
+        })
+    return rows
+
+
+def _close_deadline_text():
+    deadline = preview['deadline']
+    if not deadline:
+        return "bis zum letzten Handelstag"
+    return f"bis {_dt.strptime(deadline, '%Y-%m-%d'):%d.%m.%Y}"
+
+
+def _close_head_html():
+    count = len(preview['candidates'])
+    total = fmt(-preview['close_all']['difference'])
+    cash = round(preview['close_all_cash'], 2)
+    together = " zusammen" if count > 1 else ""
+    flow = (f"erhältst du{together} {fmt(cash)}" if cash > 0
+            else f"zahlst du{together} {fmt(-cash)}")
+    if count == 1:
+        lead = (f"1 offene Position läuft über den 31.12. hinaus. Schließt du sie "
+                f"{_close_deadline_text()}")
+    else:
+        lead = (f"{count} offene Positionen laufen über den 31.12. hinaus. Schließt du "
+                f"alle {_close_deadline_text()}")
+    return (
+        f'<div class="close-title">Vor dem Jahreswechsel schließen: Steuer '
+        f'{esc(steuerjahr)} sinkt um {"bis zu " if count > 1 else ""}'
+        f'<span class="close-amount">{total}</span></div>'
+        f'<div class="close-sub">{esc(lead)}, {esc(flow)}, und die Reststeuer '
+        f'{esc(steuerjahr)} sinkt um {total}.</div>'
+    )
+
+
+def _close_foot_html():
+    shift = (
+        f"Der Rückkaufpreis oder Verlust zählt dann {steuerjahr} statt im Jahr der "
+        "späteren Glattstellung. Verfällt eine Option wertlos, entsteht gar kein "
+        "Aufwand. Das Schließen verschiebt also vor allem den Zeitpunkt der Steuer."
+    )
+    if len(preview['candidates']) > 1:
+        shift += " Jede Zeile gilt für die Position allein, die Summe oben für alle zusammen."
+    settle = (
+        f"Gehandelt {_close_deadline_text()}, liegt in der Regel auch die Abrechnung "
+        f"noch in {steuerjahr}." if preview['deadline']
+        else "Ein Rückkauf am letzten Handelstag kann erst im Januar abgerechnet werden."
+    )
+    basis = (
+        "Bewertet zum IBKR-Marktwert am Stichtag, ohne Geld-Brief-Spanne und Gebühren. "
+        f"{settle} Ob bei Rückkäufen von Stillhaltern der Abrechnungstag maßgeblich "
+        "ist, ist eine Auslegungsfrage. Keine Anlage- oder Steuerberatung."
+    )
+    return f'<div class="close-foot">{esc(shift)}<br>{esc(basis)}</div>'
+
+
+def _close_header():
+    return ('Position', 'Verfall', 'Zahlung beim Schließen',
+            f'Steuer {steuerjahr} sinkt um')
+
+
+def _close_block_html(rows, limit=None):
+    """Year-end block of the overview: every candidate with its own effect."""
+    shown = rows[:limit] if limit else rows
+    head = ''.join(f'<th class="{"num" if i > 1 else ""}">{esc(text)}</th>'
+                   for i, text in enumerate(_close_header()))
+    body = ''.join(
+        f'<tr><td>{esc(row["label"])}</td><td>{row["expiry"]}</td>'
+        f'<td class="num">{row["cash"]}</td>'
+        f'<td class="num save">{row["saving"]}</td></tr>'
+        for row in shown
+    )
+    more = (f'<div class="close-more">Weitere {len(rows) - len(shown)} Positionen '
+            'unter Steuervorschau.</div>' if len(rows) > len(shown) else '')
+    return (
+        f'<div class="close-card">{_close_head_html()}'
+        f'<table class="close-table"><thead><tr>{head}</tr></thead>'
+        f'<tbody>{body}</tbody></table>{more}{_close_foot_html()}</div>'
+    )
+
+
+def _preview_key(field):
+    return f"_ui_preview_{field}_{_dataset_id[:12]}"
+
+
+def _close_key(index):
+    return _preview_key(f"close_{index}")
+
+
+def _sync_groups(candidates):
+    """One selection from the year-end checkboxes and the further groups."""
+    chosen = {i for i in candidates if st.session_state.get(_close_key(i))}
+    chosen |= {i for i in st.session_state.get(_preview_key('groups'), [])
+               if i not in candidates}
+    _dom['preview']['groups'] = sorted(chosen)
+
+
+def _close_block_select(rows):
+    """Year-end block of the Steuervorschau, one checkbox per position."""
+    candidates = tuple(preview['candidates'])
+    selected = set(_dom['preview'].get('groups', []))
+    widths = [5, 2, 3, 3]
+    with st.container(key="close_block"):
+        st.markdown(_close_head_html(), unsafe_allow_html=True)
+        for i, (column, text) in enumerate(zip(st.columns(widths), _close_header())):
+            column.markdown(f'<div class="close-th{" num" if i > 1 else ""}">'
+                            f'{esc(text)}</div>', unsafe_allow_html=True)
+        for row in rows:
+            columns = st.columns(widths)
+            columns[0].checkbox(
+                row['label'], value=row['index'] in selected,
+                key=_close_key(row['index']), on_change=_sync_groups, args=(candidates,),
+            )
+            columns[1].markdown(f'<div class="close-td">{row["expiry"]}</div>',
+                                unsafe_allow_html=True)
+            columns[2].markdown(f'<div class="close-td num">{row["cash"]}</div>',
+                                unsafe_allow_html=True)
+            columns[3].markdown(f'<div class="close-td num save">{row["saving"]}</div>',
+                                unsafe_allow_html=True)
+        st.markdown(_close_foot_html(), unsafe_allow_html=True)
+
+
+def _preview_widget(field):
+    """Keep inputs across navigation, isolated by dataset like the other toggles."""
+    key = _preview_key(field)
+
+    def sync():
+        _dom['preview'][field] = st.session_state[key]
+
+    return {'key': key, 'on_change': sync}
+
+
+def _preview_assumptions():
+    base = preview['booked']
+    settings = _dom['preview']
+    with st.expander("Pauschbetrag, Verlustvorträge und Rechenweg"):
+        st.caption(
+            "Nur Beträge eingeben, die für diese Konten noch verfügbar sind. "
+            "Voreinstellung jeweils 0 €. Der Pauschbetrag gilt einmal für alle Konten."
+        )
+        columns = st.columns(3)
+        for column, (field, label) in zip(columns, (
+                ('allowance', 'Freier Sparer-Pauschbetrag (€)'),
+                ('stock_loss', 'Verlustvortrag Aktien (€)'),
+                ('other_loss', 'Verlustvortrag Sonstige (€)'))):
+            column.number_input(
+                label, min_value=0.0, max_value=2000.0 if field == 'allowance' else None,
+                value=settings.get(field, 0.0), step=100.0, **_preview_widget(field),
+            )
+        st.caption(
+            "Aktienverluste mindern nur Aktiengewinne. Dazu kommen Topf 2, Zeile 7 "
+            "und steuerpflichtige Fondserträge nach Teilfreistellung. Nach Abzug "
+            "weiterer Verluste und des Pauschbetrags gelten 25 % Einkommensteuer. "
+            "Für die Vorschau gilt je zugeordneter Ausschüttung höchstens 25 % des "
+            "steuerpflichtigen Ertrags, ggf. weniger bei hinterlegtem DBA-Satz. "
+            "Unklare Zuordnungen bleiben ohne Gutschrift. Die Anrechnung ist insgesamt "
+            "auf die Einkommensteuer begrenzt. Auf den Rest "
+            "fallen 5,5 % Soli an. Bereits einbehaltene Beträge mindern den Saldo."
+        )
+        st.markdown(
+            kap_row("QSt", "Geschätzte Anrechnung", base['credit'])
+            + kap_row("ESt", "Einkommensteuer nach Anrechnung", base['tax'])
+            + kap_row("Soli", "Solidaritätszuschlag", base['soli'])
+            + kap_row("Z. 37/38", "Bereits einbehalten", base['withheld']),
+            unsafe_allow_html=True,
+        )
+
+
+def _group_label(index):
+    group = preview['groups'][index]
+    return (f"{index + 1} · {group['trading_class']} · {group['pattern']} · "
+            f"{group['expiry']} · {group['account']}")
+
+
+def _leg_label(index):
+    leg = preview['legs'][index]
+    return (f"Gruppe {leg['group'] + 1} · {leg['qty']:+g} × {leg['symbol']} "
+            f"· {leg['pc']} {tax_preview.strike_text(leg['strike'])}")
+
+
+def _preview_selection():
+    """Joint effect of every selected group and leg."""
+    if not preview['chosen']:
+        return
+    scenario = preview['scenario']
+    groups = set(_dom['preview'].get('groups', []))
+    single = sum(leg['group'] not in groups for leg in preview['chosen'])
+    parts = [f"{len(groups)} {'Position' if len(groups) == 1 else 'Positionen'}"] if groups else []
+    if single:
+        parts.append(f"{single} {'einzelnes Leg' if single == 1 else 'einzelne Legs'}")
+    eyebrow("Deine Auswahl · " + " und ".join(parts))
+    cards = [
+        metric_card("Zahlungsfluss", preview['cash'], "info"),
+        metric_card("Änderung Topf 2", preview['delta'], "info"),
+    ]
+    if scenario:
+        cards.extend([
+            metric_card("Reststeuer danach", scenario['balance'], "saldo"),
+            metric_card("Änderung Reststeuer", scenario['difference'], "saldo"),
+        ])
+    st.markdown(metric_grid(*cards), unsafe_allow_html=True)
+    if scenario and preview['delta'] < 0:
+        st.caption(
+            f"Mit Erträgen verrechenbar sind {fmt(scenario['offset'])}. "
+            f"Nicht verrechnet bleiben {fmt(scenario['excess'])}. "
+            "Pauschbetrag und Quellensteuer können den Steuereffekt begrenzen."
+        )
+    if scenario and scenario['difference'] == 0:
+        st.caption("Diese Auswahl ändert die geschätzte Reststeuer dieses Jahres nicht.")
+
+
+def render_preview():
+    st.markdown(f'<p class="page-title">Steuervorschau {esc(steuerjahr)}</p>',
+                unsafe_allow_html=True)
+    _preview_balance()
+    rows = _close_rows() if preview['candidates'] else []
+    if rows:
+        _close_block_select(rows)
+    _preview_selection()
+    _preview_assumptions()
+    with st.expander("Berichtszeiträume und offene Prämien"):
+        for period in preview['periods']:
+            st.text(period)
+        if zufluss_details:
+            st.dataframe([{
+                'Option': item['symbol'], 'Verfall': item['expiry'],
+                'Kontrakte': item['quantity'], 'Zufluss': fmt(item['premium_eur']),
+            } for item in zufluss_details], hide_index=True, use_container_width=True)
+        else:
+            st.caption("Kein offener Prämienzufluss im Bericht erfasst.")
+
+    section_title("Alle offenen Optionen")
+    st.caption(
+        "Ein Rückkauf mindert Topf 2 um den vollen Rückkaufpreis. Die Short-Prämie "
+        "zählt bereits im Zuflussjahr. Beim Verkauf einer Long-Option zählt nur der "
+        "Gewinn oder Verlust."
+    )
+    if preview['issues']:
+        st.markdown(notice_html({
+            'class': 'prueffall', 'title': 'Optionsvergleich unvollständig',
+            'body': ' · '.join(preview['issues']) + '. Bitte im letzten Export je Konto '
+                    'Open Positions mit Summary und Lot sowie allen Feldern aktivieren. '
+                    'Abgelaufene, mehrdeutige oder unbewertbare Gruppen bleiben außen vor.',
+        }), unsafe_allow_html=True)
+    groups = preview['groups']
+    if preview['pending']:
+        st.dataframe([{
+            'Konto': g['account'], 'Index-Box': g['trading_class'],
+            'Verfall': g['expiry'], 'Δ Topf 2 bei Abrechnung': fmt(g['settlement']),
+        } for g in preview['pending']], hide_index=True, use_container_width=True)
+    if not groups:
+        st.caption("Keine weiteren bewertbaren offenen Optionen am Stichtag.")
+        return
+    if any(g['is_box'] and not g['expires_this_year'] for g in groups):
+        st.warning(
+            "Box Spread über den Jahreswechsel. Prämie und Rückkauf können in "
+            "verschiedene Steuerjahre fallen. Die Simulation schließt Boxen "
+            "nur als Ganzes, weil einzelne Legs ein offenes Marktrisiko erzeugen."
+        )
+    candidates = tuple(preview['candidates'])
+    settings = _dom['preview']
+    with st.expander(f"Gruppen und Legs · {len(groups)} "
+                     f"{'Gruppe' if len(groups) == 1 else 'Gruppen'}",
+                     expanded=not rows):
+        st.dataframe([{
+            'Nr.': i + 1, 'Konto': group['account'], 'Klasse': group['trading_class'],
+            'Verfall': group['expiry'], 'Muster': group['pattern'],
+            'Prämien im Jahr': fmt(group['premium']), 'Unrealisiert': fmt(group['pnl']),
+            'Δ Topf 2': fmt(group['delta']),
+            'Δ Steuer': (fmt(group['scenario']['difference']) if group['scenario']
+                         else 'offen'),
+        } for i, group in enumerate(groups)], hide_index=True, use_container_width=True)
+        st.caption(
+            "Vergleich je Gruppe mit dem Halten. Ein negatives Δ bedeutet eine "
+            "Minderung. Gruppen, die noch in diesem Jahr auslaufen, ändern die Werte "
+            "auch ohne Handel. Für den Gesamteffekt Gruppen gemeinsam auswählen."
+        )
+        others = [i for i in range(len(groups)) if i not in candidates]
+        if others:
+            st.multiselect(
+                "Weitere Gruppen schließen" if rows else "Gruppen gemeinsam schließen",
+                others, format_func=_group_label,
+                default=[i for i in settings.get('groups', []) if i in others],
+                placeholder="Optionsgruppen auswählen", key=_preview_key('groups'),
+                on_change=_sync_groups, args=(candidates,),
+            )
+        st.dataframe([{
+            'Gruppe': leg['group'] + 1, 'Option': leg['symbol'],
+            'Kontrakte': leg['qty'], 'Typ': leg['pc'], 'Strike': leg['strike'],
+            'Kursdatum': leg['day'], 'Zahlungsfluss': fmt(leg['cash']),
+            'Δ Topf 2': fmt(leg['delta']),
+        } for leg in preview['legs']], hide_index=True, use_container_width=True)
+        individual = [i for i, leg in enumerate(preview['legs'])
+                      if not groups[leg['group']]['is_box']]
+        if individual:
+            st.multiselect(
+                "Einzelne Legs schließen", individual,
+                format_func=_leg_label, default=settings.get('legs', []),
+                placeholder="Zusätzliche Legs auswählen", **_preview_widget('legs'),
+                help="Vollständige Position je Leg. Doppelte Auswahl zählt nur einmal.",
+            )
+    st.caption(
+        "Simulation zum IBKR-Marktwert und Wechselkurs am Stichtag. Für Long-Optionen "
+        "gelten die historischen Kaufkurse. Ohne Geld-Brief-Spanne, neue Gebühren und "
+        "zusätzliche FX-Ergebnisse. Die Steuerlast kann sich ins Folgejahr "
+        "verschieben. Neue Short-Prämien erhöhen den Zufluss erneut. "
+        "Einzelne Legs zu schließen verändert das Risiko. "
+        "Die Simulation bleibt außerhalb der Formularwerte und Exporte."
+    )
+
+
 # ── Renderer: Übersicht ──────────────────────────────────────────────────────
 
 def render_overview():
-    st.markdown('<p class="page-title">Steuerbericht ' + esc(steuerjahr) +
+    title = "Steuervorschau" if preview else "Steuerbericht"
+    st.markdown(f'<p class="page-title">{title} ' + esc(steuerjahr) +
                 '</p>', unsafe_allow_html=True)
     base_curr = d.get('base_currency', 'EUR')
     curr_hint = (
@@ -2643,10 +2797,20 @@ def render_overview():
         f'<div class="meta-row">'
         f'<span>Konto: <strong>{accounts_label}</strong></span>'
         f'<span>Basiswährung: <strong>{esc(base_curr)}</strong> · {esc(curr_hint)}</span>'
-        f'<span>Stand: <strong>{esc(created_at)}</strong></span>'
+        f'<span>Berechnet: <strong>{esc(created_at)}</strong></span>'
         f'</div>',
         unsafe_allow_html=True,
     )
+
+    if preview:
+        _preview_balance()
+        rows = _close_rows() if preview['candidates'] else []
+        if rows:
+            st.markdown(_close_block_html(rows, limit=10), unsafe_allow_html=True)
+        st.button("Auswahl anpassen und gemeinsam rechnen" if rows
+                  else "Annahmen und offene Optionen prüfen",
+                  icon=":material/query_stats:",
+                  on_click=_select_nav, args=('preview',), key="_ui_show_preview")
 
     kap_inv_lines_for_summary = (
         kap_inv_form.get('lines', []) if (has_etf_data and invstg_aktiv) else []
@@ -2680,7 +2844,7 @@ def render_overview():
     else:
         review_items = []
     kap_inv_has_review = any(
-        n.get('target') == 'kap_inv' for n in prueffall_notices
+        ui_model.notice_affects(n, 'kap_inv') for n in prueffall_notices
     )
 
     st.markdown(
@@ -2699,6 +2863,7 @@ def render_overview():
             kap_inv_status_tone="warning" if kap_inv_has_review else "ok",
             review_items=review_items,
             so_rows=summary_so_rows,
+            is_preview=bool(preview),
         ),
         unsafe_allow_html=True,
     )
@@ -2731,8 +2896,12 @@ def render_overview():
         chips.append('<span class="status-chip">KAP-INV vorhanden</span>')
     if has_so_data:
         chips.append('<span class="status-chip">Anlage SO vorhanden</span>')
-    if zuflussprinzip_aktiv and cross_year_details:
-        chips.append('<span class="status-chip">Zuflussprinzip aktiv</span>')
+    if cross_year_details or prior_zufluss_details:
+        if zuflussprinzip_aktiv:
+            chips.append('<span class="status-chip">Zuflussprinzip aktiv</span>')
+        else:
+            chips.append(
+                '<span class="status-chip warning">Zuflussprinzip aus</span>')
     if tageskurs_aktiv:
         chips.append('<span class="status-chip">Tageskurs-Methode aktiv</span>')
     st.markdown(
@@ -2791,38 +2960,41 @@ def render_kap():
         )
         cross_put_explanation = (
             f"Die Kostenbasis-Korrektur ({fmt_de(cross_put_total)} EUR) "
-            "stellt den Einstandskurs auf den Put-Ausübungspreis. Sie "
-            "umfasst die bereits im Assignment-Jahr versteuerte Prämie und "
+            "stellt die Kostenbasis auf den Ausübungspreis. Sie "
+            "umfasst die Prämie, die im Jahr des Optionsverkaufs zählt, und "
             "eine zusätzliche, für KAP-INV nicht übernommene ausländische "
             "Basisreduktion (z. B. ROC)."
             if has_invstg_basis_extra else
-            f"Die Prämie ({fmt_de(cross_put_total)} EUR) wurde bereits im "
-            "Assignment-Jahr versteuert und wird hier vom Aktien-PnL "
-            "abgezogen (Einstandskurs = Strike, nicht Strike minus "
-            "Prämie)."
+            "Die Prämie zählt im Jahr des Optionsverkaufs und ist hier "
+            f"herausgerechnet (Kostenbasis = Strike): {fmt_de(cross_put_total)} "
+            "EUR zum Buchungskurs der Schließung, vor Tageskurs-Korrektur."
         )
         st.markdown(notice_html({
             'class': 'transparenz', 'severity': 'normal',
-            'title': 'Put-Assignment-Korrektur (BMF Rn. 33)',
+            'title': 'Korrektur für Andienungen früherer Jahre (BMF Rn. 26, 33)',
             'body': (
-                f"{len(cross_put_corrections)} Aktienverkäufe stammen aus "
-                f"Put-Assignments früherer Jahre. {cross_put_explanation}"
+                f"{len(cross_put_corrections)} geschlossene Aktienpositionen "
+                "stammen aus Andienungen früherer Jahre (Verkauf angedienter "
+                "Aktien oder Eindeckung eines Shorts aus einem angedienten "
+                f"Call). {cross_put_explanation}"
             ),
             'target': None,
         }, show_target=False), unsafe_allow_html=True)
         with st.expander(
-                f"Details: {len(cross_put_corrections)} Cross-Year "
-                "Put-Korrekturen"):
-            put_table = ("| Symbol | Shares | Strike | Korrektur | Aus Jahr |\n"
-                         "|--------|--------|--------|-----------|----------|\n")
+                f"Details: {len(cross_put_corrections)} Korrekturen für "
+                "Andienungen früherer Jahre"):
+            put_table = ("| Symbol | Option | Shares | Strike | Korrektur | Aus Jahr |\n"
+                         "|--------|--------|--------|--------|-----------|----------|\n")
             for c in cross_put_corrections:
                 put_table += (
-                    f"| {c['symbol']} | {c['shares']} | {c['strike']} | "
+                    f"| {c['symbol']} | "
+                    f"{'Call' if c.get('putCall') == 'C' else 'Put'} | "
+                    f"{c['shares']} | {c['strike']} | "
                     f"{fmt_de(c['correction_eur'])} EUR | "
                     f"{c['assignment_year']} |\n"
                 )
             put_table += (
-                f"| **Gesamt** | | | **{fmt_de(cross_put_total)} EUR** | |\n"
+                f"| **Gesamt** | | | | **{fmt_de(cross_put_total)} EUR** | |\n"
             )
             st.markdown(put_table)
 
@@ -2883,6 +3055,8 @@ def _render_kap_fx_section():
         return
     src_label = {
         'csv': 'IBKR-Bericht', 'xml': 'XML FxTransactions',
+        'ledger': 'FIFO aus den Kontobewegungen',
+        'mixed': 'je Konto verschiedene Quellen',
     }.get(fx_source, 'FIFO-Approximation')
     section_title('Berechneter FX-Anteil der übrigen Konten' if final['fx_incomplete']
                   else f"Fremdwährungs-Gewinne/Verluste ({src_label})")
@@ -2892,7 +3066,6 @@ def _render_kap_fx_section():
         metric_card("FX Netto", fx_total_gain + fx_total_loss, "saldo"),
     ), unsafe_allow_html=True)
 
-    fx_has_neg = d.get('fx_has_negative_balance', False)
     fx_opt_a_meta = d.get('fx_option_a_meta', {}) or {}
     correction_enabled = d.get(
         'fx_margin_correction_enabled',
@@ -2909,9 +3082,6 @@ def _render_kap_fx_section():
         data.get('corrected_net', data.get('net', 0.0))
         for data in fx_results.values()))
     diff_corr_raw = corrected_total - raw_total
-    total_neg_days = max(
-        (data.get('days_negative', 0) for data in fx_results.values()),
-        default=0)
     debt_repayments = fx_opt_a_meta.get('debt_repayments', 0)
     debt_repayment_pnl = fx_opt_a_meta.get('debt_repayment_pnl', 0.0)
     corrected_gain_total = sum(
@@ -2930,22 +3100,13 @@ def _render_kap_fx_section():
     diff_loss = corrected_loss_total - raw_loss_total
 
     if (has_raw_data or has_corrected_data) and (
-            fx_has_neg or debt_repayments or abs(diff_corr_raw) > 0.01
+            debt_repayments or abs(diff_corr_raw) > 0.01
             or abs(diff_gain) > 0.01 or abs(diff_loss) > 0.01):
         comparison_label = ("gegenüber IBKR" if fx_source == 'xml'
                             else "gegenüber dem Rohwert")
         raw_label = ("IBKR-Rohwert vor Saldo-Prüfung" if fx_source == 'xml'
                      else "Rohwert vor Saldo-Prüfung")
         unchanged_label = "IBKR-Wert" if fx_source == 'xml' else "Rohwert"
-        neg_currs = [c for c, dt in fx_results.items()
-                     if dt.get('days_negative', 0) > 0]
-        if len(neg_currs) == 1:
-            curr_label = f"{neg_currs[0]}-Konto"
-        elif neg_currs:
-            curr_label = f"{' / '.join(neg_currs)}-Konten"
-        else:
-            curr_label = "Fremdwährungskonto"
-
         if abs(diff_corr_raw) > 0.005:
             effect_word = "erhöht" if diff_corr_raw > 0 else "reduziert"
             if correction_enabled:
@@ -2972,35 +3133,30 @@ def _render_kap_fx_section():
                 "nicht."
             )
 
+        own_result = 'IBKR-Ergebnis' if fx_source == 'xml' else 'Ergebnis'
         detail_parts = []
         if debt_repayments:
             if correction_enabled:
                 detail_parts.append(
                     f"{debt_repayments} Buchungen haben eine "
                     f"Fremdwährungs-Schuld getilgt statt Guthaben zu "
-                    f"veräußern; ihr IBKR-Ergebnis von "
+                    f"veräußern; ihr {own_result} von "
                     f"{fmt_de(debt_repayment_pnl)} EUR bleibt außen vor."
                 )
             else:
                 detail_parts.append(
                     f"{debt_repayments} Buchungen haben eine "
                     f"Fremdwährungs-Schuld getilgt; bei aktivierter Korrektur "
-                    f"bliebe ihr IBKR-Ergebnis von "
+                    f"bliebe ihr {own_result} von "
                     f"{fmt_de(debt_repayment_pnl)} EUR außen vor."
                 )
-            detail_parts.append(
-                "Abflüsse werden ungekürzt übernommen: IBKR weist bei nur "
-                "teilweise gedeckten Buchungen bereits allein das Ergebnis "
-                "des gedeckten Teils aus."
-            )
+            if fx_source == 'xml':
+                detail_parts.append(
+                    "Abflüsse werden ungekürzt übernommen: IBKR weist bei nur "
+                    "teilweise gedeckten Buchungen bereits allein das Ergebnis "
+                    "des gedeckten Teils aus."
+                )
 
-        situation = (
-            f"An {total_neg_days} Tagen im Steuerjahr war der "
-            "Fremdwährungssaldo negativ. "
-            if total_neg_days else
-            f"IBKR weist {debt_repayments} Buchungen aus, die eine "
-            "Fremdwährungs-Schuld geschlossen haben. "
-        )
         stance = (
             "Deshalb rechnet das Tool Tilgungen einer Fremdwährungs-Schuld "
             "heraus." if correction_enabled else
@@ -3012,7 +3168,8 @@ def _render_kap_fx_section():
             f"Wert mit Saldo-Prüfung: {fmt_de(corrected_total)} EUR."
         )
         body = (
-            f"{situation}Das ist steuerlich Margin-Schuld, kein "
+            "Ein Fremdwährungssaldo war zeitweise negativ. Das ist steuerlich "
+            "Margin-Schuld, kein "
             "Fremdwährungsguthaben (§20 Abs. 2 S. 1 Nr. 7 i.V.m. Abs. 4 S. 1 "
             f"EStG, BMF Rn. 131). {stance} In Topf 2 übernommen: "
             f"{fmt_de(active_total)} EUR. {compare_line} {correction_text} "
@@ -3020,11 +3177,8 @@ def _render_kap_fx_section():
         )
         st.markdown(notice_html({
             'class': 'transparenz', 'severity': 'normal',
-            'title': (
-                f"FX-Saldo-Korrektur: {curr_label} war zeitweise im Minus"
-                if total_neg_days else
-                "FX-Saldo-Korrektur: Fremdwährungs-Schuld getilgt"
-            ) + ("" if correction_enabled else " (deaktiviert)"),
+            'title': "FX-Saldo-Korrektur: Fremdwährungs-Schuld getilgt"
+                     + ("" if correction_enabled else " (deaktiviert)"),
             'body': body, 'target': None,
         }, show_target=False), unsafe_allow_html=True)
 
@@ -3056,43 +3210,28 @@ def _render_kap_fx_section():
             raw_col = "IBKR vor Prüfung" if fx_source == 'xml' else "Vor Prüfung"
             fx_table = (
                 f"| Währung | Steuerlich verwendet | Nach Saldo-Prüfung | "
-                f"{raw_col} | Korrektur | Minustage | IBKR-MTM |\n"
-                "|---------|----------:|-----------:|---------:|----------:|"
-                "----------:|----:|\n")
+                f"{raw_col} | Korrektur |\n"
+                "|---------|----------:|-----------:|---------:|----------:|\n")
             for curr, data in sorted(fx_results.items()):
-                mtm_val = fx_mtm.get(curr)
-                mtm_str = f"{fmt_de(mtm_val)}" if mtm_val is not None else "-"
                 used_net = data.get('net', 0)
                 corr_net = data.get('corrected_net', used_net)
                 raw_net = data.get('raw_net', corr_net)
                 fx_table += (
                     f"| {curr} | {fmt_de(used_net)} | {fmt_de(corr_net)} | "
-                    f"{fmt_de(raw_net)} | {fmt_de(corr_net - raw_net)} | "
-                    f"{data.get('days_negative', 0)} | {mtm_str} |\n")
+                    f"{fmt_de(raw_net)} | {fmt_de(corr_net - raw_net)} |\n")
         else:
             fx_table = (
-                "| Währung | Gewinn | Verlust | Netto | MTM (Vergleich) |\n"
-                "|---------|--------|---------|-------|----------------|\n")
+                "| Währung | Gewinn | Verlust | Netto |\n"
+                "|---------|--------|---------|-------|\n")
             for curr, data in sorted(fx_results.items()):
-                mtm_val = fx_mtm.get(curr)
-                mtm_str = (f"{fmt_de(mtm_val)} EUR"
-                           if mtm_val is not None else "-")
                 fx_table += (
                     f"| {curr} | {fmt_de(data['gain'])} | "
-                    f"{fmt_de(data['loss'])} | {fmt_de(data['net'])} | "
-                    f"{mtm_str} |\n")
+                    f"{fmt_de(data['loss'])} | {fmt_de(data['net'])} |\n")
         st.markdown(fx_table)
         st.caption(
             "Alle Werte in EUR. 'Steuerlich verwendet' folgt dem gewählten "
-            "Saldo-Modus; 'Korrektur' ist die Differenz zum IBKR-Rohwert. "
-            "Minustage zeigen Tage mit Fremdwährungsschuld. IBKR-MTM dient "
-            "nur als Plausibilitätsreferenz."
+            "Saldo-Modus; 'Korrektur' ist die Differenz zum Rohwert."
         )
-        fx_tgl = d.get('fx_translation', 0)
-        if fx_tgl != 0:
-            st.markdown(
-                f"**IBKR Referenz (fxTranslationGainLoss):** "
-                f"{fmt_de(fx_tgl)} EUR")
         if fx_source in ('csv', 'xml'):
             src_name = ("IBKR Standard-Bericht" if fx_source == 'csv'
                         else "XML FxTransactions")
@@ -3108,6 +3247,18 @@ def _render_kap_fx_section():
                 + (" Einzelne Schuldtilgungen sind im CSV nicht erkennbar."
                    if fx_source == 'csv' else "")
             )
+        elif fx_source == 'ledger':
+            st.success(
+                "Eigene FIFO aus den Kontobewegungen (Statement of Funds) mit "
+                "denselben Tageskursen wie bei den Wertpapieren, bei einem Umtausch gegen Euro mit dem "
+                "Ausführungskurs. IBKRs FxTransactions werden bei diesem Konto "
+                "nicht verwendet, weil sie in US-Dollar rechnen."
+            )
+        elif fx_source == 'mixed':
+            st.info("Die Konten haben verschiedene Quellen für das "
+                    "Währungsergebnis: IBKRs FxTransactions, den "
+                    "IBKR-Standardbericht oder eine eigene FIFO aus den "
+                    "Kontobewegungen.")
         else:
             no_xml_fx = not d.get('xml_has_fx_data', True)
             fx_prior = d.get('fx_has_prior_data', False)
@@ -3150,8 +3301,10 @@ def _render_kap_sonderprodukte():
         for isin, info in sorted(no_invstg_summary.items(),
                                  key=lambda x: x[1].get('ticker', '')):
             realized = info.get('gain', 0) + info.get('loss', 0)
+            ticker_cell = esc(info.get('ticker', isin)) + (
+                " (manuell)" if info.get('manual') else "")
             special_table += (
-                f"| {info.get('ticker', isin)} | {isin} | "
+                f"| {ticker_cell} | {isin} | "
                 f"{fmt_de(realized)} | {fmt_de(info.get('tageskurs', 0))} | "
                 f"{fmt_de(info.get('div', 0))} | "
                 f"{fmt_de(info.get('wht_reported', 0))} | "
@@ -3249,8 +3402,8 @@ def _render_etf_confirmation_widgets():
     ueberleben Bestaetigungen jeden Bereichswechsel (Streamlit loescht den
     State nicht gerenderter Widgets).
     """
-    raw_kap_inv = d.get('kap_inv', {}) or {}
-    etf_unknown = raw_kap_inv.get('etf_unknown_isins', []) or []
+    # Aus dem unveränderten Report: Bestätigte Fonds bleiben änderbar.
+    etf_unknown = _payload['merged']['kap_inv']['etf_unknown_isins']
     if not etf_unknown:
         return
     st.markdown(notice_html({
@@ -3263,7 +3416,12 @@ def _render_etf_confirmation_widgets():
             "KAP-INV-Formularzeile. Fondsart wählen und ausdrücklich "
             "bestätigen: Aktienfonds (mind. 51% Aktienquote, 30% TFS), "
             "Mischfonds (mind. 25%, 15% TFS), Immobilienfonds (60% TFS), "
-            "Auslands-Immobilienfonds (80% TFS)."
+            "Auslands-Immobilienfonds (80% TFS). Ist ein Produkt gar kein "
+            "Investmentfonds, etwa ein ETC oder ETN als "
+            "Schuldverschreibung, es nicht hier bestätigen, sondern im "
+            "Bereich Prüffälle zuordnen: ohne physische Deckung oder ohne "
+            "Lieferanspruch als Kein Investmentfonds, physisch hinterlegt "
+            "mit Lieferanspruch ggf. als Anlage SO."
         ),
         'target': None,
     }, show_target=False), unsafe_allow_html=True)
@@ -3438,19 +3596,8 @@ def render_kap_inv():
         for info in etf_by_isin.values()
     )
     if has_wht_activity:
-        compare_pools = []
-        for pool in per_account_wht_pools or [etf_by_isin]:
-            pool_copy = copy.deepcopy(pool)
-            for isin, entry in pool_copy.items():
-                merged_entry = etf_by_isin.get(isin)
-                if merged_entry:
-                    entry['tfs_rate'] = merged_entry.get(
-                        'tfs_rate', entry.get('tfs_rate'))
-                    entry['classification'] = merged_entry.get(
-                        'classification', entry.get('classification'))
-            compare_pools.append(pool_copy)
         mode_compare = calculate_tax_report.compare_kap_inv_wht_modes(
-            compare_pools)
+            [r['kap_inv']['etf_by_isin'] for r in reports])
         wht_mode_diff = mode_compare['difference_eur']
         compare_table = (
             "| Fonds-QSt in Zeile 41 | Betrag |\n"
@@ -3507,7 +3654,7 @@ def render_kap_inv():
             wht_metric_html,
         ), unsafe_allow_html=True)
 
-    wht_review_items = vm['wht_review_items'] or []
+    wht_review_items = kap_inv['wht_review_items']
     if dba_wht_beta_enabled and wht_review_items:
         unverified_sum = sum(
             e.get('creditable_tax_eur', 0) for e in wht_review_items
@@ -3701,23 +3848,89 @@ def render_anlage_so():
 
 # ── Renderer: Prüffälle ──────────────────────────────────────────────────────
 
+def _override_product_label(isin):
+    """Anzeigename fuer die manuellen Zuordnungen: Katalog, sonst Symbol und
+    Bezeichnung aus dem Export, sonst die ISIN."""
+    info = get_etf_info(isin)
+    if info:
+        name = info.get('name', '')
+        return (f"{info['ticker']} - {name} ({isin})" if name
+                else f"{info['ticker']} ({isin})")
+    for row in d.get('trade_details', []) or []:
+        # Nur Wertpapierzeilen: Stillhalter-Zeilen tragen die ISIN des
+        # Basiswerts, aber Optionssymbol und Prämientext.
+        if (row.get('assetCategory') == 'STK'
+                and (row.get('isin') or '').strip() == isin
+                and row.get('symbol')):
+            desc = row.get('description', '')
+            return (f"{row['symbol']} - {desc} ({isin})" if desc
+                    else f"{row['symbol']} ({isin})")
+    fb = (etf_by_isin.get(isin) or anlage_so.get('by_isin', {}).get(isin)
+          or no_invstg_summary.get(isin) or {})
+    ticker = fb.get('ticker', isin[:12])
+    name = fb.get('name', '')
+    return f"{ticker} - {name} ({isin})" if name else f"{ticker} ({isin})"
+
+
+def _render_no_invstg_override_picker():
+    """Manuelle Zuordnung "Kein Investmentfonds" fuer nicht katalogisierte
+    Produkte (ETC/ETN als Schuldverschreibung ohne Lieferanspruch). Wirkt im
+    Compute-Schritt wie die Katalogklasse no_invstg: Anlage KAP, Topf 2."""
+    all_traded_etf_isins = d.get('all_traded_etf_isins', [])
+    so_selected = set(_dom.get('anlage_so_overrides', []))
+    selectable = sorted(
+        isin for isin in all_traded_etf_isins
+        if isin
+        # Nur nicht katalogisierte Produkte: belegte Katalogzuordnungen
+        # gehen vor. Eine Anlage-SO-Auswahl schliesst diese aus.
+        and get_classification(isin) is None
+        and isin not in so_selected
+    )
+    cleaned = [i for i in _dom.get('no_invstg_overrides', [])
+               if i in selectable]
+    if cleaned != list(_dom.get('no_invstg_overrides', [])):
+        _dom['no_invstg_overrides'] = cleaned
+    if not selectable:
+        return
+
+    section_title("Kein Investmentfonds · manuelle Zuordnung")
+    st.caption(
+        "Für Produkte, die IBKR als ETF führt, die aber kein "
+        "Investmentfonds sind: ETCs und ETNs, die als Schuldverschreibung "
+        "ausgegeben sind und nicht physisch gedeckt sind oder keinen "
+        "Lieferanspruch verbriefen, etwa swapbasierte Rohstoff-ETCs. "
+        "Ausgewählte Produkte werden aus KAP-INV entfernt und in Anlage "
+        "KAP, Topf 2 berechnet (Ergebnis in Zeile 19, darin enthaltene "
+        "Verluste zusätzlich in Zeile 22, keine Teilfreistellung). Nicht "
+        "für US-Personengesellschaften (LP) verwenden. ETCs, deren "
+        "Emittent das Kapital nahezu vollständig in den hinterlegten "
+        "Rohstoff anlegt und nur Lieferung oder Auszahlung des "
+        "Verkaufserlöses schuldet, gehören ggf. in Anlage SO (Auswahl "
+        "unten). Die Auswahl ändert die Berechnung und löst einen Neulauf "
+        "aus."
+    )
+    nv_key = f"_ui_nv_overrides_{_dataset_id[:12]}"
+
+    def _sync_nv():
+        _dom['no_invstg_overrides'] = list(st.session_state[nv_key])
+
+    st.multiselect(
+        "Produkte als Kein Investmentfonds (Anlage KAP, Topf 2) behandeln",
+        options=selectable,
+        default=cleaned,
+        format_func=_override_product_label,
+        key=nv_key,
+        on_change=_sync_nv,
+        placeholder="Produkte auswählen",
+    )
+
+
 def _render_so_override_picker():
     """Manuelle Anlage-SO-Zuordnung (Issue #51). Lebt bewusst im immer
     sichtbaren Prueffall-Bereich: ohne bestehendes SO-Ergebnis waere der
     Anlage-SO-Bereich sonst nie erreichbar."""
     all_traded_etf_isins = d.get('all_traded_etf_isins', [])
-    so_lookup = anlage_so.get('by_isin', {})
-
-    def _so_label(isin):
-        info = get_etf_info(isin)
-        if info:
-            name = info.get('name', '')
-            return (f"{info['ticker']} - {name} ({isin})" if name
-                    else f"{info['ticker']} ({isin})")
-        fb = etf_by_isin.get(isin) or so_lookup.get(isin) or {}
-        ticker = fb.get('ticker', isin[:12])
-        name = fb.get('name', '')
-        return f"{ticker} - {name} ({isin})" if name else f"{ticker} ({isin})"
+    nv_selected = set(_dom.get('no_invstg_overrides', []))
 
     selectable = sorted(
         isin for isin in all_traded_etf_isins
@@ -3726,6 +3939,10 @@ def _render_so_override_picker():
         # Nur ETCs (no_invstg) und unklassifizierte ETFs: InvStG-Fonds
         # gehoeren nach §20 EStG, nicht §23 EStG.
         and get_classification(isin) in ('no_invstg', None)
+        # Bereits als Kein Investmentfonds (Topf 2) zugeordnet: dort abwaehlen.
+        and isin not in nv_selected
+        # Produktbelegt ohne Lieferanspruch (z.B. BRNT/AIGI): kein SO-Kandidat.
+        and isin not in PRODUCT_CLASSIFICATION_EVIDENCE
     )
     # Overrides bereinigen, deren ISIN im aktuellen Datensatz fehlt.
     cleaned = [i for i in _dom.get('anlage_so_overrides', [])
@@ -3740,8 +3957,12 @@ def _render_so_override_picker():
         "Nur für physische Edelmetall-ETCs mit Lieferanspruch (BFH VIII R "
         "35/14, VIII R 4/15). Ausgewählte Produkte werden aus KAP-INV "
         "entfernt und auf Anlage SO (§23 EStG) mit 1-Jahres-Frist "
-        "berechnet. Die Auswahl ändert die Berechnung und löst einen "
-        "Neulauf aus."
+        "berechnet. Voraussetzung nach BMF-Schreiben vom 14.05.2025 Rn. 57: "
+        "Der Emittent muss das Kapital nahezu vollständig in den Rohstoff "
+        "anlegen und schuldet nur dessen Lieferung oder den Erlös aus "
+        "dessen Verkauf. Swapbasierte oder nicht physisch gedeckte ETCs "
+        "gehören nicht hierher, sondern zu Kein Investmentfonds (oben). "
+        "Die Auswahl ändert die Berechnung und löst einen Neulauf aus."
     )
     so_key = f"_ui_so_overrides_{_dataset_id[:12]}"
 
@@ -3752,7 +3973,7 @@ def _render_so_override_picker():
         "Produkte als Anlage SO (§23 EStG) behandeln",
         options=selectable,
         default=cleaned,
-        format_func=_so_label,
+        format_func=_override_product_label,
         key=so_key,
         on_change=_sync_so,
         placeholder="Produkte auswählen",
@@ -4032,6 +4253,7 @@ def render_prueffaelle():
 
     _render_acquisition_editor()
     _render_partnership_details()
+    _render_no_invstg_override_picker()
     _render_so_override_picker()
 
 
@@ -4047,17 +4269,12 @@ def _render_transparency_details():
     if occ_rename_matches:
         split_count = sum(
             m.get('match_type') == 'split' for m in occ_rename_matches)
-        adjustment_count = sum(
-            m.get('match_type') == 'contract_adjustment'
-            for m in occ_rename_matches)
-        rename_count = len(occ_rename_matches) - split_count - adjustment_count
+        adjustment_count = len(occ_rename_matches) - split_count
         action_parts = []
         if split_count:
             action_parts.append(f"{split_count} Split-Zuordnung(en)")
         if adjustment_count:
             action_parts.append(f"{adjustment_count} Kontraktanpassung(en)")
-        if rename_count:
-            action_parts.append(f"{rename_count} Serien-Umbenennung(en)")
         with st.expander(
                 f"Kapitalmaßnahmen · {' und '.join(action_parts)}",
                 expanded=False):
@@ -4194,7 +4411,7 @@ def _render_transparency_details():
                     f"| {esc(str(item.get('underlying', '')))} | "
                     f"{esc(str(item.get('assignment_date', ''))[:10])} | "
                     f"{float(item.get('leftover_shares') or 0):g} | "
-                    f"{fmt_de(float(item.get('leftover_raw') or 0))} | "
+                    f"{fmt_leftover(item)} | "
                     f"{esc(calculate_tax_report.get_stillhalter_review_reason_label(item.get('reason')))} |\n")
             st.markdown(drop_table)
 
@@ -4243,7 +4460,8 @@ def _render_transparency_details():
 
 
 def _render_stillhalter_zufluss():
-    if not (cross_year_details or zufluss_details or prior_zufluss_details):
+    if not (cross_year_details or zufluss_details or prior_zufluss_details
+            or transfer_zufluss_details):
         return
     section_title("Stillhalter & Zuflussprinzip")
     st.caption(
@@ -4251,27 +4469,44 @@ def _render_stillhalter_zufluss():
         "Positionen sind zur Prüfung eingeklappt."
     )
     summary_cards = []
-    if zuflussprinzip_aktiv and cross_year_details:
+    if cross_year_details and zuflussprinzip_aktiv:
         summary_cards.append(metric_card(
-            "Vorjahres-Prämien herausgerechnet", -cross_year_premium, "info"))
+            "Vorjahres-Andienungen herausgerechnet", -cross_year_premium, "info"))
+    elif cross_year_details:
+        summary_cards.append(metric_card(
+            "Vorjahres-Andienungen nicht herausgerechnet",
+            cross_year_premium, "info"))
     if zufluss_details:
         summary_cards.append(metric_card(
             "Offene Stillhalter · Zufluss", zufluss_premium, "info"))
-    if prior_zufluss_details:
+    if prior_zufluss_details and zuflussprinzip_aktiv:
         summary_cards.append(metric_card(
             "Vorjahres-Glattstellungen korrigiert",
             -prior_zufluss_correction, "info"))
+    elif prior_zufluss_details:
+        summary_cards.append(metric_card(
+            "Vorjahres-Glattstellungen nicht korrigiert",
+            prior_zufluss_correction, "info"))
+    if transfer_zufluss_details:
+        summary_cards.append(metric_card(
+            "Übertragene Shorts korrigiert",
+            -transfer_premium_correction, "info"))
     if summary_cards:
         st.markdown(metric_grid(*summary_cards), unsafe_allow_html=True)
 
-    if zuflussprinzip_aktiv and cross_year_details:
+    if cross_year_details:
         with st.expander(
-                f"Vorjahres-Prämien · {len(cross_year_details)} Position(en)",
+                f"Vorjahres-Andienungen · {len(cross_year_details)} Position(en)",
                 expanded=False):
             st.caption(
                 "Diese Prämien gehören in die Steuererklärung des "
                 "jeweiligen Vorjahres und wurden aus dem aktuellen "
                 "Steuerjahr herausgerechnet."
+                if zuflussprinzip_aktiv else
+                "Zuflussprinzip ausgeschaltet: Diese Prämien aus "
+                "Vorjahres-Verkäufen bleiben im Ergebnis des Steuerjahres. "
+                "Mit Zuflussprinzip würden sie herausgerechnet, weil sie ins "
+                "Verkaufsjahr gehören."
             )
             detail_table = (
                 "| Symbol | Strike | Verkauf (Zufluss) | Assignment | "
@@ -4284,18 +4519,6 @@ def _render_stillhalter_zufluss():
                     f"{det['orig_sell_date']} | {det['assignment_date']} | "
                     f"{fmt_de(det['premium_eur'])} |\n")
             st.markdown(detail_table)
-            st.markdown("**Zusammenfassung nach Zuflussjahr:**")
-            year_table = ("| Steuerjahr | Prämien-Summe (EUR) | Hinweis |\n"
-                          "|:----------:|--------------------:|--------|\n")
-            for year in sorted(cross_year_by_year):
-                year_table += (
-                    f"| {year} | {fmt_de(cross_year_by_year[year])} | "
-                    f"In Steuererklärung {year} eintragen |\n")
-            st.markdown(year_table)
-            st.info(
-                f"Zeile 19 wurde im aktuellen Jahr um "
-                f"{fmt_de(cross_year_premium)} EUR reduziert."
-            )
 
     if zufluss_details:
         with st.expander(
@@ -4308,48 +4531,128 @@ def _render_stillhalter_zufluss():
             zt = ("| Symbol | Verkaufsdatum | Stk. | Prämie (EUR) |\n"
                   "|--------|--------------|-----:|-------------:|\n")
             for det in zufluss_details:
+                moved = (
+                    f" (davon {det['transferred_quantity']:g} an "
+                    f"{esc(det.get('transferred_to') or '?')} übertragen)"
+                    if det.get('transferred_quantity') else "")
                 zt += (
-                    f"| {det['symbol']} | {det['sell_date'][:10]} | "
-                    f"{det['quantity']} | {fmt_de(det['premium_eur'])} |\n")
+                    f"| {esc(det['symbol'])} | {det['sell_date'][:10]} | "
+                    f"{det['quantity']}{moved} | {fmt_de(det['premium_eur'])} |\n")
             st.markdown(zt)
 
     if prior_zufluss_details:
         with st.expander(
-                f"Vorjahres-Glattstellungen · {len(prior_zufluss_details)} Korrektur(en)",
+                f"Vorjahres-Glattstellungen · {len(prior_zufluss_details)} "
+                + ("Korrektur(en)" if zuflussprinzip_aktiv else "Position(en)"),
+                expanded=False):
+            if zuflussprinzip_aktiv:
+                st.caption(
+                    f"{fmt_de(prior_zufluss_correction)} EUR waren bereits im "
+                    "Verkaufsjahr steuerpflichtig und wurden vom aktuellen PnL "
+                    "abgezogen."
+                )
+                pt = ("| Symbol | Verkaufsjahr | Stk. | Korrektur (EUR) |\n"
+                      "|--------|:-----------:|-----:|----------------:|\n")
+                sign = "-"
+            else:
+                st.caption(
+                    f"Zuflussprinzip ausgeschaltet: "
+                    f"{fmt_de(prior_zufluss_correction)} EUR Prämien aus "
+                    "Vorjahres-Verkäufen bleiben im Ergebnis des Steuerjahres. "
+                    "Mit Zuflussprinzip würden sie abgezogen, weil sie ins "
+                    "Verkaufsjahr gehören."
+                )
+                pt = ("| Symbol | Verkaufsjahr | Stk. | Prämie (EUR) |\n"
+                      "|--------|:-----------:|-----:|-------------:|\n")
+                sign = ""
+            for det in prior_zufluss_details:
+                evidence = (' (laut Closed Lot)' if det.get('from_closed_lot')
+                            else '')
+                pt += (
+                    f"| {esc(det['symbol'])} | {det['sell_year']}{evidence} | "
+                    f"{det['quantity']} | {sign}{fmt_de(det['premium_eur'])} |\n")
+            st.markdown(pt)
+
+    # Beide Vorjahres-Quellen nach Verkaufsjahr; die Summe entspricht genau
+    # dem, was final aus dem Steuerjahr herausnimmt.
+    prior_removed = cross_year_premium + max(prior_zufluss_correction, 0)
+    if zuflussprinzip_aktiv and cross_year_by_year and abs(prior_removed) > 0.005:
+        with st.expander("Vorjahres-Prämien nach Verkaufsjahr", expanded=False):
+            st.caption(
+                "Andienungen und Glattstellungen zusammen; diese Prämien "
+                "gehören in die Erklärung des jeweiligen Verkaufsjahres.")
+            year_table = ("| Verkaufsjahr | Prämien-Summe (EUR) | Hinweis |\n"
+                          "|:------------:|--------------------:|--------|\n")
+            for year in sorted(cross_year_by_year):
+                year_table += (
+                    f"| {year} | {fmt_de(cross_year_by_year[year])} | "
+                    f"Gehört in die Erklärung {year}; mit Zuflussprinzip "
+                    "dort bereits enthalten |\n")
+            st.markdown(year_table)
+            st.info(
+                f"Zeile 19 enthält im aktuellen Jahr {fmt_de(prior_removed)} EUR "
+                "Vorjahres-Prämien weniger.")
+
+    if transfer_zufluss_details:
+        with st.expander(
+                f"Übertragene Shorts · {len(transfer_zufluss_details)} Korrektur(en)",
                 expanded=False):
             st.caption(
-                f"{fmt_de(prior_zufluss_correction)} EUR waren bereits im "
-                "Verkaufsjahr steuerpflichtig und wurden vom aktuellen PnL "
-                "abgezogen."
+                "IBKRs Ergebnis der Glattstellung enthält über die fortgeführte "
+                "Kostenbasis die Prämie, die beim abgebenden Konto zugeflossen "
+                f"ist. Sie wurde abgezogen, zum Kurs der Glattstellung "
+                f"{fmt_de(transfer_premium_correction)} EUR; es zählt nur der "
+                "Rückkaufpreis."
             )
-            pt = ("| Symbol | Verkaufsjahr | Stk. | Korrektur (EUR) |\n"
-                  "|--------|:-----------:|-----:|----------------:|\n")
-            for det in prior_zufluss_details:
-                pt += (
-                    f"| {det['symbol']} | {det['sell_year']} | "
+            tt = ("| Symbol | Abgebendes Konto | Eröffnung | Übertrag | Stk. | "
+                  "Korrektur (EUR) |\n"
+                  "|--------|------------------|-----------|----------|-----:|"
+                  "----------------:|\n")
+            for det in transfer_zufluss_details:
+                opened = det['sell_date'][:10] + (
+                    ' (geschätzt)' if det.get('open_estimated') else '')
+                tt += (
+                    f"| {esc(det['symbol'])} | {esc(det.get('from_account') or '?')} | "
+                    f"{opened} | {det.get('transfer_date', '')} | "
                     f"{det['quantity']} | -{fmt_de(det['premium_eur'])} |\n")
-            st.markdown(pt)
+            st.markdown(tt)
 
 
 def _render_toggle_explainers():
     """Rechtsgrundlagen und Wirkung der aktiven Methoden."""
     method_blocks = []
-    if cross_year_details or zufluss_details or prior_zufluss_details:
+    if (cross_year_details or zufluss_details or prior_zufluss_details
+            or transfer_zufluss_details):
         zufluss_parts = []
         if cross_year_details:
             zufluss_parts.append(
                 f"{len(cross_year_details)} Assignment-Prämienanteil(e) aus "
-                f"Vorjahren ({fmt_de(cross_year_premium)} EUR)")
+                f"Vorjahren ({fmt_de(cross_year_premium)} EUR, "
+                + ("herausgerechnet)" if zuflussprinzip_aktiv
+                   else "bleiben bei ausgeschaltetem Zuflussprinzip im "
+                        "Steuerjahr)"))
         if zufluss_details:
             zufluss_parts.append(
                 f"{len(zufluss_details)} offene Stillhalter-Position(en) mit "
                 f"Zufluss im Steuerjahr ({fmt_de(zufluss_premium)} EUR, "
                 "bereits enthalten)")
-        if prior_zufluss_details:
+        if prior_zufluss_details and zuflussprinzip_aktiv:
             zufluss_parts.append(
                 f"{len(prior_zufluss_details)} Vorjahres-Prämie(n) aus "
                 f"Glattstellungen korrigiert "
                 f"(-{fmt_de(prior_zufluss_correction)} EUR, bereits "
+                "enthalten)")
+        elif prior_zufluss_details:
+            zufluss_parts.append(
+                f"{len(prior_zufluss_details)} Vorjahres-Prämie(n) aus "
+                "Glattstellungen nicht korrigiert "
+                f"({fmt_de(prior_zufluss_correction)} EUR bleiben bei "
+                "ausgeschaltetem Zuflussprinzip im Steuerjahr)")
+        if transfer_zufluss_details:
+            zufluss_parts.append(
+                f"{len(transfer_zufluss_details)} Glattstellung(en) übertragener "
+                "Shorts, Prämie beim abgebenden Konto zugeflossen "
+                f"(-{fmt_de(transfer_premium_correction)} EUR, bereits "
                 "enthalten)")
         method_blocks.append((
             "Zuflussprinzip",
@@ -4421,7 +4724,19 @@ def _render_catalogs():
     )
     traded_product_isins = d.get('all_traded_etf_isins', []) or []
     if traded_product_isins:
-        report_catalog_rows = get_classification_catalog(traded_product_isins)
+        # Rangfolge wie in der Engine: Anlage SO vor Kein Investmentfonds.
+        manual_classifications = {
+            isin: 'no_invstg'
+            for isin in d.get('no_invstg_overrides_applied', []) or []
+        }
+        manual_classifications.update({
+            isin: 'anlage_so'
+            for isin in d.get('anlage_so_overrides_applied', []) or []
+        })
+        report_catalog_rows = get_classification_catalog(
+            traded_product_isins,
+            manual_classifications=manual_classifications,
+        )
         report_kap_inv_count = sum(
             row.get('tax_route') == 'Anlage KAP-INV'
             for row in report_catalog_rows)
@@ -4434,7 +4749,8 @@ def _render_catalogs():
             f"Davon laufen {report_kap_inv_count} über Anlage KAP-INV "
             f"und {len(report_catalog_rows) - report_kap_inv_count} "
             "über einen anderen Steuerpfad. Unbekannte ISINs bleiben "
-            "ausdrücklich unklassifiziert."
+            "ausdrücklich unklassifiziert, solange sie nicht im Bereich "
+            "Prüffälle manuell zugeordnet sind."
         )
         render_classification_catalog(
             report_catalog_rows,
@@ -4702,7 +5018,9 @@ Beim Halten von Fremdwährungsguthaben (z.B. USD) auf einem verzinslichen Konto 
 - **FIFO-Methode**: die zuerst erworbenen Beträge werden zuerst veräußert
 - **Rechtsgrundlage**: §20 Abs. 2 S. 1 Nr. 7 EStG, Anlage KAP, Topf 2
 
-**Datenquellen:** Enthält die Flex Query `<FxTransactions>`, verwendet das Tool IBKRs FIFO-Ergebnis pro Buchung und kann Schuldtilgungen einzeln prüfen. Bei EUR-Basiskonten dient andernfalls ein hochgeladener IBKR-Standardbericht als aggregierter FIFO-Rohwert (CSV-Upload beim Start oder über "Daten ändern" in der Sidebar; nur bei einem einzelnen Konto aktiv); einzelne Schuldtilgungen sind darin nicht erkennbar. Fehlen beide Quellen, rechnet das Tool bei EUR-Basiskonten selbst eine FIFO-Näherung aus den Kontobewegungen. Vorjahres-XMLs vervollständigen dabei die Lot-Historie, beseitigen aber nicht die Kursnäherung. Ohne Vorjahres-XMLs wird zusätzlich der Jahresanfangsbestand vereinfachend zum 01.01.-Kurs angesetzt. Für USD-Basiskonten ist ohne `<FxTransactions>` weder der CSV- noch der FIFO-Fallback verfügbar.
+**Datenquellen:** Bei EUR-Basiskonten gilt: Enthält die Flex Query `<FxTransactions>`, verwendet das Tool IBKRs FIFO-Ergebnis pro Buchung und kann Schuldtilgungen einzeln prüfen. Bei EUR-Basiskonten dient andernfalls ein hochgeladener IBKR-Standardbericht als aggregierter FIFO-Rohwert (CSV-Upload beim Start oder über "Daten ändern" in der Sidebar; nur bei einem einzelnen Konto aktiv); einzelne Schuldtilgungen sind darin nicht erkennbar. Fehlen beide Quellen, rechnet das Tool bei EUR-Basiskonten selbst eine FIFO-Näherung aus den Kontobewegungen. Vorjahres-XMLs vervollständigen dabei die Lot-Historie, beseitigen aber nicht die Kursnäherung. Ohne Vorjahres-XMLs wird zusätzlich der Jahresanfangsbestand vereinfachend zum 01.01.-Kurs angesetzt. Bei USD-Basiskonten, und bei manchen EUR-Konten nach einem Wechsel der Kontowährung, misst IBKR Währungsergebnisse in US-Dollar; als Fremdwährung gilt dort zum Beispiel der Euro. Das passt nicht zur deutschen Sicht, die das Guthaben in Euro bewertet. Die App übernimmt diese Werte nicht, sondern rechnet selbst eine FIFO in Euro über alle Kontobewegungen je Währung (Statement of Funds) mit denselben Tageskursen wie bei den Wertpapieren (Kurs des Handelstags); bei einem Umtausch gegen Euro zählt der Ausführungskurs. Guthaben, dessen Anschaffung in keinem geladenen Export steht, wird mit dem Kurs am Beginn des ersten lückenlosen Zeitraums angesetzt und als Prüffall gemeldet. Fehlen die Kontobewegungen, gilt der FX-Teil des Kontos als nicht ermittelt; Topf 2, Zeile 19 und Zeile 22 sind dann vorläufig.
+
+**Zur Einordnung:** Dass auch der Kauf von Wertpapieren mit Fremdwährung die Fremdwährung veräußert, entspricht dem BFH-Urteil vom 21.01.2014, IX R 11/13 (zu § 23 EStG a.F.). Die Zuordnung zu §20 EStG folgt BMF Rn. 131 und setzt ein verzinsliches Guthaben voraus; bei einem unverzinslichen wäre es § 23 EStG (Anlage SO). Ob die bloße Rückzahlung eines Fremdwährungsguthabens ohne Umtausch steuerbar ist, ist umstritten: Fachveröffentlichungen berichten von einem Beschluss des FG Rheinland-Pfalz im Eilverfahren (08.10.2025, 4 V 1436/25), der bei US-Dollar-Festgeld ernstliche Zweifel sieht.
 
 ---
 
@@ -4789,15 +5107,19 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 
 | XML-Sektion | Inhalt | Filter |
 |---|---|---|
-| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid` und bei Optionen `underlyingSymbol`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur und Zuordnung von Put-Andienungen zu späteren Verkäufen) |
-| `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Bei einer einzelnen XML-Datei vollständig übernommen; Split-/Quartals-XMLs werden bereits beim Merge dedupliziert. Die Berechnung dedupliziert anschließend nochmals defensiv (Schritt 2) |
-| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `totalRealizedPnl` | Fallback für fehlende Trades (z.B. T-Bill Maturity) |
-| `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION` |
-| `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis |
-| `<AccountInformation>` | Basiswährung (`currency`), Kontotyp | Einzelner Eintrag; fehlt die Sektion, wird die Basiswährung aus den Kontostandszeilen der Buchungen abgeleitet, sonst bricht die Verarbeitung mit einer Fehlermeldung ab |
-| `<FlexStatement>` | Berichtszeitraum → Steuerjahr aus `toDate` | Automatisch erkannt, auch ohne `<AccountInformation>` |
+| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts) |
+| `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Vollständig übernommen; die Berechnung zählt jede Buchung einmal (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
+| `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
+| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
+| `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION`; rechnet IBKR dort in US-Dollar, nur Währungsprüfung, kein Steuerwert |
+| `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |
+| `<ConversionRates>` | IBKR-Tageskurse je Währung (Flex Query: General Configuration, „Include Currency Rates?“) | Kursquelle der Tageskurs-Methode, auch für andere hochgeladene Konten derselben Basiswährung; bei USD-Basis Ergänzung der USD/EUR-Kurse |
+| `<Transfers>` | Depotüberträge zwischen Konten (Transfer und TransferLot). Felder: `conid`, `quantity`, `direction`, `account`, `cost`, `openDateTime` | Nur Optionen → transfers.csv; belegt übertragene Positionen für Zufluss, Glattstellung und Steuervorschau. Fehlt die Sektion, erscheint der Rückkauf eines im Steuerjahr eröffneten und übertragenen Shorts als Glattstellung ohne Eröffnungs-Verkauf |
+| `<OpenPositions>` | Offene Positionen am Stichtag (Summary und Lot) | Nur Optionen, nur für die Steuervorschau eines Teiljahres; fließen in keine Formularzeile und keinen Export |
+| `<AccountInformation>` | Basiswährung (`currency`), Kontotyp, Eröffnungs-, Einzahlungs- und Schließungsdatum | Einzelner Eintrag; fehlt die Sektion, wird die Basiswährung aus den Kontostandszeilen der Buchungen abgeleitet, sonst bricht die Verarbeitung mit einer Fehlermeldung ab. Die Kontodaten begrenzen den Zeitraum, den ein Teiljahr abdecken muss |
+| `<FlexStatement>` | Berichtszeitraum → Steuerjahr aus `toDate` | Automatisch erkannt, auch ohne `<AccountInformation>`. Ein Zeitraum über zwei Kalenderjahre wird nur angenommen, wenn vor dem letzten Jahr nichts gebucht ist, sonst je Kalenderjahr eine eigene XML. Endet der Export vor dem 31.12. oder fehlen Zeiträume, gilt das Jahr als Teiljahr (Steuervorschau, vorläufige Exporte) |
 
-**Multi-XML (Vorjahre):** Trades aus allen XMLs werden in eine gemeinsame `trades.csv` zusammengeführt (für Stillhalter-Matching über Jahresgrenzen). Kapitalmaßnahmen aus Vorjahres-XMLs werden ebenfalls übernommen, damit ein Split nach einer Vorjahres-Andienung erkannt wird; fehlt die Sektion in einem Vorjahres-XML, gilt sie für den Hinweis als fehlend. FX-Kontobewegungen werden chronologisch gemergt; als Duplikat gilt dabei eine Zeile, bei der alle sechs Schlüsselfelder übereinstimmen: Währung, Datum, `transactionID`, Buchungstext, Betrag und Saldo. Ein Schlüssel allein aus `transactionID` wäre falsch: IBKR vergibt dieselbe ID für jede Folgebuchung derselben Position, etwa für alle täglichen Abrechnungen eines Futures.
+**Mehrere XMLs eines Kontos:** Die Zeiträume dürfen sich nicht überschneiden, sonst bricht die Verarbeitung mit einer Fehlermeldung ab, weil Buchungen doppelt zählen würden. Trades aus allen XMLs werden in eine gemeinsame `trades.csv` zusammengeführt (für Stillhalter-Matching über Jahresgrenzen). Kapitalmaßnahmen aus Vorjahres-XMLs werden ebenfalls übernommen, damit ein Split nach einer Vorjahres-Andienung erkannt wird; fehlt die Sektion in einem Vorjahres-XML, gilt sie für den Hinweis als fehlend. Optionsüberträge (`<Transfers>`) aus Vorjahres-XMLs werden ebenso übernommen: Ein im Vorjahr übertragener Short, der im Steuerjahr geschlossen wird, braucht seinen Übertrag als Beleg. FX-Kontobewegungen aller XMLs werden chronologisch aneinandergereiht. Hat ein Vorjahres-XML eine andere Basiswährung als das Steuerjahr (Wechsel zwischen EUR und USD), rechnet IBKRs `fxRateToBase` seiner Zeilen in die Basiswährung des Vorjahres um. Das Tool rechnet diese Zeilen deshalb mit der Basiswährung ihrer eigenen Datei um: Eine Vorjahres-Stillhalterprämie wird so im Steuerjahr mit dem Kurs des Verkaufsjahres abgezogen. Enthält ein USD-Vorjahr keine Wechselkurse, bricht die Berechnung mit einem Hinweis ab, sobald eine solche Prämie umgerechnet werden muss; USD wird nie 1:1 als EUR angesetzt. Die FX-Kontobewegungen eines solchen Vorjahres beschreiben Salden in einer anderen Basiswährung und gehen nicht in die FIFO-Näherung ein; sie rechnet dann wie ohne Vorjahres-XML ab dem Anfangsbestand des Steuerjahres. Andere Basiswährungen als EUR und USD werden in Vorjahres-XMLs abgelehnt.
 
 ---
 
@@ -4807,8 +5129,8 @@ IBKR liefert in einigen Sektionen Duplikate:
 
 | Quelle | Duplikat-Ursache | Deduplizierungs-Schlüssel |
 |---|---|---|
-| **Trades** | Erweiterte Flex Queries enthalten ORDER + EXECUTION für denselben Trade | `tradeID` (wenn vorhanden) oder `(dateTime, isin, buySell, quantity, closePrice, fifoPnlRealized)` |
-| **StmtFunds** | Mehrfachansichten und überlappende Exporte können dieselbe Buchung wiederholen | `(transactionID, activityDescription)`. Der Buchungstext gehört zum Schlüssel, weil IBKR unter einer `transactionID` mehrere verschiedene Vorgänge bündeln kann. Ohne `transactionID` wird die vollständige CSV-Zeile verglichen |
+| **Trades** | Wiederholte Zeilen derselben Ausführung | Nur eine nichtleere `tradeID` gilt als Wiederholung. Ausführungen ohne `tradeID` bleiben alle erhalten, auch bei gleichen Attributen, weil gleiche Werte keinen doppelten Fill belegen |
+| **StmtFunds** | IBKR zeigt dieselbe Buchung je Basiswährung und je Handelswährung | `(transactionID, activityDescription)`. Der Buchungstext gehört zum Schlüssel, weil IBKR unter einer `transactionID` mehrere verschiedene Vorgänge bündeln kann. Ohne `transactionID` wird die vollständige CSV-Zeile verglichen |
 
 ---
 
@@ -4823,7 +5145,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 
 **IBKR-Methode (Ausgangswert):** Rechnet den Netto-PnL komplett zum Kurs der Schlussbuchung um (`fxRateToBase`, IBKRs Tageskurs des Buchungstags `reportDate`).
 
-**Tageskurs-Methode (§20 Abs. 4 S. 1 EStG, standardmäßig aktiv, in der Sidebar abschaltbar):** *"Bei nicht in Euro getätigten Geschäften sind die Einnahmen im Zeitpunkt der Veräußerung und die Anschaffungskosten im Zeitpunkt der Anschaffung in Euro umzurechnen."* Verwendet die CLOSED_LOT-Zeilen der Flex Query (Trades, Levels of Detail: Closed Lots). Korrigiert werden alle Lots in einer Fremdwährung (USD, CHF, GBP, JPY, HKD usw.), jede Währung mit ihrer eigenen Kursreihe. Futures und CFDs werden ausgeschlossen (Kostenbasis = Nominalwert, bei der Eröffnung fließt kein Nominal), ebenso angediente oder ausgeübte Optionen (die Prämie ist bereits zum Kurs des Verkaufstags erfasst). Korrektur: `AK × (FX_Schlusskurs − FX_Kaufkurs)` pro Lot; AK ist vorzeichenbehaftet (Long positiv, Short negativ), dadurch kehrt sich die Richtung bei Short-Positionen automatisch um. Bei EUR-Basiskonten kommt ein zweiter Teil hinzu: IBKR rechnet das Ergebnis zum Kurs seines Buchungstags um, und bei Verfall und Andienung liegt der Buchungstag teils nach dem Handelstag (Verfall am Freitag, Buchung am Montag). Das Tool korrigiert deshalb zusätzlich `Ergebnis × (FX_Schlusskurs − FX_Buchungskurs)`, wobei Ergebnis das realisierte Ergebnis in Handelswährung ist (nach Herausrechnen einer Stillhalterprämie). Bei Börsen-Trades fallen Handels- und Buchungstag zusammen, der zweite Teil ist dann null. Bei USD-Basiskonten wird der zweite Teil derzeit nicht berechnet. Kursquelle bei EUR-Basiskonten: IBKRs Tageskurs der jeweiligen Währung (`ConversionRate`). Fehlt er für einen Tag, dient das Tagesmittel der `fxRateToBase`-Kurse der Trades dieses Tages als Ersatz (ohne stornierte Trades und Devisentausch). Börsen-Trades haben dabei Vorrang; Verfall- und Andienungsbuchungen zählen nur an Tagen ohne Börsen-Trade, weil IBKR sie zum Kurs ihres Buchungstags umrechnet. Bei USD-Basiskonten: Kurs der Währung zu USD × USD/EUR-Tageskurs. Stichtag ist jeweils der Handelstag von Kauf und Verkauf (IBKR `tradeDate`, als Näherung an den Zeitpunkt des Geschäftsabschlusses, den BMF 14.05.2025 Rn. 85 für die Währungsumrechnung vorgibt), nicht der Buchungstag und nicht das Kalenderdatum des IBKR-Zeitstempels in US-Ostküstenzeit: Käufe an asiatischen Börsen und im US-Nachthandel fallen dort auf den Vorabend. Liegt der Kauf vor dem Zeitraum des Exports, wird der früheste verfügbare Kurs verwendet; für exakte Werte das XML des Vorjahres mit hochladen.
+**Tageskurs-Methode (§20 Abs. 4 S. 1 EStG, standardmäßig aktiv, in der Sidebar abschaltbar):** *"Bei nicht in Euro getätigten Geschäften sind die Einnahmen im Zeitpunkt der Veräußerung und die Anschaffungskosten im Zeitpunkt der Anschaffung in Euro umzurechnen."* Verwendet die CLOSED_LOT-Zeilen der Flex Query (Trades, Levels of Detail: Closed Lots). Korrigiert werden alle Lots in einer Fremdwährung (USD, CHF, GBP, JPY, HKD usw.), jede Währung mit ihrer eigenen Kursreihe. Futures und CFDs werden ausgeschlossen (Kostenbasis = Nominalwert, bei der Eröffnung fließt kein Nominal), ebenso angediente oder ausgeübte Optionen (die Prämie ist bereits zum Kurs des Verkaufstags erfasst). Korrektur: `AK × (FX_Schlusskurs − FX_Kaufkurs)` pro Lot; AK ist vorzeichenbehaftet (Long positiv, Short negativ), dadurch kehrt sich die Richtung bei Short-Positionen automatisch um. Bei EUR-Basiskonten kommt ein zweiter Teil hinzu: IBKR rechnet das Ergebnis zum Kurs seines Buchungstags um, und bei Verfall und Andienung liegt der Buchungstag teils nach dem Handelstag (Verfall am Freitag, Buchung am Montag). Das Tool korrigiert deshalb zusätzlich `Ergebnis × (FX_Schlusskurs − FX_Buchungskurs)`, wobei Ergebnis das realisierte Ergebnis in Handelswährung ist (nach Herausrechnen einer Stillhalterprämie). Bei Börsen-Trades fallen Handels- und Buchungstag zusammen, der zweite Teil ist dann null. Bei USD-Basiskonten wird der zweite Teil derzeit nicht berechnet. Kursquelle bei EUR-Basiskonten: IBKRs Tageskurs der jeweiligen Währung (`ConversionRate`). Fehlt er für einen Tag, dient das Tagesmittel der `fxRateToBase`-Kurse der Trades dieses Tages als Ersatz (ohne stornierte Trades und Devisentausch). Börsen-Trades haben dabei Vorrang; Verfall- und Andienungsbuchungen zählen nur an Tagen ohne Börsen-Trade, weil IBKR sie zum Kurs ihres Buchungstags umrechnet. Bei USD-Basiskonten: Kurs der Währung zu USD × USD/EUR-Tageskurs. Stichtag ist jeweils der Handelstag von Kauf und Verkauf (IBKR `tradeDate`, als Näherung an den Zeitpunkt des Geschäftsabschlusses, den BMF 14.05.2025 Rn. 85 für die Währungsumrechnung vorgibt), nicht der Buchungstag und nicht das Kalenderdatum des IBKR-Zeitstempels in US-Ostküstenzeit: Käufe an asiatischen Börsen und im US-Nachthandel fallen dort auf den Vorabend. Bis zur Fälligkeit gehaltene T-Bills haben keine Verkaufszeile: Die Einlösung gilt als Veräußerung (§20 Abs. 2 S. 2 EStG), die Kauf-Tranchen kommen aus den Kapitalmaßnahmen (Typ TM) und werden wie ein Verkauf am Fälligkeitstag korrigiert. Den Fälligkeitstag als Stichtag der Rückzahlung zu nehmen ist eine Auslegung: BMF 14.05.2025 Rn. 85 knüpft an das zugrunde liegende Geschäft an, und bei der Einlösung gibt es kein eigenes. Bei mehreren hochgeladenen Konten derselben Basiswährung nutzt jede Kontoberechnung für Tage, die ihren eigenen Exporten fehlen, IBKRs Tageskurse aus den übrigen Dateien; sie sind in jedem Export dieselben. Das betrifft vor allem Positionen, die per Depotübertrag mit ihrem ursprünglichen Kauftag gekommen sind. Fehlt in allen Exporten ein Kurs des Eröffnungstags und der sieben Tage davor, meist weil das XML des Eröffnungsjahres fehlt, gilt für USD der EZB-Referenzkurs dieses Tages (im Tool enthalten für 2024 und 2025). Für andere Währungen und Jahre wird ersatzweise ein anderer verfügbarer Kurs der Exporte verwendet und die Position als Prüffall gemeldet. Für IBKRs eigenen Kurs bei EUR-Basiskonten das XML des Eröffnungsjahres mit hochladen, bei einem Übertrag das des abgebenden Kontos.
 
 | Feld | Bedeutung |
 |---|---|
@@ -4839,7 +5161,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 |---|---|---|---|
 | `STK` | `COMMON` / `REIT` / `ADR` | Aktienveräußerung (§20 Abs. 2 Nr. 1) | **Topf 1** |
 | `STK` | `ETF` (InvStG-Fonds) | Investmentfonds (InvStG §2) | **KAP-INV** (optional) |
-| `STK` | `ETF` (no\\_invstg, z.B. VXX/FNGU-ETNs) | Schuldverschreibung, kein Investmentfonds i.S.d. InvStG | **Topf 2** |
+| `STK` | `ETF` (no\\_invstg, z.B. VXX/FNGU-ETNs, swapbasierte Rohstoff-ETCs wie BRNT/AIGI, oder manuell als Kein Investmentfonds zugeordnet) | Schuldverschreibung, kein Investmentfonds i.S.d. InvStG (§20 Abs. 2 S. 1 Nr. 7 EStG); bei Rohstoff-ETCs ohne physische Deckung oder ohne Lieferanspruch nach BMF-Schreiben vom 14.05.2025 Rn. 48 und 57 | **Topf 2** |
 | `STK` | `ETF` (katalogisierte Personengesellschaft, derzeit USO/UNG) | §1 Abs. 3 Nr. 2 InvStG (kein InvStG); pragmatisch nach realisierten IBKR-Werten (§20 EStG); QSt nicht automatisch in Z. 41 | **Topf 2** (mit K-1/K-3-Prüfhinweis) |
 | `OPT` | | Termingeschäft, Option (§20 Abs. 2 Nr. 3) | Topf 2 |
 | `FUT` | | Termingeschäft, Future (§20 Abs. 2 Nr. 3) | Topf 2 |
@@ -4852,7 +5174,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 
 Kategorien außerhalb dieser Tabelle werden nicht stillschweigend verworfen: Taucht eine unbekannte `assetCategory` mit einem Ergebnis auf, meldet das Tool sie als Prüffall.
 
-**InvStG-Klassifizierung (optional):** ETFs mit `subCategory="ETF"` werden gegen die belegte Produkttabelle geprüft. Maßgeblich ist §1 Abs. 2 InvStG i.V.m. dem Investmentvermögensbegriff des §1 Abs. 1 KAGB; das geltende Recht verlangt keine Risikomischung. Passive Single-Asset-/Grantor-Trusts wie GLD oder IBIT und registrierte Closed-End-Funds werden deshalb nach der hier vertretenen Auffassung als Investmentfonds behandelt; die Einordnung ist nicht höchstrichterlich geklärt (Gegenauffassung: transparente Behandlung als anteiliges Wirtschaftsgut nach §23 EStG). Ohne verbindlich belegte Kapitalbeteiligungsquote gilt 0% Teilfreistellung; eine fortlaufende Quote über 50% führt zum Aktienfonds mit 30%, über 25% zum Mischfonds mit 15% (§2 Abs. 6, 7 InvStG). Produkte ohne bestätigte Fondsart bleiben aus den KAP-INV-Formularzeilen ausgeschlossen, bis die Fondsart im Bereich Anlage KAP-INV ausdrücklich bestätigt wird; bis dahin erscheinen sie dort als Prüffall. Katalogisierte Limited Partnerships (derzeit USO und UNG) sind dagegen nach §1 Abs. 3 Nr. 2 InvStG vom InvStG ausgeschlossen. Damit die Berechnung nicht blockiert, werden ihre realisierten IBKR-Werte (PnL, Tageskurs, Ausschüttungen) pragmatisch in Anlage KAP (Topf 2) einbezogen und separat mit einem K-1/K-3-Prüfhinweis sowie dem exakten Verlustanteil (Z. 22) ausgewiesen (analog BMF-Schreiben zur Abgeltungsteuer Rz. 2–3 für das Steuerabzugsverfahren). Beobachtete US-Quellensteuer auf diese Produkte wird wegen §32d Abs. 5 EStG / möglicher US-PTP-Einbehalte (§1446 IRC) bewusst nicht automatisch auf Zeile 41 angerechnet. Nicht katalogisierte börsennotierte Limited Partnerships (IBKR `subCategory="LTD PART"`) werden derzeit nicht automatisch als Personengesellschaft erkannt. Optionen auf ETFs bleiben in Topf 2.
+**InvStG-Klassifizierung (optional):** ETFs mit `subCategory="ETF"` werden gegen die belegte Produkttabelle geprüft. Maßgeblich ist §1 Abs. 2 InvStG i.V.m. dem Investmentvermögensbegriff des §1 Abs. 1 KAGB; das geltende Recht verlangt keine Risikomischung. Passive Single-Asset-/Grantor-Trusts wie GLD oder IBIT und registrierte Closed-End-Funds werden deshalb nach der hier vertretenen Auffassung als Investmentfonds behandelt; die Einordnung ist nicht höchstrichterlich geklärt (Gegenauffassung: transparente Behandlung als anteiliges Wirtschaftsgut nach §23 EStG). Ohne verbindlich belegte Kapitalbeteiligungsquote gilt 0% Teilfreistellung; eine fortlaufende Quote über 50% führt zum Aktienfonds mit 30%, über 25% zum Mischfonds mit 15% (§2 Abs. 6, 7 InvStG). Produkte ohne bestätigte Fondsart bleiben aus den KAP-INV-Formularzeilen ausgeschlossen, bis die Fondsart im Bereich Anlage KAP-INV ausdrücklich bestätigt wird; bis dahin erscheinen sie dort als Prüffall. Führt IBKR ein Produkt als ETF, das kein Investmentfonds ist (ETC oder ETN als Schuldverschreibung ohne physische Deckung oder ohne Lieferanspruch), lässt es sich im Bereich Prüffälle manuell als Kein Investmentfonds zuordnen; es wird dann wie die katalogisierten ETNs in Anlage KAP, Topf 2 berechnet (Ergebnis in Z. 19, darin enthaltene Verluste zusätzlich in Z. 22, keine Teilfreistellung; eine etwaige Quellensteuer läuft wie bei Aktien in den Pool für Z. 41) und als Prüffall ausgewiesen. Für US-Personengesellschaften (LP) ist diese Zuordnung nicht gedacht. Der Schalter InvStG-Klassifizierung ist dafür nicht geeignet: Ausgeschaltet rechnet er die Gewinne und Verluste aller Fondsprodukte wie Aktien (Z. 20/23). Katalogisierte Limited Partnerships (derzeit USO und UNG) sind dagegen nach §1 Abs. 3 Nr. 2 InvStG vom InvStG ausgeschlossen. Damit die Berechnung nicht blockiert, werden ihre realisierten IBKR-Werte (PnL, Tageskurs, Ausschüttungen) pragmatisch in Anlage KAP (Topf 2) einbezogen und separat mit einem K-1/K-3-Prüfhinweis sowie dem exakten Verlustanteil (Z. 22) ausgewiesen (analog BMF-Schreiben zur Abgeltungsteuer Rz. 2–3 für das Steuerabzugsverfahren). Beobachtete US-Quellensteuer auf diese Produkte wird wegen §32d Abs. 5 EStG / möglicher US-PTP-Einbehalte (§1446 IRC) bewusst nicht automatisch auf Zeile 41 angerechnet. Nicht katalogisierte börsennotierte Limited Partnerships (IBKR `subCategory="LTD PART"`) werden derzeit nicht automatisch als Personengesellschaft erkannt. Optionen auf ETFs bleiben in Topf 2.
 
 **Jahresfilter:** Es wird `reportDate` verwendet, nicht `dateTime`. Grund: Trades am Jahresende (z.B. `dateTime=2024-12-29`, Settlement `reportDate=2025-01-02`) gehören steuerlich zum Settlement-Jahr (Zuflussprinzip §11 EStG).
 
@@ -4886,11 +5208,15 @@ Jede Teilfüllung wird einzeln umgerechnet. Ein gewichteter Durchschnittskurs w�
 - `stocks_gain -= Prämie` (aus Topf 1 entfernen)
 - `options_gain += Prämie` (in Topf 2 als §20 Abs. 1 Nr. 11)
 
+**Put-Andienung gegen einen offenen Aktien-Short:** Deckt eine Put-Andienung einen Short, bucht IBKR den Rückkauf zu Strike minus Prämie. Das Tool rechnet die Prämie aus dem Ergebnis der Eindeckung heraus, sodass zum Strike zurückgekauft wird (BMF Rn. 33, für die Eindeckung eines Leerverkaufs Rn. 196). Den Betrag liest es aus dem geschlossenen Lot ab, das über die Transaktionsnummer auf die Andienung verweist. Ist der Optionsverkauf weder als Trade noch über ein geschlossenes Options-Lot belegt, bleibt die Prämie im Ergebnis der Eindeckung, weil sie dann in Topf 2 fehlt; fehlt er ganz, erscheint dazu ein Prüffall.
+
 **Future-Optionen (FOP/FSFOP):** Die Gegenkorrektur läuft nicht über Aktien-Lots, sondern über den gelieferten Future: FUT-BookTrade mit identischem Zeitstempel, `conid`, Menge und Multiplikator, Lieferpreis = Strike. Beim späteren Close wird das CLOSED_LOT gegen die Strike-Basis geprüft; nur bei exakter Übereinstimmung (Toleranz 0,05 in Kontraktwährung) wird der Future-PnL um die Netto-Prämie bereinigt und die Kostenbasis auf Strike plus Andienungsgebühr gesetzt. Jede Abweichung wird als Prüffall gemeldet, nicht korrigiert.
 
-**Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Vorjahres-XMLs müssen mit hochgeladen werden (beim Start oder über "Daten ändern" in der Sidebar), damit der Original-SELL gefunden wird. Findet das Tool zu einer Andienung im Steuerjahr keinen Original-Verkauf (fehlendes oder lückenhaftes Vorjahres-XML), erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde.
+**Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Der Original-SELL kommt aus den Vorjahres-XMLs (beim Start oder über "Daten ändern" in der Sidebar hochladen). Fehlt er dort, belegt ihn die Closed-Lot-Zeile der Schließung: Sie nennt Eröffnungstag, Menge und Nettoprämie. Das gilt für Andienung, Rückkauf und Verfall. Nur der Wechselkurs des Verkaufstags kann dann fehlen; angesetzt wird der Tageskurs des Exports, für USD ersatzweise der EZB-Referenzkurs, sonst der zeitlich nächste verfügbare Kurs. Die Tageskurs-Korrektur rechnet mit demselben Kurs, sodass er sich in Zeile 19 aufhebt, solange Tageskurs-Methode und Zuflussprinzip eingeschaltet sind. Ein Prüffall nennt Anzahl und Summe dieser Prämien, weil das Tool nicht prüfen kann, ob sie in der Erklärung des Verkaufsjahres stehen. Belegt weder ein XML noch ein Closed Lot den Original-Verkauf einer Andienung im Steuerjahr, erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde. Wird ein Short aus einem Vorjahr im Steuerjahr glattgestellt, verfällt er oder wird er bar ausgeglichen, enthält IBKRs Ergebnis die Prämie noch einmal; das Tool zieht sie zum Kurs des Verkaufstags ab, sodass im Steuerjahr nur der Rückkaufpreis oder der Barausgleich zählt. Ohne Tageskurs-Methode bleibt bei Fremdwährungsoptionen zusätzlich die Kursdifferenz der Prämie zwischen Verkaufstag und dem Kurs, mit dem IBKR die Schließung bucht, im Ergebnis. Beides steuert der Schalter „Zuflussprinzip“ in der Sidebar. Ausgeschaltet bleiben die Vorjahres-Prämien angedienter und glattgestellter Shorts im Steuerjahr. Das ist eine Vergleichsrechnung für den Fall, dass diese Prämien in der Erklärung des Verkaufsjahres nicht angesetzt wurden, und kein Wahlrecht bei der Zuordnung: Nach BMF Rn. 25 und 33 ist die Prämie bei Vereinnahmung zu erfassen, also im Verkaufsjahr (§ 11 Abs. 1 EStG). Fehlen sie dort, kann eine Pflicht bestehen, jene Erklärung zu berichtigen (§ 153 Abs. 1 AO); wurden sie dort angesetzt, wären sie ausgeschaltet doppelt erfasst. Prämien von Shorts, die im Steuerjahr verkauft wurden, zählen in beiden Stellungen im Steuerjahr; übertragene Shorts werden unabhängig vom Schalter korrigiert. Ebenfalls unabhängig vom Schalter bleibt die Strike-Basis von Aktien und Fondsanteilen aus Andienungen früherer Jahre: Ausgeschaltet fehlt eine Prämie, die auch im Jahr des Optionsverkaufs nicht angesetzt wurde; der Hinweis „Zuflussprinzip ausgeschaltet“ nennt die Anzahl der betroffenen Positionen.
 
-**Cross-Year Put-Korrektur:** Wenn Aktien aus Put-Assignments früherer Jahre im Steuerjahr verkauft werden, wird IBKR's PnL korrigiert. Die Prämie war bereits im Assignment-Jahr versteuert und darf die Anschaffungskosten nicht mindern. Das Matching läuft über FIFO-Lots; Schreibweisen desselben Basiswerts (Handelsplatz-Suffix, Ticker-Wechsel im Jahresverlauf) werden dabei über die Kontraktnummer oder ISIN zusammengeführt. Die Korrektur geht vorrangig an den Verkauf, an dessen Tag IBKR das Lot aus der Andienung geschlossen hat, und nur für Reste ohne passendes Schlussdatum nach FIFO an weitere Verkäufe.
+**Optionsüberträge zwischen Konten:** Wird eine Option per Depotübertrag von einem Konto in ein anderes verschoben (Sektion `<Transfers>` der Flex Query), führt IBKR die Kostenbasis fort. Bei einem übertragenen Short ist die Prämie beim abgebenden Konto im Verkaufsjahr zugeflossen; ein Rückkauf oder Verfall im empfangenden Konto enthält sie im IBKR-Ergebnis noch einmal. Das Tool zieht die fortgeführte Kostenbasis deshalb wie bei einer Future-Option-Andienung direkt vom Ergebnis der schließenden Ausführung ab und rechnet die Prämie auch aus der Tageskurs-Korrektur heraus. Im empfangenden Konto zählt so nur der Rückkaufpreis zum Kurs des Rückkauftags, als Verlust in Zeile 22. Die Kostenbasis stammt aus der Closed-Lot-Zeile der Schließung, die IBKR mit Eröffnungstag und Kosten des abgebenden Kontos fortführt, ersatzweise aus den Kostenangaben des Übertrags; belegt keine der beiden sie, bricht die Berechnung ab. Passt keine Closed-Lot-Zeile zum Übertrag, zieht das Tool die Kostenbasis laut Übertrag ab, rechnet die Prämie aber nicht aus der Tageskurs-Korrektur dieser Glattstellung heraus; das erscheint als Prüffall. Eine Andienung eines übertragenen Shorts wird nicht korrigiert, sondern als Prüffall gemeldet. Dasselbe gilt für Aktien und Fondsanteile, die im abgebenden Konto aus einer Put-Andienung stammen, übertragen und dann im empfangenden Konto verkauft wurden: Ihre fortgeführte Kostenbasis ist um die Prämie gemindert, die beim abgebenden Konto als Stillhalterprämie zählt, und das Veräußerungsergebnis enthält sie noch einmal. Der Prüffall nennt die Prämie (Strike minus Kostenbasis), soweit sie sich eindeutig bestimmen lässt; erkannt wird das nur, wenn der Export des abgebenden Kontos mit der Andienung hochgeladen ist. Ist das abgebende Konto nicht hochgeladen und wurde der Short im Steuerjahr eröffnet, fehlen dessen Prämien in der Berechnung; auch das erscheint als Prüffall. Das Tool geht davon aus, dass beide Konten derselben steuerpflichtigen Person gehören. Übertragene Long-Optionen gehen mit ihren ursprünglichen Kaufkosten in den Vergleich der Steuervorschau.
+
+**Andienungen früherer Jahre:** Wenn Aktien aus Put-Assignments früherer Jahre im Steuerjahr verkauft werden, wird IBKR's PnL korrigiert. Die Prämie zählt im Jahr des Optionsverkaufs und darf die Anschaffungskosten nicht mindern (BMF Rn. 33). Dasselbe gilt, wenn ein Call ohne Aktienbestand angedient wurde und der dabei entstandene Short erst im Steuerjahr eingedeckt wird: IBKR rechnet die Prämie in den Eröffnungserlös ein, sie zählt beim Veräußerungsgewinn aber nicht mit (BMF Rn. 26). Beim Call genügt das XML des Andienungsjahres: Das Tool liest die Prämie aus IBKRs Kostenbasis des Shorts ab. Beim Put muss auch der Optionsverkauf geladen sein. Das Matching läuft über FIFO-Lots; Schreibweisen desselben Basiswerts (Handelsplatz-Suffix, Ticker-Wechsel im Jahresverlauf) werden dabei über die Kontraktnummer oder ISIN zusammengeführt. Die Korrektur geht an die Schließung, die über die Transaktionsnummer zum Lot gehört, ersatzweise an eine Schließung am selben Tag und nur für Reste nach FIFO an weitere. Fehlt das XML des Andienungsjahres, wird nichts korrigiert. Wurde die Position um 16:20 Uhr New Yorker Zeit eröffnet, wie bei IBKR Andienungen und Ausübungen, erscheint dann ein Prüffall; Andienungen mit anderer Buchungszeit erkennt er nicht.
 
 **Aktiensplit zwischen Andienung und Verkauf:** Nach einem Split führt IBKR das Aktien-Lot in Stückzahlen nach dem Split weiter, die Andienung steht in Stückzahlen davor. Das Tool liest das Verhältnis aus der Sektion `<CorporateActions>` (Text „SPLIT x FOR y“, auch aus Vorjahres-XMLs; aufeinanderfolgende Splits werden verkettet) und rechnet die Prämienkorrektur auf die Stückzahl der Verkaufszeile um, sodass die Prämie genau einmal aus dem Aktienergebnis herausgerechnet wird. Ist das Verhältnis nicht belegt, widersprechen die gemeldeten Mengen dem Verhältnis oder lassen sich alte und neue Wertpapiernummer nicht verbinden, wird nichts korrigiert, sondern ein Prüffall gemeldet. Ein Prüffall entsteht auch, wenn ein zeitlich passendes Aktien-Lot einer Put-Andienung eine Kostenbasis deutlich über dem Strike hat (etwa Reverse Split ohne Kapitalmaßnahmen-Daten oder Zukauf am selben Tag). Fehlt die Sektion `<CorporateActions>` im Export, erscheint bei Aktien-Andienungen ein Hinweis, die Flex Query um diese Sektion zu ergänzen.
 
@@ -4915,7 +5241,7 @@ Aus `statement_of_funds.csv` werden Cash-Positionen nach `activityCode` zugeordn
 | `BUY` / `SELL` / `ADJ` / `ASSIGN` / `EXE` | Trade- und Settlement-Buchungen | Übersprungen; das realisierte Ergebnis kommt aus den Trade-Daten |
 | `DEP` / `WITH` | Ein- und Auszahlungen | Übersprungen; kein eigener Kapitalertrag |
 | `FOREX` | Devisenumsatz | Übersprungen; das Ergebnis kommt aus der separaten FX-Rechnung |
-| `CORP` | Kapitalmaßnahme | Wird derzeit übersprungen. Bei T-Bill-Maturities kommt das Ergebnis aus dem BILL-Fallback; Return-of-Capital-Buchungen sind noch nicht automatisch verarbeitet und müssen geprüft werden |
+| `CORP` | Kapitalmaßnahme | Wird derzeit übersprungen. Bei T-Bill-Fälligkeiten kommt das Ergebnis aus den Kapitalmaßnahmen (Typ TM); Return-of-Capital-Buchungen sind noch nicht automatisch verarbeitet und müssen geprüft werden |
 
 Buchungscodes außerhalb dieser Tabelle werden nicht stillschweigend übergangen, sondern als Prüffall gemeldet.
 
@@ -4927,7 +5253,7 @@ Buchungscodes außerhalb dieser Tabelle werden nicht stillschweigend übergangen
 
 ### Schritt 6: Währungsumrechnung
 
-{"**Konto: EUR-Basis.** Alle Beträge in `statement_of_funds` und `fifoPnlRealized × fxRateToBase` sind direkt in EUR. Es wird kein separater Tageskurs-Lookup benötigt." if base_curr == "EUR" else "**Konto: USD-Basis.** Zweistufige Umrechnung: (1) `fifoPnlRealized × fxRateToBase` → USD, (2) USD → EUR über täglichen Wechselkurs. Kurse werden primär aus EUR-Einträgen in Trades/Funds extrahiert; Lücken werden automatisch mit **EZB-Referenzkursen** gefüllt."}
+{"**Konto: EUR-Basis.** Alle Beträge in `statement_of_funds` und `fifoPnlRealized × fxRateToBase` sind direkt in EUR. Es wird kein separater Tageskurs-Lookup benötigt." if base_curr == "EUR" else "**Konto: USD-Basis.** Die App rechnet Beträge zuerst mit `fxRateToBase` in USD um und danach zum Tageskurs in EUR. Die Kurse stammen aus EUR-Buchungen und Trades; fehlende Tage ergänzen die eingebetteten EZB-Kurse und danach die Tageskurse der XML („Include Currency Rates?“; für Jahre ohne eingebettete EZB-Kurse, also ab 2026, sind sie nötig). Fehlt der Kurs eines Tages, gilt der jüngste Kurs der sieben Tage davor; gibt es keinen, ist die Berechnung nicht möglich. Liegt der Handelstag im Jahr vor der Buchung und fehlt dafür ein Kurs, gilt näherungsweise der Kurs des Buchungstags."}
 
 | Szenario | Formel |
 |---|---|
@@ -4948,13 +5274,14 @@ Fremdwährungsgewinne/-verluste entstehen durch Kursänderungen auf verzinsliche
 
 | Priorität | Quelle | Genauigkeit | Wann verfügbar |
 |---|---|---|---|
-| 1. | **XML `<FxTransactions>`** | Exakt (IBKR-internes FIFO, `realizedPL` pro Transaktion) | Wenn in Flex Query aktiviert |
-| 2. | **IBKR Standard-Bericht (CSV)** | Aggregierter IBKR-FIFO-Rohwert; keine Prüfung einzelner Schuldtilgungen möglich | Manuell erstellt und über den CSV-Uploader geladen; nur für EUR-Basiskonten und nur bei einem einzelnen Konto als FX-Quelle |
+| 1. | **XML `<FxTransactions>`** | Exakt (IBKR-internes FIFO, `realizedPL` pro Transaktion) | Wenn in Flex Query aktiviert; nur für EUR-Basiskonten |
+| 2. | **IBKR Standard-Bericht (CSV)** | Aggregierter IBKR-FIFO-Rohwert; keine Prüfung einzelner Schuldtilgungen möglich | Manuell erstellt und über den CSV-Uploader geladen; nur für EUR-Basiskonten und nur bei einem einzelnen Konto als FX-Quelle; Konto und Berichtszeitraum der CSV müssen genau mit der XML übereinstimmen, sonst ist die Berechnung nicht möglich |
 | 3. | **FIFO-Approximation** | Näherung aus den Kontobewegungen | Bei EUR-Basiskonten, wenn keine vorrangige Quelle greift |
+| statt 1. bis 3. | **FIFO in Euro aus den Kontobewegungen** | Alle Zu- und Abflüsse je Währung mit den Tageskursen der Wertpapiere, beim Umtausch gegen Euro mit dem Ausführungskurs | Wenn IBKR das Währungsergebnis in US-Dollar führt: immer bei USD-Basis, bei EUR-Basis je nach Export. Braucht Statement of Funds und Währungskurse |
 
-Nur Quelle 1 enthält einzelne Buchungen: Dort filtert das Tool bei aktiver Saldo-Korrektur Schuldtilgungen heraus; Abflüsse bleiben ungekürzt, weil IBKR bei nur teilweise gedeckten Buchungen bereits allein das Ergebnis des gedeckten Teils ausweist. Quelle 2 ist aggregiert und kann diese Prüfung nicht leisten. Bei negativem Währungssaldo und aktiver Korrektur wird der CSV-Wert deshalb nicht verwendet, sondern auf Quelle 3 zurückgefallen. Ist die Korrektur deaktiviert, wird der CSV-Rohwert bewusst unverändert übernommen.
+Von den IBKR-Quellen enthält nur Quelle 1 einzelne Buchungen: Dort filtert das Tool bei aktiver Saldo-Korrektur Schuldtilgungen heraus; Abflüsse bleiben ungekürzt, weil IBKR bei nur teilweise gedeckten Buchungen bereits allein das Ergebnis des gedeckten Teils ausweist. Quelle 2 ist aggregiert und kann diese Prüfung nicht leisten. Bei negativem Währungssaldo und aktiver Korrektur wird der CSV-Wert deshalb nicht verwendet, sondern auf Quelle 3 zurückgefallen. Ist die Korrektur deaktiviert, wird der CSV-Rohwert bewusst unverändert übernommen.
 
-FX-Gewinne/-Verluste fließen in **Topf 2**.
+Auch die eigene FIFO trennt Schuldtilgungen je Buchung ab. FX-Gewinne/-Verluste fließen in **Topf 2**. Fehlen bei einem Konto, das IBKR in US-Dollar misst, die Kontobewegungen oder Kurse, bleibt sein FX-Teil offen; Topf 2, Zeile 19 und Zeile 22 sind dann vorläufig.
 
 ---
 
@@ -4977,6 +5304,8 @@ Zeile 41 = Quellensteuer außerhalb der Fonds
            (Erstattungsüberschüsse bleiben als negative Korrektur erhalten;
             Korrekturen für Vorjahres-Ausschüttungen gehören ins Ausschüttungsjahr)
 ```
+
+**Zeile 22 bei Stillhaltergeschäften:** Wird eine verkaufte Option zurückgekauft oder mit Barausgleich ausgeübt, verrechnet das Tool den Rückkaufpreis oder Barausgleich mit der Prämie; in Zeile 22 steht nur ein verbleibender Nettoverlust. Das BMF-Schreiben vom 14.05.2025 trennt beides: Die Prämie ist Einnahme nach §20 Abs. 1 Nr. 11 EStG, die beim Rückkauf gezahlte Prämie ist zum Zeitpunkt der Zahlung negativer Kapitalertrag (Rn. 25, 33), ein Barausgleich ist Verlust aus einem Termingeschäft (Rn. 26, 34). Bei getrenntem Ausweis, wie ihn manche Brokerberichte verwenden, fällt Zeile 22 deshalb höher aus. Zeile 19 ist in beiden Darstellungen gleich. Das Formular legt nicht fest, wie fein Verluste aufzuteilen sind. Nach unserer Auslegung ändert die Darstellung die Steuer nicht, weil die Verlustverrechnungsbeschränkung für Termingeschäfte aufgehoben ist und Zeile 22 nur ausweist, welche Verluste in Zeile 19 enthalten sind.
 
 **Anlage KAP-INV (wenn InvStG aktiviert):**
 
@@ -5075,6 +5404,7 @@ def _build_excel(trade_details, trades_by_topf, export_context):
     num_fmt_eur = '#,##0.00'; num_fmt_4d = '#,##0.0000'
 
     f = export_context['final']
+    period = export_context.get('preview')
     fx_note = export_context.get('fx_review_note', '')
     basis_note = export_context.get('acquisition_review_note', '')
     partial_notes = []
@@ -5121,7 +5451,8 @@ def _build_excel(trade_details, trades_by_topf, export_context):
     for i, width in enumerate([22, 44, 16, 60], 1):
         ws.column_dimensions[get_column_letter(i)].width = width
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(summary_cols))
-    cell = ws.cell(row=1, column=1, value=f"ANLAGE KAP {steuerjahr} - Steuerbericht")
+    title = period['status'] if period else 'Steuerbericht'
+    cell = ws.cell(row=1, column=1, value=f"ANLAGE KAP {steuerjahr} - {title}")
     cell.font = hdr_font
     cell.fill = hdr_fill
     cell.alignment = Alignment(horizontal='left')
@@ -5133,9 +5464,21 @@ def _build_excel(trade_details, trades_by_topf, export_context):
     ]
     if partial_note:
         meta_rows.insert(0, ('Status', partial_note + '; Details im Blatt FX-Prüfhinweis'))
+    if export_context.get('zufluss_off_note'):
+        meta_rows.append(('Methode', export_context['zufluss_off_note']))
+    if period:
+        meta_rows.append(('Umfang', 'Nur Buchungen, ohne simulierte Schließungen'))
+        meta_rows.extend(('Berichtszeitraum', item) for item in period['periods'])
+        meta_rows.extend(('Achtung', item) for item in period['warnings'])
     for label, value in meta_rows:
         ws.cell(row=row_num, column=1, value=label)
-        ws.cell(row=row_num, column=2, value=value)
+        meta = ws.cell(row=row_num, column=2, value=value)
+        if period:
+            meta.data_type = 's'
+            ws.merge_cells(start_row=row_num, start_column=2, end_row=row_num,
+                           end_column=len(summary_cols))
+            meta.alignment = Alignment(wrap_text=True)
+            ws.row_dimensions[row_num].height = 16 * (len(value) // 95 + 1)
         for ci in range(1, len(summary_cols) + 1):
             cell = ws.cell(row=row_num, column=ci)
             cell.font = normal_font
@@ -5203,7 +5546,9 @@ def _build_excel(trade_details, trades_by_topf, export_context):
             "Topf 2 Sonderprodukte",
             f"{info.get('ticker', isin)} ({isin})",
             info.get('total', 0),
-            "no_invstg; realisiertes G/V + Tageskurs + Ausschüttungen; "
+            ("no_invstg (manuelle Zuordnung, Prüffall)"
+             if info.get('manual') else "no_invstg")
+            + "; realisiertes G/V + Tageskurs + Ausschüttungen; "
             f"QSt {fmt_de(info.get('wht_reported', 0))} EUR; negativ = Erstattung",
         ))
     for isin, info in sorted(
@@ -5278,7 +5623,9 @@ def _build_excel(trade_details, trades_by_topf, export_context):
         ("Topf 1", "Finaler Wert", f['topf_1'], "GUI/TXT/Excel-Summary"),
         ("Topf 1", "Trade-Details", trade_topf1_reconciled, kap_inv_reintegration_note or "Nachweis-Sheet"),
         ("Topf 1", "Differenz", f['topf_1'] - trade_topf1_reconciled, "Kontrollwert; Abweichungen können aus PnL-Summary-Fallbacks, Rundung oder Toggle-Reintegration stammen"),
-        ("Topf 2", "Finaler Wert", f['topf_2'], "inkl. Dividenden, Zinsen, FX, Stillhalter"),
+        ("Topf 2", "Vorläufiger Wert" if f.get('fx_incomplete') else "Finaler Wert", f['topf_2'],
+         "inkl. Dividenden, Zinsen, Stillhalter; FX-Sektion betroffener Konten fehlt (siehe FX-Prüfhinweis)"
+         if f.get('fx_incomplete') else "inkl. Dividenden, Zinsen, FX, Stillhalter"),
         ("Topf 2", "Trade-Details", trade_topf2_reconciled, "Trades und Korrekturen"),
         ("Topf 2", "Nicht-Trade-Anteil", f['topf_2'] - trade_topf2_reconciled, "Cash-Erträge/Korrekturen, z.B. Dividenden und Zinsen"),
         ("Anlage KAP", "Zeile 19 minus Topf 1 minus Topf 2", f['zeile_19'] - (f['topf_1'] + f['topf_2']), "sollte 0 sein"),
@@ -5330,9 +5677,12 @@ def _build_excel(trade_details, trades_by_topf, export_context):
     notice.font = Font(italic=True, size=9, color="7f6000")
     notice.fill = korr_fill
     row_num = 3
-    if partial_note:
+    if partial_note or period:
         ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(cols))
-        cell = ws.cell(row=2, column=1, value=partial_note + '; siehe FX-Prüfhinweis')
+        notes = [period['status']] if period else []
+        if partial_note:
+            notes.append(partial_note + '; siehe FX-Prüfhinweis')
+        cell = ws.cell(row=2, column=1, value=' · '.join(notes))
         cell.font = Font(bold=True, size=11, color='9c0006')
         cell.fill = loss_fill
     for topf_key in EXPORT_TOPF_ORDER:
@@ -5370,13 +5720,17 @@ def _build_excel(trade_details, trades_by_topf, export_context):
                 commission = r.get('ibCommission', 0) or 0
                 anmerkung = ''
                 if source == 'pnl_summary': anmerkung = 'Aus IBKR PnL-Summary'
+                elif source == 'tbill_maturity': anmerkung = 'Rückzahlung bei Fälligkeit (IBKR-Ergebnis vor Tageskurs)'
                 elif source == 'stillhalter_korrektur': anmerkung = r.get('description', 'Korrektur')
                 elif source == 'zufluss': anmerkung = r.get('description', 'Zufluss §11 EStG')
                 elif source == 'zufluss_korrektur': anmerkung = r.get('description', 'Vorjahres-Korrektur')
                 elif source == 'tageskurs_korrektur': anmerkung = r.get('description', 'Tageskurs')
                 elif source == 'cross_year_put_korrektur': anmerkung = r.get('description', 'Cross-Year Put-Korrektur')
+                elif source == 'trades' and r.get('transfer_adjusted'):
+                    anmerkung = 'Korrigiert: Prämie des übertragenen Shorts beim abgebenden Konto zugeflossen'
                 elif source == 'trades' and r.get('stillhalter_adjusted'):
-                    anmerkung = 'Korrigiert: Prämie separiert (s. Stillhalterprämie Topf 2)'
+                    anmerkung = ('Korrigiert: Prämie separiert (zählt in Topf 2 '
+                                 'im Jahr des Optionsverkaufs)')
                     if r.get('invstg_basis_adjustment_raw'):
                         anmerkung += '; KAP-INV-AK auf Ausübungspreis normalisiert'
                 bs = r.get('buySell', ''); oc = r.get('openClose', '')
@@ -5444,7 +5798,6 @@ def _build_text_report():
         fx_export += "  (In Topf 2 enthalten, BMF Rn. 131)\n"
         # Toggle-Stand dokumentieren, damit der Bericht auch ohne GUI nachvollziehbar bleibt
         _fx_corr_active = d.get('fx_margin_correction_enabled', True)
-        _fx_neg = d.get('fx_has_negative_balance', False)
         _fx_meta = d.get('fx_option_a_meta', {}) or {}
         _fx_debt_n = _fx_meta.get('debt_repayments', 0)
         _fx_debt_pnl = _fx_meta.get('debt_repayment_pnl', 0.0)
@@ -5460,10 +5813,8 @@ def _build_text_report():
             if _fx_debt_n:
                 fx_export += (
                     f"    → {_fx_debt_n} Buchungen aus Schuldtilgung ({fmt_de(_fx_debt_pnl)} EUR) "
-                    f"sind mit IBKR-Rohwert enthalten.\n"
+                    f"sind mit ihrem Rohwert enthalten.\n"
                 )
-            elif _fx_neg:
-                fx_export += "    → IBKR-/Rohwerte übernommen trotz negativem Fremdwährungssaldo.\n"
         _fx_open_anom = _fx_meta.get('open_rows_with_pnl', []) or []
         if _fx_open_anom:
             fx_export += (
@@ -5513,8 +5864,41 @@ def _build_text_report():
                 f"    {item.get('underlying', '')} "
                 f"{str(item.get('assignment_date', '') or '')[:10]} "
                 f"{float(item.get('leftover_shares') or 0):g} Stück, "
-                f"{fmt_de(float(item.get('leftover_raw') or 0))} roh: "
+                f"Betrag roh {fmt_leftover(item)}: "
                 f"{calculate_tax_report.get_stillhalter_review_reason_label(item.get('reason'))}\n")
+    # Schalterstand dokumentieren, damit der Bericht ohne GUI nachvollziehbar
+    # bleibt (wie bei der FX-Saldo-Korrektur).
+    if cross_year_details or prior_zufluss_details:
+        if not sh_export:
+            sh_export = f"\nSTILLHALTERPRÄMIEN (BMF Rn. 25-35)\n"
+        if zuflussprinzip_aktiv:
+            sh_export += "  Zuflussprinzip (BMF Rn. 25, 33): AKTIV\n"
+            if cross_year_details:
+                sh_export += (
+                    f"    → {len(cross_year_details)} Andienung(en) mit "
+                    f"Vorjahres-Prämie: {fmt_de(cross_year_premium)} EUR "
+                    "herausgerechnet\n")
+            if prior_zufluss_details and prior_zufluss_correction > 0:
+                sh_export += (
+                    f"    → {len(prior_zufluss_details)} Position(en) aus "
+                    f"Glattstellungen von Vorjahres-Shorts: "
+                    f"{fmt_de(prior_zufluss_correction)} EUR "
+                    "Prämie abgezogen\n")
+        else:
+            sh_export += (
+                "  Zuflussprinzip (BMF Rn. 25, 33): DEAKTIVIERT (Vergleichsrechnung)\n"
+                f"    → {fmt_de(zufluss_off_total)} EUR Vorjahres-Prämien "
+                "bleiben im Steuerjahr. Kein Wahlrecht: Nach BMF gehören sie\n"
+                "      ins Verkaufsjahr; die Rechnung unterstellt, dass sie dort "
+                "nicht angesetzt\n"
+                "      wurden. Fehlen sie dort, kann eine Berichtigungspflicht "
+                "bestehen (§ 153 Abs. 1 AO).\n")
+            put_lots = audit.get('cross_year_put_corrections', []) or []
+            if put_lots:
+                sh_export += (
+                    f"    → Nicht enthalten: {len(put_lots)} geschlossene Position(en) "
+                    "aus Andienungen früherer Jahre bleiben auf\n"
+                    "      Strike-Basis korrigiert (Aktien oder Fondsanteile).\n")
 
     ttax_export = ""
     ttax_details = (audit.get('transaction_tax', {}) or {}).get('details', []) or []
@@ -5695,7 +6079,9 @@ def _build_text_report():
                 f"  {info.get('ticker', isin):8s} {isin}  "
                 f"G/V {fmt_de(realized):>10}  TK {fmt_de(info.get('tageskurs', 0)):>10}  "
                 f"Aussch. {fmt_de(info.get('div', 0)):>10}  "
-                f"Summe {fmt_de(info.get('total', 0)):>10} EUR\n"
+                f"Summe {fmt_de(info.get('total', 0)):>10} EUR"
+                + ("  (manuelle Zuordnung)" if info.get('manual') else "")
+                + "\n"
             )
             wht_reported = info.get('wht_reported', 0)
             if abs(wht_reported) > 0.005:
@@ -5768,10 +6154,25 @@ def _build_text_report():
                 f"QSt beobachtet (nicht in Z. 41) {fmt_de(info['wht_reported'])} EUR\n"
             )
 
-    report_text = f"""ANLAGE KAP {steuerjahr} - Steuerbericht
+    # Alle Prüffälle der Oberfläche; der FX-Prüfhinweis steht schon oben.
+    prueffall_export = ''.join(
+        f"\nPRÜFFALL: {n['title']}\n  {n['body']}\n"
+        for n in prueffall_notices if n['id'] != 'fx_currency_unresolved'
+    )
+    title = 'Steuerbericht'
+    if preview:
+        title = '\n'.join([
+            preview['status'], *preview['periods'], *preview['warnings'],
+            'Nur gebuchte Werte, ohne simulierte Schließungen.',
+        ])
+    zufluss_off_header = (" (VERGLEICHSRECHNUNG OHNE ZUFLUSSPRINZIP)"
+                          if not zuflussprinzip_aktiv and (
+                              cross_year_details or prior_zufluss_details)
+                          else "")
+    report_text = f"""ANLAGE KAP {steuerjahr} - {title}
 Erstellt: {created_at}
 Basiswährung: {d.get('base_currency', 'USD')}
-{fx_review_text}
+{fx_review_text}{prueffall_export}
 {acquisition_review_text}
 {multi_acct_export}
 {classification_review_export}
@@ -5792,7 +6193,7 @@ TOPF 2: SONSTIGES (inkl. Termingeschäfte){fx_partial_suffix}
   Saldo Sonstiges:       {fmt_de(final['topf_2']):>14} EUR
 {topf2_detail_export}{special_products_export}{fx_export}{sh_export}{ttax_export}{prior_wht_export}{inv_export}
 ═══════════════════════════════════════════════════
-ANLAGE KAP EINTRAGUNGEN
+ANLAGE KAP {"ZWISCHENSTAND" if preview else "EINTRAGUNGEN"}{zufluss_off_header}
 {"" if abs(final['zeile_7']) <= 0.01 else f"  Zeile 7 (inländischer Steuerabzug): {fmt_de(final['zeile_7']):>7} EUR" + chr(10) + f"  Zeile 37 (Kapitalertragsteuer): {fmt_de(final['zeile_37']):>10} EUR" + chr(10) + f"  Zeile 38 (Solidaritätszuschlag): {fmt_de(final['zeile_38']):>9} EUR" + chr(10)}
   Zeile 19 (Netto):      {fmt_de(final['zeile_19']):>14} EUR{fx_partial_suffix}
   Zeile 20 (Aktiengewinne): {fmt_de(final['zeile_20']):>11} EUR
@@ -5807,14 +6208,28 @@ ANLAGE KAP EINTRAGUNGEN
 # ── Renderer: Export ─────────────────────────────────────────────────────────
 
 def _build_export_trade_details():
-    """Trade-Details inkl. Tageskurs-Korrekturzeilen (bei aktivem Toggle)."""
+    """Trade-Details inkl. Tageskurs-Korrekturzeilen (bei aktivem Toggle).
+
+    Ohne Zuflussprinzip fehlen die Korrekturzeilen der Vorjahres-
+    Glattstellungen: Ihr Abzug ist dann nicht in final enthalten.
+    """
     trade_details = list(d.get('trade_details', []))
-    if trade_details and tageskurs_aktiv:
+    # Tageskurs-Zeilen hängen am ungefilterten Bestand: Auch wenn die einzige
+    # Detailzeile eine Zufluss-Korrektur war, bleibt die Kurskorrektur sichtbar.
+    has_trade_details = bool(trade_details)
+    if not zuflussprinzip_aktiv:
+        trade_details = [row for row in trade_details
+                         if row.get('source') != 'zufluss_korrektur']
+    if has_trade_details and tageskurs_aktiv:
         for lot in d.get('fx_correction_details', []):
-            if abs(lot.get('delta_eur', 0)) < 0.005:
+            # Zeilen mit geschätztem Eröffnungskurs bleiben auch bei Delta 0
+            # sichtbar: Erst der echte Kurs zeigt, ob es eine Korrektur gibt.
+            if (abs(lot.get('delta_eur', 0)) < 0.005
+                    and not lot.get('fx_open_substitute_date')):
                 continue
-            underlying = (lot.get('underlyingSymbol', '')
-                          or lot.get('symbol', '') or '').split()[0]
+            underlying_parts = (lot.get('underlyingSymbol', '')
+                                or lot.get('symbol', '') or '').split()
+            underlying = underlying_parts[0] if underlying_parts else ''
             open_dt = (lot.get('fx_open_date')
                        or (lot.get('openDateTime', '') or '')[:10])
             close_dt = lot.get('reportDate', '')
@@ -5822,9 +6237,18 @@ def _build_export_trade_details():
             # .6g statt .5f: JPY-, TWD- oder KRW-Kurse liegen weit unter 0,01
             # und waeren mit fuenf Nachkommastellen nicht nachrechenbar.
             sale_dt = lot.get('fx_close_date') or close_dt
-            note = (f'Tageskurs-Korrektur (Kauf {open_dt}, Verkauf '
+            close_label = ('Rückzahlung' if lot.get('tbill_maturity')
+                           else 'Verkauf')
+            note = (f'Tageskurs-Korrektur (Kauf {open_dt}, {close_label} '
                     f'{sale_dt}, Kurs {lot["fx_open"]:.6g} → '
                     f'{lot["fx_close"]:.6g})')
+            if lot.get('fx_open_substitute_date'):
+                note += (f' · kein Tageskurs zur Eröffnung im Export: '
+                         f'Ersatzkurs vom {lot["fx_open_substitute_date"]}, '
+                         f'XML des Eröffnungsjahres hochladen')
+            elif lot.get('fx_open_ecb_date'):
+                note += (f' · kein Tageskurs zur Eröffnung im Export: '
+                         f'EZB-Referenzkurs vom {lot["fx_open_ecb_date"]}')
             booking_delta = lot.get('booking_rate_delta_eur') or 0
             if abs(booking_delta) >= 0.005 and lot.get('fx_booked'):
                 note += (f' · IBKR-Buchungskurs {lot["fx_booked"]:.6g}, '
@@ -5882,6 +6306,7 @@ def _build_exports():
 
     export_context = {
         'final': final,
+        'preview': preview,
         'fx_review_note': fx_review_text,
         'acquisition_review_note': acquisition_review_text,
         'base_currency': d.get('base_currency', 'USD'),
@@ -5894,6 +6319,15 @@ def _build_exports():
         'has_so_data': has_so_data,
         'so_taxable': so_taxable,
         'so_free': so_free,
+        'zufluss_off_note': (
+            f"Zuflussprinzip ausgeschaltet (Vergleichsrechnung, kein "
+            f"Wahlrecht; BMF Rn. 25, 33): {fmt_de(zufluss_off_total)} EUR "
+            "Vorjahres-Prämien bleiben im Steuerjahr. Fehlen sie in der "
+            "Erklärung des Verkaufsjahres, kann eine Berichtigungspflicht "
+            "bestehen (§ 153 Abs. 1 AO)"
+            if not zuflussprinzip_aktiv and (cross_year_details
+                                             or prior_zufluss_details)
+            else ''),
     }
     xlsx_data = None
     xlsx_error = None
@@ -5928,7 +6362,19 @@ def _build_exports():
 
 def render_export():
     st.markdown('<p class="page-title">Export</p>', unsafe_allow_html=True)
+    provisional = bool(preview or final['fx_incomplete']
+                       or final['acquisition_incomplete'])
+    filename = f"steuerbericht_{steuerjahr}"
+    if preview:
+        filename += '_teiljahr'
+    if final['fx_incomplete']:
+        filename += '_vorlaeufig_fx_offen'
+    if final['acquisition_incomplete']:
+        filename += '_vorlaeufig_anschaffungskosten_offen'
     st.caption(
+        "Vorläufiger Zwischenstand der Buchungen. Die Steuerschätzung und "
+        "simulierte Glattstellungen sind in den Exporten nicht enthalten."
+        if preview else
         "Excel mit Einzelnachweisen je Topf, Textreport zum Kopieren. Beide "
         "enthalten dieselben finalen Werte wie die Übersicht."
     )
@@ -5938,8 +6384,8 @@ def render_export():
         '<div class="notice transparenz">'
         '<div class="notice-title">Formularwerte und Detailwerte sind zwei '
         'verschiedene Ebenen</div>'
-        '<strong>Nach Klärung offener Prüffälle</strong> gelten die Werte aus der '
-        'Übersicht, dem Excel-Blatt „Zusammenfassung“ und dem Textreport. '
+        'Die Übersicht, das Excel-Blatt „Zusammenfassung“ und der Textreport '
+        'zeigen dieselben Formularwerte. '
         '<strong>Für die Kontrolle</strong> folgen darunter die Summen der '
         'einzelnen Trades, Korrekturen und Zuflüsse. Diese Detail-Summen '
         'dürfen von den Formularwerten abweichen.'
@@ -5976,18 +6422,15 @@ def render_export():
         "Satz Formularwerte."
     )
 
-    provisional_suffix = ('_vorlaeufig_anschaffungskosten_offen'
-                          if final['acquisition_incomplete'] else
-                          '_vorlaeufig_fx_offen' if final['fx_incomplete'] else '')
     section_title("Excel-Steuerreport")
     if exports['xlsx_error']:
         st.warning(exports['xlsx_error'])
     elif exports['xlsx'] is not None:
         st.download_button(
-            label=(f"{'Vorläufigen Teilbericht' if provisional_suffix else 'Steuerbericht'} als Excel herunterladen "
+            label=(f"{'Vorläufigen Teilbericht' if provisional else 'Steuerbericht'} als Excel herunterladen "
                    f"({exports['n_details']} Detailpositionen)"),
             data=exports['xlsx'],
-            file_name=f"steuerbericht_{steuerjahr}{provisional_suffix}.xlsx",
+            file_name=filename + '.xlsx',
             mime=("application/vnd.openxmlformats-officedocument."
                   "spreadsheetml.sheet"),
             use_container_width=True,
@@ -5995,9 +6438,9 @@ def render_export():
 
     section_title("Textreport")
     st.download_button(
-        label='Vorläufigen Textreport herunterladen' if provisional_suffix else 'Textreport herunterladen',
+        label='Vorläufigen Textreport herunterladen' if provisional else 'Textreport herunterladen',
         data=exports['txt'],
-        file_name=f"steuerbericht_{steuerjahr}{provisional_suffix}.txt",
+        file_name=filename + '.txt',
         mime="text/plain",
         use_container_width=True,
     )
@@ -6009,6 +6452,7 @@ def render_export():
 
 _PAGE_RENDERERS = {
     'overview': render_overview,
+    'preview': render_preview,
     'kap': render_kap,
     'kap_inv': render_kap_inv,
     'anlage_so': render_anlage_so,
@@ -6016,6 +6460,18 @@ _PAGE_RENDERERS = {
     'rechenwege': render_rechenwege,
     'export': render_export,
 }
+
+if preview:
+    st.markdown(notice_html({
+        'class': 'prueffall', 'title': preview['status'],
+        # Unproven shorts appear with the estimate (cautions) on the pages
+        # that show it; every other page keeps them in this banner.
+        'body': ' '.join([w for w in preview['warnings']
+                          if w not in preview['blockers']
+                          or _nav_current not in ('overview', 'preview')] + [
+            'Nur die geladenen Buchungen zählen. Es erfolgt keine Hochrechnung bis Jahresende.',
+        ]),
+    }), unsafe_allow_html=True)
 
 if final['fx_incomplete']:
     st.markdown(notice_html({
@@ -6037,3 +6493,4 @@ if final['acquisition_incomplete']:
     }), unsafe_allow_html=True)
 
 _PAGE_RENDERERS[_nav_current]()
+_finish_run()

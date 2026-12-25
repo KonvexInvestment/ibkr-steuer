@@ -125,6 +125,14 @@ def _no_trading_day_between(after, before):
     return True
 
 
+def periods_connect(end, start):
+    """Whether a statement starting at ``start`` continues one ending at
+    ``end`` without an uncovered trading day (weekends, 1 January)."""
+    end, start = parse_ibkr_date(end), parse_ibkr_date(start)
+    return bool(end and start
+                and (start <= end or _no_trading_day_between(end, start)))
+
+
 def coverage_start(periods):
     """Start of the gapless coverage that ends with the latest period.
 
@@ -158,3 +166,37 @@ def covers_year_start(coverage_from, year):
         return False
     return (start <= date(year, 1, 1)
             or _no_trading_day_between(date(year - 1, 12, 31), start))
+
+
+def statement_gaps(periods, year, opened=None, funded=None, closed=None):
+    """Uncovered intervals through the last statement, and missing year-end.
+
+    Nothing can be booked before the account is opened and funded, nor
+    after it is closed. An annual statement of a new account can start on
+    the funding day, days after ``dateOpened``; it can also start before
+    both dates. The year therefore starts at the later of the two dates,
+    but never after the first statement. The result decides whether the
+    upload is a partial year (preview, provisional exports). The evidence
+    standard for withholding tax in covers_year_start stays unchanged.
+    """
+    first = date(year, 1, 1)
+    spans = sorted((parse_ibkr_date(f), parse_ibkr_date(t)) for f, t in periods)
+    begin = max((d for d in map(parse_ibkr_date, (opened, funded)) if d),
+                default=None)
+    if begin and spans and spans[0][0]:
+        begin = min(begin, spans[0][0])
+    if begin and first < begin:
+        first = begin
+    stop = date(year + 1, 1, 1)
+    closed = parse_ibkr_date(closed)
+    if closed and first <= closed < stop:
+        stop = closed + timedelta(days=1)
+    last = first - timedelta(days=1)
+    gaps = []
+    for start, end in spans:
+        if start >= stop:
+            break  # nothing to cover after the account was closed
+        if start > last and not _no_trading_day_between(last, start):
+            gaps.append((last + timedelta(days=1), start - timedelta(days=1)))
+        last = max(last, end)
+    return gaps, not _no_trading_day_between(last, stop)

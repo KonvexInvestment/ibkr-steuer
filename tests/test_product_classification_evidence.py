@@ -11,15 +11,12 @@ from etf_classification import (
     CLASSIFICATION_CATALOG_AS_OF,
     ETF_CLASSIFICATION,
     ETF_CLASSIFICATION_REVIEW,
-    IDENTIFIER_PRIMARY_SOURCES,
-    ISIN_CORRECTIONS,
     PRODUCT_CLASSIFICATION_EVIDENCE,
     classification_catalog_to_csv,
     get_classification,
     get_classification_catalog,
     get_foreign_tax_treaty_rate,
     get_routing_classification,
-    is_investment_fund,
     is_valid_isin,
 )
 
@@ -52,26 +49,28 @@ EXPECTED_TRUST_OTHER = {
 EXPECTED_PARTNERSHIPS = {"US91232N2071", "US9123184098"}
 EXPECTED_COVERED_CALL_EQUITY = {"US46641Q3323", "US46654Q2030"}
 EXPECTED_HISTORY_ONLY_PRODUCTS = {"US25459Y2072", "LU0290358497"}
+# Swapbasierte Rohstoff-ETCs ohne Lieferanspruch (BMF 14.05.2025 Rn. 57)
+EXPECTED_NO_INVSTG_ETCS = {"JE00B78CGV99", "GB00B15KYG56", "GB00B15KYH63"}
+
+EXPECTED_DERIVATIVE_FUNDS = {
+    "US92864M3016",  # BITX
+    "US74350X4051",  # BITO seit dem Reverse-Split vom 19.11.2026
+    "US25460G2865",  # TSLL
+    "US88636J6597",  # YMAX
+}
 
 
 def test_active_table_contains_only_valid_current_isins():
     assert ETF_CLASSIFICATION_REVIEW == {}
     assert all(is_valid_isin(isin) for isin in ETF_CLASSIFICATION)
-    assert len(ISIN_CORRECTIONS) == 70
-    for old_isin, (ticker, current_isin, source_key) in ISIN_CORRECTIONS.items():
-        assert old_isin not in ETF_CLASSIFICATION
-        assert is_valid_isin(current_isin)
-        assert current_isin in ETF_CLASSIFICATION
-        assert ETF_CLASSIFICATION[current_isin][0] == ticker
-        assert source_key in IDENTIFIER_PRIMARY_SOURCES
-        assert IDENTIFIER_PRIMARY_SOURCES[source_key].startswith("https://")
 
 
 def test_every_resolved_legal_case_has_consistent_primary_evidence():
     expected = (
         EXPECTED_CEF_EQUITY | EXPECTED_CEF_OTHER | EXPECTED_TRUST_OTHER
         | EXPECTED_PARTNERSHIPS | EXPECTED_COVERED_CALL_EQUITY
-        | EXPECTED_HISTORY_ONLY_PRODUCTS
+        | EXPECTED_HISTORY_ONLY_PRODUCTS | EXPECTED_NO_INVSTG_ETCS
+        | EXPECTED_DERIVATIVE_FUNDS
     )
     assert set(PRODUCT_CLASSIFICATION_EVIDENCE) == expected
     for isin, evidence in PRODUCT_CLASSIFICATION_EVIDENCE.items():
@@ -94,20 +93,17 @@ def test_closed_end_fund_quota_decisions_are_product_specific():
     for isin in EXPECTED_CEF_OTHER:
         assert get_classification(isin) == "sonstiger_fonds"
         assert ">50" in PRODUCT_CLASSIFICATION_EVIDENCE[isin]["quota_basis"]
-    assert all(is_investment_fund(isin) for isin in EXPECTED_CEF_EQUITY | EXPECTED_CEF_OTHER)
 
 
 def test_trusts_are_funds_but_do_not_get_unproved_dba_dividend_cap():
     for isin in EXPECTED_TRUST_OTHER:
         assert get_classification(isin) == "sonstiger_fonds"
-        assert is_investment_fund(isin)
         assert get_foreign_tax_treaty_rate(isin) is None
 
 
 def test_partnership_and_equity_quota_outcomes_are_final_routes():
     for isin in EXPECTED_PARTNERSHIPS:
         assert get_classification(isin) == "personengesellschaft"
-        assert not is_investment_fund(isin)
     for isin in EXPECTED_COVERED_CALL_EQUITY:
         assert get_classification(isin) == "aktienfonds"
         assert "ELNs" in PRODUCT_CLASSIFICATION_EVIDENCE[isin]["quota_basis"]
@@ -117,8 +113,9 @@ def test_history_only_upload_products_are_final_and_evidenced():
     assert get_classification("US25459Y2072") == "aktienfonds"
     assert "99,9 %" in PRODUCT_CLASSIFICATION_EVIDENCE["US25459Y2072"]["quota_basis"]
     assert get_classification("LU0290358497") == "sonstiger_fonds"
+    for isin in EXPECTED_DERIVATIVE_FUNDS | {"US74347G4405"}:
+        assert get_classification(isin) == "sonstiger_fonds", isin
     assert "Swap" in PRODUCT_CLASSIFICATION_EVIDENCE["LU0290358497"]["quota_basis"]
-    assert all(is_investment_fund(isin) for isin in EXPECTED_HISTORY_ONLY_PRODUCTS)
     catalog = {
         row["isin"]: row
         for row in get_classification_catalog(EXPECTED_HISTORY_ONLY_PRODUCTS)
@@ -132,7 +129,7 @@ def test_history_only_upload_products_are_final_and_evidenced():
 
 def test_transparency_catalog_covers_every_active_classification_once():
     catalog = get_classification_catalog()
-    assert len(catalog) == len(ETF_CLASSIFICATION) == 256
+    assert len(catalog) == len(ETF_CLASSIFICATION) == 263
     assert {row["isin"] for row in catalog} == set(ETF_CLASSIFICATION)
 
     required_fields = {
@@ -146,7 +143,12 @@ def test_transparency_catalog_covers_every_active_classification_once():
         assert row["decision_reason"]
         assert row["legal_basis"]
         assert row["tax_route"]
-        assert row["as_of"] == CLASSIFICATION_CATALOG_AS_OF
+        evidence = PRODUCT_CLASSIFICATION_EVIDENCE.get(row["isin"])
+        # Produktbelege tragen ihr eigenes Pruefdatum, feste
+        # Katalogzuordnungen den Katalogstand.
+        expected_as_of = (evidence["as_of"] if evidence
+                          else CLASSIFICATION_CATALOG_AS_OF)
+        assert row["as_of"] == expected_as_of
         assert all(url.startswith("https://") for _label, url in row["legal_sources"])
         assert all(url.startswith("https://") for _label, url in row["product_sources"])
 
@@ -164,7 +166,7 @@ def test_transparency_catalog_distinguishes_product_evidence_from_rules():
         if row["evidence_status"] == "standard_classification"
     }
     assert product_verified == set(PRODUCT_CLASSIFICATION_EVIDENCE)
-    assert len(product_verified) == 49
+    assert len(product_verified) == 56
     assert standard == set(ETF_CLASSIFICATION) - product_verified
     assert all(catalog_by_isin[isin]["product_sources"] for isin in product_verified)
     assert all(not catalog_by_isin[isin]["product_sources"] for isin in standard)
@@ -225,15 +227,62 @@ def test_transparency_catalog_csv_contains_all_rows_and_sources():
     assert "gesetze-im-internet.de" in gld["Rechtsquellen"]
 
 
-if __name__ == "__main__":
-    test_active_table_contains_only_valid_current_isins()
-    test_every_resolved_legal_case_has_consistent_primary_evidence()
-    test_closed_end_fund_quota_decisions_are_product_specific()
-    test_trusts_are_funds_but_do_not_get_unproved_dba_dividend_cap()
-    test_partnership_and_equity_quota_outcomes_are_final_routes()
-    test_history_only_upload_products_are_final_and_evidenced()
-    test_transparency_catalog_covers_every_active_classification_once()
-    test_transparency_catalog_distinguishes_product_evidence_from_rules()
-    test_transparency_catalog_keeps_requested_unknowns_unclassified()
-    test_transparency_catalog_csv_contains_all_rows_and_sources()
-    print("OK: ISIN corrections, evidence, and transparency catalog")
+def test_commodity_etcs_without_delivery_claim_are_not_funds():
+    rows = {row["isin"]: row
+            for row in get_classification_catalog(EXPECTED_NO_INVSTG_ETCS)}
+    for isin in EXPECTED_NO_INVSTG_ETCS:
+        assert get_classification(isin) == "no_invstg"
+        row = rows[isin]
+        assert row["evidence_status"] == "product_verified"
+        assert row["tax_route"] == "Anlage KAP · Topf 2"
+        assert "Rn. 48" in row["decision_reason"]
+        assert "Rn. 57" in row["decision_reason"]
+        # Emittentenbelege: WisdomTree selbst oder Final Terms im FCA-Archiv.
+        assert all("wisdomtree" in url or "data.fca.org.uk/" in url
+                   for _label, url in row["product_sources"])
+        assert {label for label, _url in row["product_sources"]} <= {
+            "WisdomTree-Produktseite", "WisdomTree-Produktdokument",
+            "Final Terms (FCA-Archiv)",
+        }
+
+
+def test_transparency_catalog_shows_manual_assignments_only_for_unknowns():
+    unknown_isin = "DE0000000000"
+    rows = get_classification_catalog(
+        ["US78463V1070", unknown_isin],
+        manual_classifications={
+            unknown_isin: "no_invstg",
+            # Katalogeintraege gehen vor: GLD bleibt Sonstiger Fonds.
+            "US78463V1070": "no_invstg",
+        },
+    )
+    by_isin = {row["isin"]: row for row in rows}
+    manual = by_isin[unknown_isin]
+    assert manual["classification"] == "no_invstg"
+    assert manual["evidence_status"] == "user_assigned"
+    assert manual["evidence_label"] == "Manuelle Zuordnung"
+    assert manual["tax_route"] == "Anlage KAP · Topf 2"
+    assert "manuell" in manual["decision_reason"]
+    assert by_isin["US78463V1070"]["classification"] == "sonstiger_fonds"
+
+    so_rows = get_classification_catalog(
+        [unknown_isin], manual_classifications={unknown_isin: "anlage_so"})
+    assert so_rows[0]["classification_label"] == "Anlage SO"
+    # Nur no_invstg und anlage_so sind als manuelle Zuordnung zulaessig.
+    fund_rows = get_classification_catalog(
+        [unknown_isin], manual_classifications={unknown_isin: "aktienfonds"})
+    assert fund_rows[0]["evidence_status"] == "user_confirmation_required"
+
+    # Anlage SO auf ein katalogisiertes ETN zeigt den gerechneten Pfad und
+    # nennt die abweichende Katalogzuordnung (Engine: SO-Override vor Katalog).
+    vxx = "US06748M1962"
+    vxx_row = get_classification_catalog(
+        [vxx], manual_classifications={vxx: "anlage_so"})[0]
+    assert vxx_row["classification"] == "anlage_so"
+    assert vxx_row["ticker"] == "VXX"
+    assert vxx_row["evidence_status"] == "user_assigned"
+    assert "Katalogzuordnung: Kein Investmentfonds" in vxx_row["decision_reason"]
+    # Ein manuelles no_invstg ueberschreibt keinen Katalogeintrag.
+    vxx_plain = get_classification_catalog(
+        [vxx], manual_classifications={vxx: "no_invstg"})[0]
+    assert vxx_plain["evidence_status"] == "standard_classification"

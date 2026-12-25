@@ -217,6 +217,7 @@ ETF_CLASSIFICATION = {
     'US25459W4583': ('SOXL', 'Direxion Daily Semiconductor Bull 3X Shares',     'sonstiger_fonds'),   # cbonds /etf/5683/
     'US25460G1123': ('SOXS', 'Direxion Daily Semiconductor Bear 3X Shares',     'sonstiger_fonds'),   # cbonds /etf/5681/
     'US74347Y7489': ('BOIL', 'ProShares Ultra Bloomberg Natural Gas (2x)',       'sonstiger_fonds'),  # 2x leveraged Nat Gas Futures
+    'US25460G2865': ('TSLL', 'Direxion Daily TSLA Bull 2X ETF',                 'sonstiger_fonds'),  # 2x Einzelaktie, Swaps/Optionen; keine Aktienquote zugesagt
     'US25460G7815': ('NUGT', 'Direxion Daily Gold Miners Index Bull 2X Shares',  'sonstiger_fonds'),  # 2x leveraged, Swaps/Futures
     'US25461A4783': ('DUST', 'Direxion Daily Gold Miners Index Bear 2X Shares',  'sonstiger_fonds'),  # 2x inverse, Swaps/Futures
     'US25460G8318': ('JNUG', 'Direxion Daily Junior Gold Miners Index Bull 2X',  'sonstiger_fonds'),  # 2x leveraged, Swaps/Futures
@@ -357,7 +358,12 @@ ETF_CLASSIFICATION = {
     # --- Kein Investmentfonds: Schuldverschreibungen / ETPs ---
     'DE000A4A59D2': ('BSOL', 'Bitwise Solana Staking ETP (DE)',                 'no_invstg'),  # deutsche ETP-Variante (Schuldverschreibung, kein Fonds)
     'CH1471826029': ('HYPE', '21Shares Hyperliquid Staking ETP',                'no_invstg'),  # Krypto-ETN (CH), einzelner Basiswert; gilt für HYPEEUR und HYPEUSD
+    'US74350X4051': ('BITO', 'ProShares Bitcoin ETF',                           'sonstiger_fonds'),  # neue ISIN seit Reverse-Split 1:2 am 19.11.2026
     'US74347G4405': ('BITO', 'ProShares Bitcoin Strategy ETF',                  'sonstiger_fonds'),  # Investment Company Act 1940, BTC-Futures + Treasuries → InvStG
+    'US92864M3016': ('BITX', '2x Bitcoin ETF (Volatility Shares)',              'sonstiger_fonds'),  # Investment Company Act 1940 (nicht VS Trust); BTC-Futures → InvStG
+
+    # --- Options-Einkommensfonds ohne Aktienquote ---
+    'US88636J6597': ('YMAX', 'YieldMax Universe Fund of Option Income ETFs',    'sonstiger_fonds'),  # Dachfonds; Zielfonds überwiegend Optionen + Treasuries
 
     # --- ETNs (Schuldverschreibungen, kein Fonds) ---
     'US06748M1962': ('VXX',  'iPath Series B S&P 500 VIX Short-Term Futures ETN', 'no_invstg'),  # ETN = Inhaberschuldverschreibung
@@ -381,6 +387,15 @@ ETF_CLASSIFICATION = {
 
     # --- Gehebelte/Inverse Rohstoff-ETPs (kein Investmentfonds) ---
     'IE00B6X4BP29': ('3GOS',  'WisdomTree Gold 3x Daily Short',                  'no_invstg'),  # gehebeltes ETP, Schuldverschreibung
+
+    # --- Rohstoff-ETCs ohne physische Deckung (Schuldverschreibung, kein Investmentfonds) ---
+    # Swap-basierte Index-Nachbildung, kein Lieferanspruch: sonstige
+    # Kapitalforderung nach § 20 Abs. 2 S. 1 Nr. 7 EStG (BMF-Schreiben vom
+    # 14.05.2025 Rn. 48; Abgrenzung zu § 23 EStG nach Rn. 57), Topf 2.
+    # Belege in PRODUCT_CLASSIFICATION_EVIDENCE.
+    'JE00B78CGV99': ('BRNT',  'WisdomTree Brent Crude Oil',                      'no_invstg'),
+    'GB00B15KYG56': ('AIGI',  'WisdomTree Industrial Metals',                    'no_invstg'),
+    'GB00B15KYH63': ('AIGA',  'WisdomTree Agriculture',                          'no_invstg'),
 
     # --- Weitere physische / futuresbasierte Trusts ---
     'US0032621023': ('PALL',  'abrdn Physical Palladium Shares ETF',             'sonstiger_fonds'),
@@ -437,114 +452,11 @@ def is_valid_isin(isin: str) -> bool:
     return total % 10 == 0
 
 
-# Alte fehlerhafte Kennnummern bleiben ausschliesslich als nachvollziehbarer
-# Korrektur-Audit erhalten. Sie sind keine aktiven Lookup-Schluessel. Der dritte
-# Wert verweist auf die primaere Emittenten-/SEC-Quellengruppe unten.
-ISIN_CORRECTIONS = {
-    'US26922A2303': ('DGRO', 'US46434V6213', 'ishares'),
-    'US37950E4090': ('CHIQ', 'US37950E4089', 'global_x'),
-    'US78467X2090': ('DIA', 'US78467X1090', 'state_street'),
-    'US0321088883': ('DIVO', 'US0321084099', 'amplify'),
-    'US4642872341': ('EEM', 'US4642872349', 'ishares'),
-    'US4642877730': ('EWJ', 'US46434G8226', 'ishares'),
-    'US4642883523': ('EWT', 'US46434G7723', 'ishares'),
-    'US33734X1054': ('FDN', 'US33733E3027', 'first_trust'),
-    'US33733E1008': ('FPX', 'US3369201039', 'first_trust'),
-    'US4642875017': ('IAI', 'US4642887941', 'ishares'),
-    'US4642876557': ('IWM', 'US4642876555', 'ishares'),
-    'US4642877696': ('IWS', 'US4642874733', 'ishares'),
-    'US4642871771': ('IYF', 'US4642877884', 'ishares'),
-    'US78464A7939': ('KCE', 'US78464A7717', 'state_street'),
-    'US78464A7468': ('KIE', 'US78464A7899', 'state_street'),
-    'US37954Y8559': ('LIT', 'US37954Y8553', 'global_x'),
-    'US46090E2017': ('PPA', 'US46137V1008', 'invesco'),
-    'US8085248694': ('SCHX', 'US8085242019', 'schwab'),
-    'US92189F6093': ('SLX', 'US92189F2056', 'vaneck'),
-    'US46138G1031': ('TAN', 'US46138G7060', 'invesco'),
-    'US9220427752': ('VGK', 'US9220428745', 'vanguard'),
-    'US9229088637': ('VOO', 'US9229083632', 'vanguard'),
-    'US9229087286': ('VTV', 'US9229087443', 'vanguard'),
-    'US78464A7307': ('XAR', 'US78464A6313', 'state_street'),
-    'US78464A8690': ('XES', 'US78468R5494', 'state_street'),
-    'US78464A8504': ('XHB', 'US78464A8889', 'state_street'),
-    'US78464A7144': ('XRT', 'US78464A7147', 'state_street'),
-    'US78464A8488': ('XSD', 'US78464A8624', 'state_street'),
-    'US78467Y1070': ('MDY', 'US78467Y1073', 'state_street'),
-    'US4642883984': ('ACWX', 'US4642882405', 'ishares'),
-    'US74347A8351': ('SSO', 'US74347R1077', 'proshares'),
-    'US74347X8492': ('UVXY', 'US74347Y6804', 'proshares'),
-    'US25459L8820': ('CURE', 'US25459Y8764', 'direxion'),
-    'US25459L7642': ('DFEN', 'US25460E6611', 'direxion'),
-    'US25459L7691': ('DPST', 'US25460G1537', 'direxion'),
-    'US74347F7061': ('EDC', 'US25490K2814', 'direxion'),
-    'US74347F7022': ('EFO', 'US74347X5005', 'proshares'),
-    'US25459L7984': ('EURL', 'US25459Y2809', 'direxion'),
-    'US25459L7078': ('FAS', 'US25459Y6941', 'direxion'),
-    'US25459L6659': ('INDL', 'US25490K3317', 'direxion'),
-    'US25459L7896': ('MEXX', 'US25460E2818', 'direxion'),
-    'US25459L7918': ('NAIL', 'US25490K5965', 'direxion'),
-    'US69347Q1076': ('PILL', 'US25460E6462', 'direxion'),
-    'US74347A8440': ('QLD', 'US74347R2067', 'proshares'),
-    'US25459L7609': ('RXD', 'US74350P4853', 'proshares'),
-    'US25459L7136': ('SPXL', 'US25459W8626', 'direxion'),
-    'US25459L7285': ('TNA', 'US25459W8477', 'direxion'),
-    'US74347B7421': ('URTY', 'US74347X7993', 'proshares'),
-    'US25459L7376': ('UTSL', 'US25460E7114', 'direxion'),
-    'US25459L7437': ('YINN', 'US25460G1958', 'direxion'),
-    'US25459L7094': ('NUGT', 'US25460G7815', 'direxion'),
-    'US78468R7068': ('CWB', 'US78464A3591', 'state_street'),
-    'US4642885133': ('HYG', 'US4642885135', 'ishares'),
-    'US4642872429': ('LQD', 'US4642872422', 'ishares'),
-    'US78468R8785': ('JNK', 'US78468R6229', 'state_street'),
-    'US69347A5369': ('PICB', 'US46138E6361', 'invesco'),
-    'US4642871763': ('TIP', 'US4642871762', 'ishares'),
-    'US4642878501': ('COMT', 'US46431W8534', 'ishares'),
-    'US46138G1013': ('DBC', 'US46138B1035', 'invesco'),
-    'US88107A1051': ('WEAT', 'US88166A8707', 'teucrium'),
-    'US11410J2026': ('BDRY', 'US03210A1079', 'amplify'),
-    'US97717W8281': ('GDE', 'US97717Y5684', 'wisdomtree'),
-    'US18500Q1040': ('GLDM', 'US98149E3036', 'state_street'),
-    'US3837861092': ('GBTC', 'US3896371099', 'grayscale'),
-    'US62386A6997': ('FNGU', 'US0636793855', 'bmo'),
-    'US06742L4785': ('JJG', 'US06746P5228', 'barclays_jjg'),
-    'US06742W5R66': ('DLBR', 'US17325K5294', 'citi'),
-    'US01924U1097': ('PALL', 'US0032621023', 'abrdn'),
-    'US46138G7896': ('PCY', 'US46138E7849', 'invesco'),
-    'US06747R4772': ('VXX', 'US06748M1962', 'barclays_vxx'),
-}
-
-IDENTIFIER_PRIMARY_SOURCES = {
-    'abrdn': 'https://www.sec.gov/Archives/edgar/data/1459862/000199937126004881/pall-10k_123125.htm',
-    'amplify': 'https://amplifyetfs.com/',
-    'barclays_jjg': 'https://www.sec.gov/Archives/edgar/data/312070/000119312522208297/d340152dfwp.htm',
-    'barclays_vxx': 'https://www.sec.gov/Archives/edgar/data/312070/000191870425013577/form424b2.htm',
-    'bmo': 'https://microsectors.com/insights/bmo-announces-upcoming-ticker-symbol-change-for-microsectors-fang-3x-leveraged-etns/',
-    'citi': 'https://www.sec.gov/Archives/edgar/data/831001/000095010317007894/dp79533_424b2-liboretns.htm',
-    'direxion': 'https://www.direxion.com/etfs',
-    'first_trust': 'https://www.ftportfolios.com/Retail/Etf/EtfSummary.aspx',
-    'global_x': 'https://www.globalxetfs.com/funds',
-    'grayscale': 'https://www.sec.gov/Archives/edgar/data/1588489/000119312526071956/gbtc-20251231.htm',
-    'invesco': 'https://www.invesco.com/us/financial-products/etfs/product-detail',
-    'ishares': 'https://www.ishares.com/us/products/etf-investments',
-    'proshares': 'https://www.proshares.com/our-etfs/find-leveraged-and-inverse-etfs',
-    'schwab': 'https://www.schwabassetmanagement.com/products/etfs',
-    'state_street': 'https://www.ssga.com/us/en/intermediary/capabilities/etfs/fund-finder',
-    'teucrium': 'https://teucrium.com/weat',
-    'vaneck': 'https://www.vaneck.com/us/en/investments/',
-    'vanguard': 'https://investor.vanguard.com/investment-products/list/etfs',
-    'wisdomtree': 'https://www.wisdomtree.com/investments/etfs',
-}
-
 LEGAL_PRIMARY_SOURCES = {
     'invstg': 'https://www.gesetze-im-internet.de/invstg_2018/BJNR173010016.html',
     'kagb_1': 'https://www.gesetze-im-internet.de/kagb/__1.html',
     'estg_20': 'https://www.gesetze-im-internet.de/estg/__20.html',
     'estg_23': 'https://www.gesetze-im-internet.de/estg/__23.html',
-    'ao_89': 'https://www.gesetze-im-internet.de/ao_1977/__89.html',
-    'stauskv_2': 'https://www.gesetze-im-internet.de/stauskv/__2.html',
-    'invstg_bmf_2025': ('https://www.bundesfinanzministerium.de/Content/DE/Downloads/'
-                        'BMF_Schreiben/Steuerarten/Investmentsteuer/2025-11-24-'
-                        'anwendungsfragen-InvStG.pdf?__blob=publicationFile&v=4'),
 }
 
 LEGAL_PRIMARY_SOURCE_LABELS = {
@@ -552,9 +464,6 @@ LEGAL_PRIMARY_SOURCE_LABELS = {
     'kagb_1': '§ 1 KAGB',
     'estg_20': '§ 20 EStG',
     'estg_23': '§ 23 EStG',
-    'ao_89': '§ 89 AO',
-    'stauskv_2': '§ 2 StAuskV',
-    'invstg_bmf_2025': 'BMF-Anwendungsschreiben zum InvStG (24.11.2025)',
 }
 
 CLASSIFICATION_CATALOG_AS_OF = '2026-08-08'
@@ -784,6 +693,53 @@ PRODUCT_CLASSIFICATION_EVIDENCE['LU0290358497'] = _evidence(
     'https://etf.dws.com/download/asset/21148431-c688-4992-b674-a8c122ec6de2',
 )
 
+_DERIVATIVE_FUNDS = {
+    'US92864M3016': (
+        'US-Registered-Investment-Company-Fonds (Volatility Shares Trust)',
+        'mindestens 80 % Bitcoin-bezogene Instrumente, vor allem Futures; '
+        'keine Mindestquote für Kapitalbeteiligungen',
+        ('https://www.sec.gov/Archives/edgar/data/1884021/000121390026072183/'
+         'ea0295205-01_485bpos.htm',),
+    ),
+    # Fortführung von US74347G4405 nach dem Reverse-Split 1:2.
+    'US74350X4051': (
+        'US-Registered-Investment-Company-Fonds (ProShares Trust)',
+        'Bitcoin-Futures und Swaps; keine Mindestquote für Kapitalbeteiligungen',
+        ('https://www.proshares.com/press-releases/proshares-announces-share-splits',
+         'https://www.proshares.com/our-etfs/strategic/bito'),
+    ),
+    'US25460G2865': (
+        'US-Registered-Investment-Company-Fonds (Direxion Shares ETF Trust)',
+        '80-%-Quote gilt für TSLA-Aktien und Derivate zusammen; '
+        'keine eigene Mindestquote für Kapitalbeteiligungen',
+        ('https://www.sec.gov/Archives/edgar/data/1424958/000119312524083681/'
+         'd823444d497k.htm',
+         'https://www.direxion.com/uploads/TSLL-TSLS-Fact-Sheet.pdf'),
+    ),
+    'US88636J6597': (
+        'US-Registered-Investment-Company-Dachfonds (Tidal Trust II)',
+        '80-%-Quote gilt für YieldMax-Zielfonds mit überwiegend optionsbasierter '
+        'Strategie und US-Staatsanleihen; '
+        'keine Mindestquote für Kapitalbeteiligungen',
+        ('https://www.sec.gov/Archives/edgar/data/0001924868/000199937126013072/'
+         'yieldmax-497_061826.htm',
+         'https://yieldmaxetfs.com/ymax/prospectus'),
+    ),
+}
+for _isin, (_legal_form, _quota_basis, _sources) in _DERIVATIVE_FUNDS.items():
+    PRODUCT_CLASSIFICATION_EVIDENCE[_isin] = {
+        'status': 'verified',
+        'as_of': '2026-12-22',
+        'classification': 'sonstiger_fonds',
+        'legal_form': _legal_form,
+        'invstg_basis': '§ 1 Abs. 2, 3 InvStG i.V.m. § 1 Abs. 1 KAGB',
+        'quota_basis': _quota_basis,
+        'sources': (
+            LEGAL_PRIMARY_SOURCES['invstg'], LEGAL_PRIMARY_SOURCES['kagb_1'],
+            *_sources,
+        ),
+    }
+
 for _isin, _source in {
     'US91232N2071': 'https://www.sec.gov/Archives/edgar/data/1327068/000110465926021501/uso-20251231x10k.htm',
     'US9123184098': 'https://www.sec.gov/Archives/edgar/data/1376227/000110465926021507/ung-20251231x10k.htm',
@@ -795,19 +751,63 @@ for _isin, _source in {
         _source,
     )
 
+# Rohstoff-ETCs der WisdomTree Commodity Securities Limited (Jersey): laut
+# Emittent Schuldverschreibung ("debt security"), synthetische Nachbildung
+# ueber einen voll besicherten Swap, keine physische Lieferung. Damit kein
+# Investmentvermoegen, sondern sonstige Kapitalforderung ohne Lieferanspruch
+# (BMF-Schreiben vom 14.05.2025 Rn. 48; Abgrenzung nach Rn. 57).
+for _isin, (_as_of, _sources) in {
+    'JE00B78CGV99': ('2026-12-13', (
+        'https://www.wisdomtree.eu/en-gb/products/ucits-etfs-unleveraged-etps/'
+        'commodities/wisdomtree-brent-crude-oil',
+        'https://dataspanapi.wisdomtree.com/pdr/documents/PRIIP_KID/CSL/IE/'
+        'EN-IE/JE00B78CGV99/',
+    )),
+    'GB00B15KYG56': ('2026-12-13', (
+        'https://www.wisdomtree.eu/en-ch/products/ucits-etfs-unleveraged-etps/'
+        'commodities/wisdomtree-industrial-metals',
+        'https://dataspanapi.wisdomtree.com/pdr/documents/FINALTERMS/CSL/EU/'
+        'en-GB/GB00B15KYG56/',
+    )),
+    # Final Terms vom 10.08.2022 im FCA-Archiv: "debt security" der WisdomTree
+    # Commodity Securities Limited auf den Bloomberg Agriculture Subindex,
+    # Limited Recourse, Rücknahme gegen Geld.
+    'GB00B15KYH63': ('2026-12-15', (
+        'https://data.fca.org.uk/artefacts/NSM/Portal/NI-000057536/'
+        'NI-000057536.pdf',
+    )),
+}.items():
+    PRODUCT_CLASSIFICATION_EVIDENCE[_isin] = {
+        'status': 'verified',
+        'as_of': _as_of,
+        'classification': 'no_invstg',
+        'legal_form': (
+            'besicherte Schuldverschreibung (ETC) der WisdomTree Commodity '
+            'Securities Limited, Jersey'
+        ),
+        'invstg_basis': (
+            '§ 1 Abs. 2 InvStG i.V.m. § 1 Abs. 1 KAGB: Schuldverschreibung, '
+            'kein Investmentvermögen'
+        ),
+        'quota_basis': (
+            'Fondsquote nicht anwendbar; synthetische Nachbildung eines '
+            'Rohstoffindex über besicherte Rohstoffkontrakte (Swaps), '
+            'Rückzahlung in Geld abhängig vom Indexstand, keine physische '
+            'Hinterlegung und kein Lieferanspruch. Damit sonstige '
+            'Kapitalforderung nach § 20 Abs. 2 S. 1 Nr. 7 EStG '
+            '(BMF-Schreiben vom 14.05.2025, Rn. 48); kein '
+            'Sachleistungsanspruch im Sinne von Rn. 57 S. 2, daher nicht '
+            '§ 23 EStG'
+        ),
+        'sources': (
+            LEGAL_PRIMARY_SOURCES['invstg'],
+            LEGAL_PRIMARY_SOURCES['estg_20'],
+        ) + _sources,
+    }
+
 # Keine bekannte Produktentscheidung bleibt in einer Altpfad-Quarantaene. Diese
 # API bleibt fuer kuenftige, wirklich ungeklärte Produkte kompatibel.
 ETF_CLASSIFICATION_REVIEW = {}
-
-
-# ── Reverse-Lookup: Ticker → ISIN ────────────────────────────────────────────
-TICKER_TO_ISIN = {}
-for isin, (ticker, name, classification) in ETF_CLASSIFICATION.items():
-    if ticker not in TICKER_TO_ISIN:
-        TICKER_TO_ISIN[ticker] = isin
-for isin, (ticker, name, classification, reason) in ETF_CLASSIFICATION_REVIEW.items():
-    if is_valid_isin(isin) and ticker not in TICKER_TO_ISIN:
-        TICKER_TO_ISIN[ticker] = isin
 
 
 # DBA-Beta: 15 % fuer aktive US-domizilierte InvStG-Fonds der Tabelle
@@ -902,14 +902,6 @@ def is_known_etf(isin: str) -> bool:
     return isin in ETF_CLASSIFICATION or isin in ETF_CLASSIFICATION_REVIEW
 
 
-def is_investment_fund(isin: str) -> bool:
-    """Check if ISIN is an Investmentfonds i.S.d. InvStG."""
-    entry = ETF_CLASSIFICATION.get(isin)
-    if entry is None:
-        return False
-    return entry[2] not in ('no_invstg', 'personengesellschaft', 'anlage_so')
-
-
 def is_anlage_so(isin: str) -> bool:
     """Check if ISIN is a physical Gold-ETC with delivery claim (§23 EStG)."""
     entry = ETF_CLASSIFICATION.get(isin)
@@ -941,21 +933,6 @@ def get_foreign_tax_treaty_rate(isin: str):
     return FOREIGN_TAX_TREATY_RATES.get(isin)
 
 
-def lookup_by_ticker(ticker: str):
-    """Lookup ETF by ticker symbol. Returns same dict as get_etf_info or None."""
-    if not ticker:
-        return None
-    isin = TICKER_TO_ISIN.get(ticker.upper())
-    if isin is None:
-        return None
-    return get_etf_info(isin)
-
-
-def get_unknown_etf_isins(traded_isins):
-    """Return unknown or deliberately unclassified ETF/ETP identifiers."""
-    return [isin for isin in traded_isins if get_classification(isin) is None]
-
-
 def _source_links(source_keys):
     """Return display labels and URLs for legal source keys."""
     return tuple(
@@ -972,6 +949,12 @@ def _product_source_label(url):
         return 'DWS-Produktdokument'
     if 'direxion.com/' in url:
         return 'Direxion-Produktseite'
+    if 'dataspanapi.wisdomtree.com/' in url:
+        return 'WisdomTree-Produktdokument'
+    if 'wisdomtree.eu/' in url or 'wisdomtree.com/' in url:
+        return 'WisdomTree-Produktseite'
+    if 'data.fca.org.uk/' in url:
+        return 'Final Terms (FCA-Archiv)'
     return 'Produktdokument'
 
 
@@ -1006,14 +989,66 @@ def _unknown_catalog_row(isin):
     }
 
 
-def get_classification_catalog(isins=None):
+# Manuelle Zuordnungen, die die GUI fuer nicht katalogisierte Produkte
+# erlaubt (Bereich Prueffaelle). Beide fuehren aus dem InvStG heraus.
+MANUAL_CLASSIFICATIONS = ('no_invstg', 'anlage_so')
+
+
+def _manual_catalog_row(isin, classification, catalogue_entry=None):
+    presentation = _CLASSIFICATION_PRESENTATION[classification]
+    if catalogue_entry is None:
+        ticker, name = isin, ''
+        reason = (
+            'Die ISIN ist nicht im Klassifikationskatalog enthalten. Sie wurde '
+            f"im Bereich Prüffälle manuell als {presentation['label']} "
+            'zugeordnet und wird so berechnet. Die Einordnung beruht auf '
+            'dieser Angabe und ist nicht produktindividuell geprüft.'
+        )
+    else:
+        ticker, name, catalogue_cls = catalogue_entry
+        catalogue_label = _CLASSIFICATION_PRESENTATION[catalogue_cls]['label']
+        reason = (
+            f"Katalogzuordnung: {catalogue_label}. Abweichend davon wurde das "
+            f"Produkt im Bereich Prüffälle manuell als {presentation['label']} "
+            'zugeordnet und wird so berechnet. Die Abweichung beruht auf '
+            'dieser Angabe.'
+        )
+    return {
+        'isin': isin,
+        'ticker': ticker,
+        'name': name,
+        'classification': classification,
+        'classification_label': presentation['label'],
+        'tfs_rate': None,
+        'tfs_label': _tfs_label(None),
+        'tax_route': presentation['tax_route'],
+        'legal_form': 'Nicht festgestellt (Angabe des Nutzers)',
+        'decision_reason': reason,
+        'legal_basis': presentation['legal_basis'],
+        'evidence_status': 'user_assigned',
+        'evidence_label': 'Manuelle Zuordnung',
+        'as_of': CLASSIFICATION_CATALOG_AS_OF,
+        'legal_sources': _source_links(presentation['legal_source_keys']),
+        'product_sources': (),
+    }
+
+
+def get_classification_catalog(isins=None, manual_classifications=None):
     """Build reusable transparency rows for all or selected product ISINs.
 
     Product-specific evidence is reported separately from a normal table
     classification so callers never present a generic catalogue entry as an
     individually researched product decision. Requested unknown ISINs are
-    returned as visibly unclassified rows.
+    returned as visibly unclassified rows, unless ``manual_classifications``
+    ({isin: 'no_invstg' | 'anlage_so'}) carries the user's manual assignment.
+    It mirrors the engine: 'no_invstg' applies to unknown ISINs only,
+    'anlage_so' also to catalogued 'no_invstg' products (the GUI offers both).
     """
+    manual_classifications = {
+        str(isin).strip().upper(): cls
+        for isin, cls in (manual_classifications or {}).items()
+        if cls in MANUAL_CLASSIFICATIONS
+    }
     if isins is None:
         selected_isins = set(ETF_CLASSIFICATION)
     else:
@@ -1028,10 +1063,18 @@ def get_classification_catalog(isins=None):
     for isin in selected_isins:
         entry = ETF_CLASSIFICATION.get(isin)
         if entry is None:
-            rows.append(_unknown_catalog_row(isin))
+            if isin in manual_classifications:
+                rows.append(_manual_catalog_row(
+                    isin, manual_classifications[isin]))
+            else:
+                rows.append(_unknown_catalog_row(isin))
             continue
 
         ticker, name, classification = entry
+        if (classification == 'no_invstg'
+                and manual_classifications.get(isin) == 'anlage_so'):
+            rows.append(_manual_catalog_row(isin, 'anlage_so', entry))
+            continue
         presentation = _CLASSIFICATION_PRESENTATION[classification]
         rate = TEILFREISTELLUNG.get(classification)
         evidence = PRODUCT_CLASSIFICATION_EVIDENCE.get(isin)
@@ -1140,40 +1183,3 @@ def classification_catalog_to_csv(rows=None):
             ),
         })
     return output.getvalue()
-
-
-# ── Selbsttest ────────────────────────────────────────────────────────────────
-if __name__ == '__main__':
-    print(f"ETF-Klassifikation: {len(ETF_CLASSIFICATION)} Eintraege")
-    print()
-
-    # Zaehle nach Kategorie
-    counts = {}
-    for isin, (ticker, name, cls) in ETF_CLASSIFICATION.items():
-        counts[cls] = counts.get(cls, 0) + 1
-    for cls, count in sorted(counts.items()):
-        rate = TEILFREISTELLUNG.get(cls)
-        rate_str = f"{rate*100:.0f}%" if rate is not None else "n/a"
-        print(f"  {cls:20s}: {count:3d} ETFs  (Teilfreistellung: {rate_str})")
-
-    # Stichproben pro Kategorie
-    print()
-    for cls_name in [
-            'aktienfonds', 'sonstiger_fonds', 'no_invstg',
-            'personengesellschaft', 'anlage_so']:
-        examples = [(t, n) for _, (t, n, c) in ETF_CLASSIFICATION.items() if c == cls_name][:3]
-        print(f"  {cls_name}: z.B. {', '.join(t for t, n in examples)}")
-
-    # Duplikat-Check
-    print()
-    seen_tickers = {}
-    duplicate_tickers = []
-    for isin, (ticker, name, cls) in ETF_CLASSIFICATION.items():
-        if ticker in seen_tickers and seen_tickers[ticker] != isin:
-            print(f"  WARNUNG: Ticker {ticker} hat mehrere ISINs: {seen_tickers[ticker]}, {isin}")
-            duplicate_tickers.append(ticker)
-        seen_tickers[ticker] = isin
-    print(
-        f"Duplikat-Check: {len(seen_tickers)} unique Ticker, "
-        f"{len(duplicate_tickers)} Mehrfach-Ticker."
-    )

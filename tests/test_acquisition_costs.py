@@ -14,7 +14,7 @@ from acquisition_costs import (
     PurchaseGroup, _transfer_cases, matching_case, purchase_lot, read_csv, write_csv,
 )
 from calculate_tax_report import calculate_tax
-from extract_ibkr_data import extract_fx_multi_xml, extract_quarterly_xmls, parse_ibkr_xml
+from tests.helpers import extract
 from ui_model import build_final_values, collect_notices, default_toggles
 
 
@@ -60,7 +60,7 @@ def from_xml(body, entries=None):
     with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
         path = Path(tmp) / 'statement.xml'
         path.write_text(statement(body), encoding='utf-8')
-        parse_ibkr_xml(path, tmp)
+        extract([path], tmp)
         return calculate_tax(tmp, acquisition_entries=entries)
 
 
@@ -79,11 +79,8 @@ class AcquisitionCosts(unittest.TestCase):
                          {n['id'] for n in collect_notices(empty)})
 
     def test_missing_transfer_section_in_quarter_or_history_is_reported(self):
-        for extract, year, end in (
-            (extract_quarterly_xmls, 2025, '2025-03-31'),
-            (extract_fx_multi_xml, 2024, '2024-12-31'),
-        ):
-            with self.subTest(extract=extract.__name__), tempfile.TemporaryDirectory() as tmp, \
+        for year, end in ((2025, '2025-03-31'), (2024, '2024-12-31')):
+            with self.subTest(year=year), tempfile.TemporaryDirectory() as tmp, \
                     contextlib.redirect_stdout(io.StringIO()):
                 path = Path(tmp)
                 earlier = path / 'earlier.xml'
@@ -252,7 +249,8 @@ class AcquisitionCosts(unittest.TestCase):
                   'tradeDate="2025-06-02" reportDate="2025-06-02" buySell="SELL" '
                   'openCloseIndicator="C" fifoPnlRealized="300" ')
         body = (f'<Trades><Trade levelOfDetail="EXECUTION" transactionType="ExchTrade" '
-                f'transactionID="9" quantity="-10" netCash="1500" cost="-1200" {common}/>'
+                f'transactionID="9" quantity="-10" tradePrice="150" netCash="1500" '
+                f'cost="-1200" {common}/>'
                 f'<Lot levelOfDetail="CLOSED_LOT" quantity="10" cost="1200" '
                 f'openDateTime="{bought}" {common}/></Trades>'
                 f'<Transfers>{moves}</Transfers><ConversionRates>'
@@ -279,13 +277,9 @@ class AcquisitionCosts(unittest.TestCase):
             close = path / 'close.xml'
             transfer.write_text(statement(inbound(), end='2025-03-31'), encoding='utf-8')
             close.write_text(statement(sale(), start='2025-04-01'), encoding='utf-8')
-            extract_quarterly_xmls([transfer, close], path)
+            extract([transfer, close], path)
             self.assertTrue((path / 'position_transfers.csv').is_file())
             transfer.write_text(statement(inbound().replace('2025-01-02', '2024-12-31'),
                                           start='2024-01-01', end='2024-12-31'), encoding='utf-8')
-            extract_fx_multi_xml([transfer, close], path)
+            extract([transfer, close], path)
             self.assertEqual(len(calculate_tax(path)['audit']['acquisition_costs']['transfer_missing']), 1)
-
-
-if __name__ == '__main__':
-    unittest.main()

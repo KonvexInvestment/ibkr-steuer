@@ -923,31 +923,3 @@ def test_unlinked_lots_with_tax_are_a_review_case():
                     assert unlinked == 2, unlinked
                     assert 'closing_execution_unlinked' in notices, notices
     print('  OK  Lots ohne Ausführungs-ID mit TTAX bleiben Prüffall')
-
-
-if __name__ == "__main__":
-    test_real_option_pattern_applies_open_and_close_tax()
-    test_compact_dates_preserve_closed_lot_and_tax_matching()
-    test_open_tax_is_allocated_partially_across_years()
-    test_trade_taxes_field_prevents_double_counting()
-    test_break_even_close_becomes_topf2_loss()
-    test_kap_inv_tax_reduces_raw_gain_before_partial_exemption()
-    test_ambiguous_same_day_match_stays_manual_review()
-    test_short_option_open_tax_stays_manual_review()
-    test_missing_or_mismatched_lots_stay_review_items()
-    test_incomplete_lots_roll_back_only_the_affected_tax()
-    test_proven_other_opening_does_not_block_deferral()
-    test_open_position_and_unrelated_closes_remain_deferred()
-    test_daily_aggregate_tax_is_distributed_across_same_day_fills()
-    test_daily_aggregate_without_lot_ids_consumes_each_lot_once()
-    test_daily_aggregate_quantity_mismatch_stays_review()
-    test_daily_aggregate_partially_open_defers_remainder()
-    test_same_second_closes_share_lot_reduction()
-    test_described_quantity_identifies_single_fill_among_same_day_trades()
-    test_trade_quantity_field_is_primary_quantity_source()
-    test_net_daily_aggregate_after_intraday_sales()
-    test_tageskurs_gross_split_starts_from_result_after_tax()
-    test_tageskurs_ttax_allocation_ignores_lot_order()
-    test_tageskurs_gross_split_follows_the_closing_trade()
-    test_unlinked_lots_with_tax_are_a_review_case()
-    print("Alle TTAX-Tests bestanden.")
