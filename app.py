@@ -2028,6 +2028,10 @@ def build_plausibility(d, toggles):
             continue
         our_wht += calculate_tax_report.get_withholding_tax_for_reporting(
             item.get('amount_eur', 0))
+    # Quellensteuer auf Guthabenzinsen: nicht anrechenbar, bei IBKR enthalten.
+    for item in audit.get('interest_withholding', []):
+        our_wht += calculate_tax_report.get_withholding_tax_for_reporting(
+            item['amount_eur'])
     # US-Personengesellschaften: beobachtete QSt wird wegen §32d Abs. 5 EStG /
     # US-PTP-Einbehalt bewusst nicht auf Zeile 41 angerechnet, steht aber in
     # IBKRs QSt-Jahressumme — fuer den Plausibilitaetsabgleich zurueckrechnen.
@@ -5034,7 +5038,7 @@ Aus `statement_of_funds.csv` werden Cash-Positionen nach `activityCode` zugeordn
 | `INTP` | Stückzinsen (beim Kauf gezahlt) | Negative Einnahmen, Topf 2 (BMF Rn. 51) |
 | `DINT` | Debit Interest (Sollzinsen, Leihgebühren, CFD-Finanzierung) | **Nicht** in Topf 2. Werbungskosten, nach §20 Abs. 9 EStG durch den Sparer-Pauschbetrag abgegolten; nur nachrichtlich |
 | `CFD` | CFD-Zinsen und -Gebühren | Habenzinsen in Topf 2, Finanzierungskosten wie `DINT` nur nachrichtlich |
-| `FRTAX` / `WHT` | Quellensteuer (Withholding Tax) | Zeile 41 (anrechenbar). Ausnahmen: deutsche Kapitalertragsteuer auf DE-Wertpapieren geht nach Zeile 37/38; liegt sie auf einem DE-Fonds, wird sie als Prüffall gemeldet, da §32d Abs. 5 EStG nur ausländische Steuern erfasst und die Formularzuordnung nicht automatisierbar ist. Korrekturen für Ausschüttungen früherer Jahre gehören zur Anrechnung jenes Jahres und erscheinen als Prüffall |
+| `FRTAX` / `WHT` | Quellensteuer (Withholding Tax) | Zeile 41 (anrechenbar). Ausnahmen: deutsche Kapitalertragsteuer auf DE-Wertpapieren geht nach Zeile 37/38; liegt sie auf einem DE-Fonds, wird sie als Prüffall gemeldet, da §32d Abs. 5 EStG nur ausländische Steuern erfasst und die Formularzuordnung nicht automatisierbar ist. Korrekturen für Ausschüttungen früherer Jahre gehören zur Anrechnung jenes Jahres und erscheinen als Prüffall. Quellensteuer auf IBKR-Guthabenzinsen ist nicht anrechenbar (DBA-Satz 0 %) und erscheint als Prüffall |
 | `OFEE` / `STAX` | Gebühren, Umsatzsteuer | Nicht abziehbar (§20 Abs. 9), nur nachrichtlich |
 | `TTAX` | Transaktionssteuer | Nach §20 Abs. 4 EStG ergebniswirksam. IBKR bucht Finanztransaktionssteuern (French Daily Trade Charge Tax 0,3 %, seit 1. April 2025 0,4 %; Spanish Daily Trade Charge Tax 0,2 %) als Tagesaggregat pro Wertpapier. Die Stückzahl der Buchung (Feld `tradeQuantity`, ersatzweise Ende des Buchungstexts) ist die Summe der Kauf-Fills des Tages, bei Käufen und Verkäufen am selben Tag der Nettoerwerb (Käufe abzüglich Verkäufe); der Betrag wird nach Transaktionswert auf die Kauf-Fills verteilt. Verkaufssteuer mindert den Schluss-Trade sofort, Kaufsteuer wird über das geschlossene Lot anteilig bis zum Verkauf getragen; mehrere Schluss-Fills zur selben Sekunde teilen sich ein Lot mengenproportional. Bereits in `Trade.taxes` enthaltene Beträge werden nicht doppelt abgezogen. Prüffall bleiben Buchungen ohne konsistente Zuordnung (Stückzahl passt nicht, gemischte Richtungen, Verkauf ohne CLOSED_LOT-Beleg, Export ohne CLOSED_LOT-Zeilen), Steuern auf Stillhalter-Eröffnungen (Zufluss im Eröffnungsjahr, §11 EStG) sowie Instrumente mit eigenem Rechenweg (Anlage SO). Jede Buchung steht mit Status und Grund im Bereich Rechenwege |
 | `BUY` / `SELL` / `ADJ` / `ASSIGN` / `EXE` | Trade- und Settlement-Buchungen | Übersprungen; das realisierte Ergebnis kommt aus den Trade-Daten |
@@ -5774,6 +5778,16 @@ def _build_text_report():
                 f"{str(item.get('symbol') or item.get('isin') or ''):<12} "
                 f"{tag}"
                 f"{fmt_de(float(item.get('amount_eur') or 0)):>10} EUR\n")
+
+    if audit['interest_withholding']:
+        prior_wht_export += (
+            "\nQUELLENSTEUER AUF GUTHABENZINSEN (NICHT IN ZEILE 41)\n"
+            "  Nach DBA nicht anrechenbar (§32d Abs. 5 EStG); Erstattung im "
+            "Quellenstaat.\n")
+        for item in audit['interest_withholding']:
+            prior_wht_export += (
+                f"  {item['reportDate']} {item['description'][:50]:<50} "
+                f"{fmt_de(item['amount_eur']):>10} EUR\n")
 
     inv_export = ""
     kap_inv_entries_export = ""

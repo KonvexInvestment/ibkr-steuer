@@ -164,6 +164,21 @@ def register_unrouted_category(registry, category, pnl_eur, symbol='', source='t
     return registry
 
 
+def is_credit_interest_withholding(row):
+    """Quellensteuer auf IBKRs eigene Guthabenzinsen (ohne Wertpapierbezug).
+
+    IBKR Ireland behält 20 % ein ("Withholding @ 20% on Credit Interest for
+    Jul-2026"). Nach Art. 11 DBA-Irland steht das Besteuerungsrecht für Zinsen
+    allein Deutschland zu; die BZSt-Übersicht zur Anrechenbarkeit nennt für
+    irische Zinsen 0 %. Wegen des Ermäßigungsanspruchs in Irland ist die
+    Steuer nach § 32d Abs. 5 EStG nicht anrechenbar. Für Zinsen der früheren
+    Vertragspartner IBKR UK und IBKR LLC (USA) gilt derselbe DBA-Satz.
+    """
+    return (not (row.get('isin') or '').strip()
+            and 'on credit interest' in (
+                row.get('activityDescription') or '').lower())
+
+
 def register_unhandled_activity_code(registry, code, amount_eur, description=''):
     """Sammelt StmtFunds-Codes ohne sichere automatische Behandlung.
 
@@ -9810,6 +9825,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         return min(years) if years and min(years) < tax_year else None
 
     prior_year_withholding = []
+    interest_withholding = []
     withholding_year_unresolved = []
     preview_distributions = {}
 
@@ -10008,6 +10024,14 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         elif code in ['FRTAX', 'WHT']:
             # IBKR: Einbehalt negativ, Erstattung positiv. Zuerst vorzeichenbehaftet
             # saldieren; die Berichtskonvention wird erst nach dem Loop angewendet.
+            if is_credit_interest_withholding(f):
+                interest_withholding.append({
+                    'description': f.get('activityDescription', ''),
+                    'reportDate': (f.get('reportDate') or '')[:10],
+                    'currency': curr,
+                    'amount_eur': amount_eur,
+                })
+                continue
             if _is_prior_year_withholding(f, date):
                 prior_year_withholding.append({
                     'isin': (f.get('isin') or '').strip(),
@@ -11876,6 +11900,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "raw_div_base": raw_div_base,
             "raw_tax_base": raw_tax_base,
             "prior_year_withholding": prior_year_withholding,
+            "interest_withholding": interest_withholding,
             # Korrekturen ohne Ausschuettung im Export bei Abdeckung erst nach
             # dem 1. Januar: im Steuerjahr verrechnet, Jahr nicht belegt.
             "withholding_year_unresolved": withholding_year_unresolved,
