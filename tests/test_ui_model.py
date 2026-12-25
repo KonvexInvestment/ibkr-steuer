@@ -715,6 +715,7 @@ def full_trigger_report():
             'stillhalter_corrections_dropped': [{'symbol': 'DDD'}],
             'stillhalter_open_short': [{'symbol': 'EEE'}],
             'prior_year_withholding': [{'isin': 'US0000000001', 'amount_eur': 5.0, 'fund': True}],
+            'securities_lending_eur': 100.0,
             'withholding_year_unresolved': [{'isin': 'US0000000002', 'symbol': 'FUNDB',
                                              'amount_eur': 2.0, 'fund': False}],
             'future_assignment_corrections': [
@@ -783,7 +784,7 @@ NOTICE_REGISTRY = {
     'fx_ledger_no_interest',
     'funds_section_missing', 'tageskurs_kaufkurs_ersatz',
     'tageskurs_kaufkurs_ezb', 'prior_assignment_suspected', 'prior_year_withholding', 'withholding_refund_surplus',
-    'withholding_year_unresolved',
+    'withholding_year_unresolved', 'securities_lending_income',
     'option_transfers', 'option_transfer_source_missing',
     'option_transfer_estimated', 'option_transfer_lot_unmatched',
     'option_transfer_assigned', 'transferred_assigned_stock',

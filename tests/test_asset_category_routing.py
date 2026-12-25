@@ -348,6 +348,22 @@ def test_fee_codes_are_reported_and_transaction_tax_requires_review():
     print("  OK  Gebuehren nachrichtlich; TTAX als manueller Prueffall sichtbar")
 
 
+def test_securities_lending_income_is_not_interest():
+    """SYEP-Vergütung: § 22 Nr. 3 EStG, nicht Topf 2; Guthabenzinsen bleiben."""
+    report = _run(
+        [_trade("t1", "OPT", 100.0, symbol="FILLER")],
+        funds=[
+            _fund("f1", "CINT", 50.00,
+                  "USD IBKR Managed Securities (SYEP) Interest for Jul-2025"),
+            _fund("f2", "CINT", 10.00, "USD Credit Interest for Jul-2025"),
+        ],
+    )
+    _assert_close(report["interest_eur"], 10.00, "nur Guthabenzinsen")
+    _assert_close(report["zeile_19_netto_eur"], 110.00, "Zeile 19 ohne SYEP")
+    _assert_close(report["audit"]["securities_lending_eur"], 50.00, "SYEP separat")
+    print("  OK  Aktienleihe (SYEP) getrennt von Guthabenzinsen")
+
+
 def test_unknown_activity_code_is_flagged():
     """Ein unbekannter Buchungscode darf nicht wortlos verschwinden."""
     report = _run(

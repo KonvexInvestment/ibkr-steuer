@@ -2053,7 +2053,8 @@ def build_plausibility(d, toggles):
         rows.append(("Dividenden", csv_income['dividends_eur'], our_div))
     if 'interest_eur' in csv_income:
         rows.append(("Zinsen", csv_income['interest_eur'],
-                     d.get('interest_eur', 0) + d.get('debit_interest_eur', 0)))
+                     d.get('interest_eur', 0) + d.get('debit_interest_eur', 0)
+                     + audit.get('securities_lending_eur', 0)))
     if 'withholding_tax_eur' in csv_income:
         rows.append((
             "Quellensteuer",
@@ -5030,7 +5031,7 @@ Aus `statement_of_funds.csv` werden Cash-Positionen nach `activityCode` zugeordn
 | `DIV` | Dividenden | Topf 2 (§20 Abs. 1 Nr. 1) |
 | `PIL` | Payment in Lieu (Ersatzzahlung bei Wertpapierleihe) | Wie Dividende, Topf 2 |
 | `INTR` | Anleihekupon / Zinserträge | Topf 2 (§20 Abs. 1 Nr. 7) |
-| `CINT` | Credit Interest (Guthabenzinsen) | Topf 2 |
+| `CINT` | Credit Interest (Guthabenzinsen) | Topf 2. Ausnahme: Vergütungen aus der Aktienleihe (SYEP) ordnet das Tool als sonstige Leistungen ein (§22 Nr. 3 EStG, Anlage SO) und zeigt sie als Prüffall |
 | `INTP` | Stückzinsen (beim Kauf gezahlt) | Negative Einnahmen, Topf 2 (BMF Rn. 51) |
 | `DINT` | Debit Interest (Sollzinsen, Leihgebühren, CFD-Finanzierung) | **Nicht** in Topf 2. Werbungskosten, nach §20 Abs. 9 EStG durch den Sparer-Pauschbetrag abgegolten; nur nachrichtlich |
 | `CFD` | CFD-Zinsen und -Gebühren | Habenzinsen in Topf 2, Finanzierungskosten wie `DINT` nur nachrichtlich |
@@ -5774,6 +5775,14 @@ def _build_text_report():
                 f"{str(item.get('symbol') or item.get('isin') or ''):<12} "
                 f"{tag}"
                 f"{fmt_de(float(item.get('amount_eur') or 0)):>10} EUR\n")
+
+    lending_income = audit['securities_lending_eur']
+    if abs(lending_income) > 0.005:
+        prior_wht_export += (
+            "\nAKTIENLEIHE (SYEP), NICHT IN ANLAGE KAP ENTHALTEN\n"
+            f"  Vergütungen: {fmt_de(lending_income)} EUR → Anlage SO, sonstige "
+            "Leistungen (§22 Nr. 3 EStG; steuerfrei, wenn alle Leistungen des "
+            "Jahres zusammen unter 256 EUR bleiben)\n")
 
     inv_export = ""
     kap_inv_entries_export = ""
