@@ -3977,6 +3977,9 @@ def _render_acquisition_editor():
                 'Nach': f"{case['symbol']} ({case['currency']})",
                 'Datum': case['date'], 'Stück': float(case['quantity']),
                 'Kauftranchen laut IBKR': len(case['broker_lots']),
+                'Ursprüngliche Anschaffungskosten': (
+                    f"{float(sum(lot.total_cost for lot in case['source_lots'])):,.2f} "
+                    f"{case['converted_from']['currency']}"),
             } for case in conversions], hide_index=True)
 
     open_sales = {item['id'] for item in basis.get('missing', [])}

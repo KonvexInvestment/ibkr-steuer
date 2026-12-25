@@ -228,6 +228,50 @@ class AcquisitionCosts(unittest.TestCase):
         unmatched = _transfer_cases(source + offsets + conversion, 'U_TEST', 2025)[-1]
         self.assertNotIn('converted_from', unmatched)
 
+    def test_converted_listing_keeps_the_original_eur_cost(self):
+        # Bought for EUR 1,000, moved in as EUR listing, converted to the USD
+        # listing (IBKR restates USD 1,200) and sold for USD 1,500.
+        def move(conid, symbol, currency, date, qty, cost, kind, opened=''):
+            tag, level = ('TransferLot', 'LOT') if opened else ('Transfer', 'TRANSFER')
+            return (f'<{tag} levelOfDetail="{level}" type="{kind}" direction="IN" '
+                    f'assetCategory="STK" symbol="{symbol}" conid="{conid}" '
+                    f'isin="TEST12345678" currency="{currency}" date="{date}" '
+                    f'dateTime="{date}" quantity="{qty}" cost="{cost}" '
+                    f'openDateTime="{opened}" transactionID="{conid}{date}{level}"/>')
+
+        eur, usd, bought = ('1', 'TEST', 'EUR'), ('2', 'TESTUSD', 'USD'), '2024-12-20'
+        moves = ''.join((
+            move(*eur, '2025-01-02', '10', '1000', 'FOP'),
+            move(*eur, '2025-01-02', '10', '1000', 'FOP', bought),
+            move(*eur, '2025-04-05', '-10', '1000', 'INTERDEPOT'),
+            move(*eur, '2025-04-05', '10', '1000', 'INTERDEPOT', bought),
+            move(*usd, '2025-04-05', '10', '1200', 'INTERDEPOT'),
+            move(*usd, '2025-04-05', '10', '1200', 'INTERDEPOT', bought)))
+        common = ('assetCategory="STK" symbol="TESTUSD" conid="2" isin="TEST12345678" '
+                  'currency="USD" fxRateToBase=".9" dateTime="2025-06-02 10:00:00" '
+                  'tradeDate="2025-06-02" reportDate="2025-06-02" buySell="SELL" '
+                  'openCloseIndicator="C" fifoPnlRealized="300" ')
+        body = (f'<Trades><Trade levelOfDetail="EXECUTION" transactionType="ExchTrade" '
+                f'transactionID="9" quantity="-10" netCash="1500" cost="-1200" {common}/>'
+                f'<Lot levelOfDetail="CLOSED_LOT" quantity="10" cost="1200" '
+                f'openDateTime="{bought}" {common}/></Trades>'
+                f'<Transfers>{moves}</Transfers><ConversionRates>'
+                f'<ConversionRate fromCurrency="USD" toCurrency="EUR" reportDate="{bought}" rate=".8"/>'
+                '<ConversionRate fromCurrency="USD" toCurrency="EUR" reportDate="2025-06-02" rate=".9"/>'
+                '</ConversionRates>')
+
+        def gain(report):
+            return build_final_values(report, default_toggles())['topf_1']
+
+        report = from_xml(body)
+        self.assertAlmostEqual(gain(report), 1500 * .9 - 1000, places=4)
+        # The CSV belongs to the EUR transfer and must reach the USD sale.
+        original = next(case for case in report['audit']['acquisition_costs']['cases']
+                        if case['symbol'] == 'TEST')
+        updated = from_xml(body, {original['id']: (purchase_lot(bought, '10', '1100'),)})
+        self.assertAlmostEqual(gain(updated), 1500 * .9 - 1100, places=4)
+        self.assertFalse(updated['audit']['acquisition_costs']['missing'])
+
     def test_transfers_survive_history_and_quarterly_extraction(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             path = Path(tmp)

@@ -185,7 +185,7 @@ def _internal_transfers(transfers, lots):
         if before and after and _quantity_by_day(before) == _quantity_by_day(after):
             sources[id(incoming)] = {
                 'symbol': outgoing.get('symbol', ''), 'currency': outgoing.get('currency', ''),
-            }
+            }, source[0], before
     return reversed_ids, sources
 
 
@@ -233,7 +233,8 @@ def _transfer_cases(rows, account_id, year):
         key = _case_id('transfer', account_id, identity, keys[identity])
         case = _case('transfer', key, account_id, row, quantity, position[-1], broker_lots)
         if broker_lots and id(row) in conversion_sources:
-            case['converted_from'] = conversion_sources[id(row)]
+            (case['converted_from'], case['source_conid'],
+             case['source_lots']) = conversion_sources[id(row)]
         case['opening_ids'] = tuple({v for r in [row, *source]
                                      if (v := r.get('transactionID')) and v != '0'})
         case['opening_days'] = tuple({d for r in source if (d := day(r.get('openDateTime')))})
@@ -277,6 +278,35 @@ def _linked_transfer(lot, cases, account_openings):
                   and ((opener and opener in case['opening_ids'])
                        or opened == case['date'] or opened in case['opening_days'])]
     return candidates[0] if len(candidates) == 1 else None
+
+
+def _use_entered_source_lots(cases, entries):
+    """Let entered purchases of the original transfer replace IBKR's lots."""
+    for case in cases:
+        if not case.get('converted_from'):
+            continue
+        quantities = _quantity_by_day(case['source_lots'])
+        entered = [entries[other['id']] for other in cases
+                   if other['id'] in entries and other['conid'] == case['source_conid']
+                   and other['currency'] == case['converted_from']['currency']
+                   and other['date'] <= case['date']
+                   and _quantity_by_day(entries[other['id']]) == quantities]
+        if len(entered) == 1:
+            case['source_lots'] = tuple(entered[0])
+
+
+def _original_cost_rate(case, opened, rates):
+    """EUR actually paid per unit of the converted cost for one purchase day.
+
+    IBKR restates the cost in the new listing's currency at its own historical
+    rate. The acquisition cost remains what was paid in the original currency,
+    so converting the restated amount back at a daily rate would change it.
+    """
+    currency = case['converted_from']['currency']
+    fx = 1.0 if currency == 'EUR' else rates.get((currency, opened), 0)
+    paid = sum(lot.total_cost for lot in case['source_lots'] if lot.day == opened)
+    restated = sum(lot.total_cost for lot in case['broker_lots'] if lot.day == opened)
+    return float(paid / restated) * fx if fx and paid and restated else None
 
 
 def _parts_for_close(purchases, quantity, opened):
@@ -345,6 +375,7 @@ def _rebuild_sale(trade, lots, plans, rates):
 def apply_basis(trades, closed_lots, transfers, entries, account_id, year, rates):
     """Return lots and audit, applying only fully evidenced, balanced corrections."""
     transfers = _transfer_cases(transfers, account_id, year)
+    _use_entered_source_lots(transfers, entries)
     purchase_cases = list(transfers)
     issues = []
     adjustments = []
@@ -374,6 +405,10 @@ def apply_basis(trades, closed_lots, transfers, entries, account_id, year, rates
         basis_missing = value is None or (value == 0 and linked is not None)
         override = key in entries or (linked and linked['id'] in entries)
         if not basis_missing and not override:
+            if linked and linked.get('converted_from'):
+                rate = _original_cost_rate(linked, day(lot.get('openDateTime')), rates)
+                if rate:
+                    lot['_acquisition_rate'] = rate
             continue
         if basis_missing:
             unknown_basis.add(id(lot))
