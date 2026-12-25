@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 38  # Berichtsfelder ohne Wirkung entfallen.
+SCHEMA_VERSION = 39  # Vergütungen aus der Aktienleihe außerhalb von Topf 2.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 18  # Anzeigen ohne Wirkung auf Werte entfallen.
+VIEW_SCHEMA_VERSION = 19  # Eigener Abschnitt im Textreport.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -1393,6 +1393,28 @@ def collect_notices(report, context=None):
             "Corporate Actions aktivieren und neu exportieren, bei "
             "Vorjahres-Exporten ebenso.",
             'prueffaelle', ca_assignments, [dict(ca_coverage)],
+        ))
+
+    lending = audit['securities_lending_eur']
+    if abs(lending) > 0.005:
+        notices.append(_notice(
+            'securities_lending_income', 'prueffall', 'normal',
+            'Aktienleihe (SYEP): Anlage SO statt Anlage KAP',
+            f"IBKR hat {fmt_de(lending)} EUR aus dem Aktienleihprogramm (Stock "
+            "Yield Enhancement Program) gutgeschrieben. Das Tool ordnet das "
+            "Entgelt für verliehene Wertpapiere als sonstige Leistung ein "
+            "(§ 22 Nr. 3 EStG); es ist deshalb nicht in Zeile 19 enthalten. "
+            "Steuerfrei ist es, wenn alle sonstigen Leistungen des "
+            "Kalenderjahres zusammen weniger als 256 EUR betragen. Ab 256 EUR "
+            "ist der volle Betrag in Anlage SO anzugeben und mit dem "
+            "persönlichen Steuersatz zu versteuern. Der Betrag folgt dem "
+            "Buchungsdatum. Eine Anfang Januar gebuchte Vergütung für "
+            "Dezember kann noch zum alten Jahr gehören (§ 11 Abs. 1 Satz 2 "
+            "EStG); das ist nahe der Freigrenze zu prüfen. Die Einordnung ist "
+            "eine Auslegung: IBKR nennt die Zahlung Zins auf hinterlegte "
+            "Sicherheiten; wer dem folgt, erklärt sie als Kapitalertrag in "
+            "Zeile 19.",
+            'prueffaelle', 1, [{'amount_eur': lending}],
         ))
 
     # Quellensteuer-Korrekturen fuer fruehere Ausschuettungen (z.B.

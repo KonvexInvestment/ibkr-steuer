@@ -164,6 +164,18 @@ def register_unrouted_category(registry, category, pnl_eur, symbol='', source='t
     return registry
 
 
+def is_securities_lending_income(row):
+    """Vergütung aus IBKRs Aktienleihprogramm (Stock Yield Enhancement Program).
+
+    IBKR bucht sie als CINT ("USD IBKR Managed Securities (SYEP) Interest for
+    Jul-2026"). Das Entgelt für verliehene Wertpapiere wird hier nicht
+    als Zins für eine Kapitalforderung eingeordnet, sondern als sonstige
+    Leistung nach § 22 Nr. 3 EStG (Anlage SO). Das ist eine Auslegung.
+    """
+    return (row.get('activityCode') == 'CINT'
+            and '(SYEP)' in (row.get('activityDescription') or '').upper())
+
+
 def register_unhandled_activity_code(registry, code, amount_eur, description=''):
     """Sammelt StmtFunds-Codes ohne sichere automatische Behandlung.
 
@@ -9707,6 +9719,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     domestic_taxed_dividends_eur = 0.0
     interest_eur = 0.0  # Bond coupons, credit interest, Stückzinsen (abzugsfähig)
     debit_interest_eur = 0.0  # Margin-Sollzinsen, Leihgebühren, CFD-Finanzierung (NICHT abzugsfähig, §20 Abs. 9 EStG)
+    securities_lending_eur = 0.0    # SYEP-Vergütungen, § 22 Nr. 3 EStG (nicht in interest_eur)
     cfd_interest_income_eur = 0.0   # nachrichtlich: CFD-Habenzinsen (in interest_eur enthalten)
     cfd_financing_cost_eur = 0.0    # nachrichtlich: CFD-Kosten (in debit_interest_eur enthalten)
     other_fees_eur = 0.0            # nachrichtlich: laufende Gebuehren/Umsatzsteuer (OFEE/STAX)
@@ -9997,6 +10010,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 cfd_financing_cost_eur += amount_eur
                 if is_partnership:
                     ensure_partnership_tax_item(fund_isin)
+        elif is_securities_lending_income(f):
+            securities_lending_eur += amount_eur
         elif code in ['INTR', 'CINT', 'INTP']:
             # INTR = Bond Coupon/Interest, CINT = Credit Interest
             # INTP = Accrued interest paid (Stückzinsen — negative Einnahme, abzugsfähig)
@@ -11889,6 +11904,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # Nachrichtlich: CFD-Finanzierungsseite (Issue #85). Die Ertraege
             # stecken in interest_eur, die Kosten in debit_interest_eur.
             "cfd_interest_income_eur": cfd_interest_income_eur,
+            "securities_lending_eur": securities_lending_eur,
             "cfd_financing_cost_eur": cfd_financing_cost_eur,
             # Laufende Gebuehren/Umsatzsteuer je Code (nur nachrichtlich) und
             # Cash-Buchungen ohne sichere automatische Zuordnung (Prueffall).
