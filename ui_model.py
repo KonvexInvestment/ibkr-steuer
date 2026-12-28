@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 39  # Quellensteuer auf Zinsen nicht in Zeile 41.
+SCHEMA_VERSION = 40  # Quellensteuer auf Zinsen nicht in Zeile 41.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 19  # Eigener Abschnitt im Textreport.
 
@@ -1437,12 +1437,18 @@ def collect_notices(report, context=None):
 
     interest_wht = audit['interest_withholding']
     if interest_wht:
-        withheld = -sum(i['amount_eur'] for i in interest_wht)
+        # IBKR storniert Einbehalte teils ("CANCEL WITHHOLDING ON ...").
+        withheld = -sum(i['amount_eur'] for i in interest_wht
+                        if i['amount_eur'] < 0)
+        cancelled = sum(i['amount_eur'] for i in interest_wht
+                        if i['amount_eur'] > 0)
+        cancelled_text = (f" (zurückgebucht: {fmt_de(cancelled)} EUR)"
+                          if cancelled else '')
         notices.append(_notice(
             'interest_withholding', 'prueffall', 'normal',
             'Quellensteuer auf Guthabenzinsen nicht anrechenbar',
             f"IBKR hat auf Guthabenzinsen {fmt_de(withheld)} EUR Quellensteuer "
-            "einbehalten. IBKR Ireland behält 20 % ein, nach Art. 11 "
+            f"einbehalten{cancelled_text}. IBKR Ireland behält 20 % ein, nach Art. 11 "
             "DBA-Irland darf aber nur Deutschland diese Zinsen besteuern. "
             "Die Steuer ist deshalb nicht in Zeile 41 enthalten (§ 32d Abs. 5 "
             "EStG). Sie lässt sich nur in Irland erstatten oder dort vorab "

@@ -160,6 +160,8 @@ Covered by `tests/test_stock_split_assignments.py`.
 
 Foreign withholding tax is credited per distribution. Corrections that IBKR books in the tax year for an earlier distribution stay out of Zeile 41.
 
+Tax withheld on IBKR's own credit interest (Ireland, 20 %) is never credited: the treaty rate for interest is 0 %. The rows, including cancellations, are listed in `audit['interest_withholding']`, shown as a review notice and added back in the plausibility check.
+
 They are identified by IBKR's `actionID` (no distribution with that actionID booked in the tax year, and a row of the group dated in a prior year or the group netting to a refund; without actionID: prior-year `date` and no current-year dividend with the same ISIN and date); they are listed in `audit['prior_year_withholding']` and shown as a review notice.
 
 Both rules apply only if the statements cover the tax year without gaps from 1 January (`statement_coverage_from` in `account_info.csv`, computed by `ibkr_dates.coverage_start`; weekends and New Year's Day are no gap). Otherwise the distribution may have been booked in the tax year before the export start (also a 31 December dividend booked in January): the rows stay in the tax year and are listed in `audit['withholding_year_unresolved']` with their own review notice.

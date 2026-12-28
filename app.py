@@ -4859,7 +4859,9 @@ Bei **beiden** Assignment-Typen gilt laut BMF: „Die vereinnahmte Optionsprämi
 
 ### Quellensteuer (Zeile 41)
 
-Ausländische Quellensteuern auf Dividenden und Zinsen (z.B. 15% US-Quellensteuer) werden in Zeile 41 als **anrechenbare ausländische Steuern** gemeldet. Zeile 41 setzt sich aus zwei Teilen zusammen: der Quellensteuer außerhalb der Fonds und der anrechenbaren Fonds-Quellensteuer aus KAP-INV. Damit steht die Fonds-Quellensteuer genau einmal im Formular; KAP-INV hat keine eigene Quellensteuer-Zeile.
+Ausländische Quellensteuern (z.B. 15% US-Quellensteuer auf Dividenden) werden in Zeile 41 als **anrechenbare ausländische Steuern** gemeldet. Zeile 41 setzt sich aus zwei Teilen zusammen: der Quellensteuer außerhalb der Fonds und der anrechenbaren Fonds-Quellensteuer aus KAP-INV. Damit steht die Fonds-Quellensteuer genau einmal im Formular; KAP-INV hat keine eigene Quellensteuer-Zeile.
+
+Quellensteuer auf Guthabenzinsen: IBKR Ireland behält auf Guthabenzinsen 20 % irische Steuer ein. Der anrechenbare Satz für irische Zinsen beträgt laut BZSt-Übersicht 0 %, weil in Irland Anspruch auf volle Entlastung besteht (§32d Abs. 5 EStG). Der Einbehalt fließt deshalb nicht in Zeile 41, sondern erscheint als Prüffall. Die Zinsen selbst bleiben in voller Höhe in Zeile 19.
 
 Deutsche Dividendensteuer aus Buchungen mit `- DE Steuer` wird dagegen in Kapitalertragsteuer (Zeile 37) und Solidaritätszuschlag (Zeile 38) aufgeteilt. Wenn das Steuerprogramm diese Zeilen ohne Steuerbescheinigung nach §45a EStG sperrt, bietet "Variante B" eine technische Ersatzdarstellung über Zeile 19 bzw. 41 (Checkbox im Bereich Anlage KAP). Sie ist kein amtlich belegter Ersatz für die Steuerbescheinigung und sollte vor der Abgabe mit Finanzamt oder Steuerberatung abgestimmt werden.
 
@@ -5105,7 +5107,8 @@ Zeile 23 = |Aktienverluste| (positiver Betrag)
 Zeile 41 = Quellensteuer außerhalb der Fonds
            + anrechenbare Fonds-Quellensteuer aus KAP-INV
            (Erstattungsüberschüsse bleiben als negative Korrektur erhalten;
-            Korrekturen für Vorjahres-Ausschüttungen gehören ins Ausschüttungsjahr)
+            Korrekturen für Vorjahres-Ausschüttungen gehören ins Ausschüttungsjahr;
+            Quellensteuer auf Guthabenzinsen ist nicht anrechenbar)
 ```
 
 **Zeile 22 bei Stillhaltergeschäften:** Wird eine verkaufte Option zurückgekauft oder mit Barausgleich ausgeübt, verrechnet das Tool den Rückkaufpreis oder Barausgleich mit der Prämie; in Zeile 22 steht nur ein verbleibender Nettoverlust. Das BMF-Schreiben vom 14.05.2025 trennt beides: Die Prämie ist Einnahme nach §20 Abs. 1 Nr. 11 EStG, die beim Rückkauf gezahlte Prämie ist zum Zeitpunkt der Zahlung negativer Kapitalertrag (Rn. 25, 33), ein Barausgleich ist Verlust aus einem Termingeschäft (Rn. 26, 34). Bei getrenntem Ausweis, wie ihn manche Brokerberichte verwenden, fällt Zeile 22 deshalb höher aus. Zeile 19 ist in beiden Darstellungen gleich. Das Formular legt nicht fest, wie fein Verluste aufzuteilen sind. Nach unserer Auslegung ändert die Darstellung die Steuer nicht, weil die Verlustverrechnungsbeschränkung für Termingeschäfte aufgehoben ist und Zeile 22 nur ausweist, welche Verluste in Zeile 19 enthalten sind.
@@ -5783,7 +5786,7 @@ def _build_text_report():
         prior_wht_export += (
             "\nQUELLENSTEUER AUF GUTHABENZINSEN (NICHT IN ZEILE 41)\n"
             "  Nach DBA nicht anrechenbar (§32d Abs. 5 EStG); Erstattung im "
-            "Quellenstaat.\n")
+            "Quellenstaat. Positiv = Rückbuchung.\n")
         for item in audit['interest_withholding']:
             prior_wht_export += (
                 f"  {item['reportDate']} {item['description'][:50]:<50} "
