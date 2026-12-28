@@ -1338,6 +1338,68 @@ def test_two_same_day_put_assignments_use_separate_lots():
     print("    Sale1 199 -> 0, Sale2 399 -> 200, dropped leer")
 
 
+def _multi_strike_assignment(sold_strikes):
+    """Drei Puts (50, 40, 44) am selben Tag angedient; je Strike ein Lot.
+
+    Optionen und Lieferungen liegen nicht in Lot-Reihenfolge vor. Prämien
+    netto: 300, 100, 200. Verkauf der gewählten Lots zu 30 je Aktie.
+    """
+    trades, closed_lots = [], []
+    premiums = {"40": 1.01, "44": 2.01, "50": 3.01}
+    day = "2025-06-20"
+    for strike, price in premiums.items():
+        sell = make_sell("2025-06-02", 1, price, strike=strike, expiry=day,
+                         underlying="MST")
+        assignment = make_assignment(day, 1, strike=strike, expiry=day,
+                                     underlying="MST")
+        sell["tradeID"] = f"mst_sell_{strike}"
+        assignment["tradeID"] = f"mst_assign_{strike}"
+        assignment["underlyingConid"] = "777"
+        trades += [sell, assignment]
+    for strike in ("50", "40", "44"):
+        cost = float(strike) * 100 - (premiums[strike] * 100 - 1)
+        delivery = _call_stk_row("MST", f"mst_buy_{strike}", "BUY", "O", 100,
+                                 day, 0, tt="BookTrade", cost=cost)
+        delivery.update(conid="777", transactionID=f"D{strike}",
+                        tradePrice=strike, dateTime=f"{day} 16:20:00")
+        trades.append(delivery)
+        if strike not in sold_strikes:
+            continue
+        sale = _call_stk_row("MST", f"mst_sale_{strike}", "SELL", "C", -100,
+                             "2025-11-10", 3000 - cost, cost=cost)
+        sale.update(conid="777", transactionID=f"S{strike}")
+        trades.append(sale)
+        closed_lots.append({
+            "assetCategory": "STK", "currency": "EUR", "conid": "777",
+            "reportDate": "2025-11-10", "dateTime": sale["dateTime"],
+            "openDateTime": f"{day} 16:20:00", "quantity": "100",
+            "buySell": "SELL", "cost": str(cost),
+            "fifoPnlRealized": str(3000 - cost), "fxRateToBase": "1.0",
+            "symbol": "MST", "underlyingSymbol": "MST",
+            "transactionID": f"D{strike}", "closingTransactionID": f"S{strike}"})
+    return calculate_for_trades(trades, tax_year=2025, closed_lots=closed_lots)
+
+
+def test_same_day_put_assignments_with_different_strikes_match_their_lots():
+    """TC25b: Lots verschiedener Strikes desselben Tages nicht vertauschen.
+
+    Vorher claimte der Put zu 40 das Lot zu 50 (Basis über dem Strike, keine
+    Korrektur) und seine Prämie blieb zusätzlich im Aktienergebnis.
+    """
+    report = _multi_strike_assignment({"50", "40", "44"})
+    assert report["audit"]["stillhalter_corrections_dropped"] == []
+    # Anschaffungskosten = Strikes: 3 × 3.000 − (5.000 + 4.000 + 4.400)
+    assert_close(report["stocks_net_eur"], 9000 - 13400, label="TC25b Aktien")
+    assert_close(report["options_gain_eur"], 100 + 200 + 300,
+                 label="TC25b Prämien")
+
+    # Nur das Lot zu 40 verkauft: allein dessen Prämie wird herausgerechnet.
+    report = _multi_strike_assignment({"40"})
+    assert report["audit"]["stillhalter_corrections_dropped"] == []
+    assert_close(report["stocks_net_eur"], 3000 - 4000, label="TC25b Teilverkauf")
+    print("  TC25b Same-Day-Puts mit verschiedenen Strikes: OK")
+
+
 def test_call_short_cover_without_closed_lots_falls_back_to_trades():
     """TC26: Short-Cover-Call MUSS auch ohne closed_lots.csv korrigiert werden.
 

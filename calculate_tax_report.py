@@ -3064,6 +3064,48 @@ def _suspected_prior_assignments(closed_lots, trades, assignments, tax_year,
     return suspected
 
 
+def _annotate_put_assignment_strikes(lots, trades):
+    """Hängt an STK-Lots den Strike der Put-Andienung an, die sie eröffnet hat.
+
+    Werden am selben Tag Puts mit verschiedenen Strikes auf denselben Basiswert
+    angedient, teilen sich alle gelieferten Lots das Eröffnungsdatum. Belegt
+    wird die Zuordnung über die Transaktion: Die ``transactionID`` des Lots
+    zeigt auf die eröffnende Lieferung (BookTrade BUY), deren Kurs der Strike
+    ist. ``_put_assignment_strike`` wird nur gesetzt, wenn zur selben Sekunde
+    auch ein Put mit diesem Strike auf dieselbe conid angedient wurde. Lots
+    ohne diesen Beleg bleiben unmarkiert und werden wie bisher zugeordnet.
+    """
+    strikes = defaultdict(set)
+    deliveries = {}
+    for trade in trades or []:
+        if (trade.get('transactionType') != 'BookTrade'
+                or trade.get('buySell') != 'BUY'):
+            continue
+        timestamp = normalize_ibkr_datetime(trade.get('dateTime') or '')[:19]
+        if trade.get('assetCategory') == 'STK':
+            transaction_id = (trade.get('transactionID') or '').strip()
+            if transaction_id:
+                deliveries[transaction_id] = (
+                    (trade.get('conid') or '').strip(), timestamp,
+                    safe_float(trade.get('tradePrice'), 0.0))
+        elif trade.get('putCall') == 'P':
+            strike = safe_float(trade.get('strike'), 0.0)
+            conid = (trade.get('underlyingConid') or '').strip()
+            if strike > 0 and conid:
+                strikes[(conid, timestamp)].add(strike)
+    for lot in lots or []:
+        if lot.get('assetCategory') != 'STK':
+            continue
+        delivery = deliveries.get((lot.get('transactionID') or '').strip())
+        if not delivery:
+            continue
+        conid, timestamp, price = delivery
+        strike = next((value for value in strikes.get((conid, timestamp), ())
+                       if abs(value - price) < 1e-6), None)
+        if strike is not None:
+            lot['_put_assignment_strike'] = strike
+
+
 def _split_event_summary(events):
     """Kurztext der Split-Ereignisse für Audit und Prüffälle."""
     parts = []
@@ -3222,6 +3264,10 @@ def _put_assignment_closed_lot_matches(closed_lots, det, underlying, shares, con
         open_date = (lot.get('openDateTime') or '')[:10]
         if relevant_dates and open_date not in relevant_dates:
             continue
+        lot_strike = lot.get('_put_assignment_strike')
+        if (lot_strike is not None
+                and abs(lot_strike - safe_float(det.get('strike'), 0)) >= 1e-6):
+            continue  # belegt aus einer anderen Andienung desselben Tages
         signed_qty = safe_float(lot.get('quantity'), 0)
         lot_qty = abs(signed_qty)
         if lot_qty <= 0:
@@ -7491,6 +7537,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     # Shorts aus Vorjahres-Call-Andienungen: Prämie steckt in der Eindeckung.
     prior_call_shorts, prior_call_short_review = _prior_call_short_premiums(
         loaded_trades, _alias_closed_lots, tax_year)
+    # Mehrere Put-Andienungen am selben Tag: Lot ↔ Strike über die Lieferung.
+    _annotate_put_assignment_strikes(_alias_closed_lots, trades)
     # C;O-Options-Ausführungen: geschlossene Menge aus ihren Lots.
     _annotate_close_open_lot_quantities(trades, _alias_closed_lots)
     # Transparenz: jede Andienungskorrektur, die über einen Split umgerechnet
@@ -8272,6 +8320,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             closed_lots_for_put_basis = load_csv(_cl_basis_path)
             _annotate_lot_split_factors(
                 closed_lots_for_put_basis, stock_split_index)
+            _annotate_put_assignment_strikes(closed_lots_for_put_basis, trades)
 
         # Split: check if underlying is an InvStG ETF
         stk_premium = 0.0
