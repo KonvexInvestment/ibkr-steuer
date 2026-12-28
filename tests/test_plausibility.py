@@ -149,6 +149,22 @@ def test_prior_year_withholding_is_added_back():
     print("  OK  Vorjahres-Quellensteuerkorrekturen werden zurueckgerechnet")
 
 
+def test_withholding_on_credit_interest_is_added_back():
+    """IBKRs Jahressumme enthaelt die Quellensteuer auf Guthabenzinsen,
+    Zeile 41 nicht: 15 EUR Dividendensteuer + 20 EUR - 6 EUR Storno = 29
+    (Einbehalte stehen bei IBKR negativ)."""
+    audit = {'interest_withholding': [{'amount_eur': -20.0}, {'amount_eur': 6.0}]}
+    report = base_report(withholding_tax_eur=15, audit=audit,
+                         csv_income_totals={'withholding_tax_eur': -29})
+    row = next(r for r in build_plausibility(report, TOGGLES)['rows']
+               if r['label'] == 'Quellensteuer')
+    assert row['match'], row
+    without = base_report(withholding_tax_eur=15,
+                          csv_income_totals={'withholding_tax_eur': -29})
+    assert not next(r for r in build_plausibility(without, TOGGLES)['rows']
+                    if r['label'] == 'Quellensteuer')['match']
+
+
 def test_partnership_topf2_and_stillhalter_addback_matches_ibkr():
     """US-Personengesellschaften (USO/UNG) zaehlt IBKR als Aktien, das Tool
     rechnet sie in Topf 2 ein; Plausibilitaetscheck gleicht Stillhalter-
