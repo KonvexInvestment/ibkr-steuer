@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 40  # Quellensteuer auf Zinsen nicht in Zeile 41.
+SCHEMA_VERSION = 41  # Nachträgliche Gebührenkorrekturen im Ergebnis.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 19  # Eigener Abschnitt im Textreport.
 
@@ -1589,13 +1589,22 @@ def collect_notices(report, context=None):
                 for reason, count in sorted(
                     ttax_reasons.items(), key=lambda kv: (-kv[1], kv[0]))
             ) + ". Einzelbuchungen im Bereich Rechenwege."
+        correction_text = (
+            " ADJ: nachträgliche Gebührenkorrekturen zu Geschäften, die noch "
+            "offen sind, durch Ausübung oder Andienung endeten, in einem "
+            "früheren Jahr geschlossen wurden oder im Export fehlen. Bei "
+            "verkauften Optionen gehören sie zur Prämie im Jahr des Verkaufs, "
+            "bei ausgeübten Käufen zum gelieferten Wertpapier, sonst zum "
+            "Ergebnis im Jahr der Schließung. Die App setzt sie dort nicht "
+            "selbst an."
+            if audit['commission_corrections']['unresolved_count'] else '')
         notices.append(_notice(
             'unhandled_activity_codes', 'prueffall', 'normal',
             'Cash-Buchungen ohne automatische Zuordnung',
             f"Buchungsarten ohne sichere automatische Behandlung ({codes}), "
             f"Saldo {fmt_de(total)} EUR. Diese Beträge sind in keiner Zeile "
             "enthalten; anhand der IBKR-Abrechnung manuell zuordnen."
-            + reason_text,
+            + reason_text + correction_text,
             'prueffaelle', len(unhandled), unhandled,
         ))
 
@@ -1639,6 +1648,19 @@ def collect_notices(report, context=None):
             'rechenwege',
             ttax_applied + ttax_deferred + ttax_embedded,
             transaction_tax.get('details', []),
+        ))
+
+    corrections = audit['commission_corrections']
+    if corrections['applied_count']:
+        notices.append(_notice(
+            'commission_corrections', 'transparenz', 'normal',
+            'Nachträgliche Gebührenkorrekturen berücksichtigt',
+            f"IBKR hat {corrections['applied_count']} Buchung(en) zu "
+            "Handelsgebühren nach dem Handel korrigiert. Der Saldo von "
+            f"{fmt_de(corrections['applied_eur'])} EUR ist im Ergebnis der "
+            "betroffenen Geschäfte enthalten. In den Ergebnissen, die IBKR zu "
+            "den Trades ausweist, fehlt er.",
+            'rechenwege', corrections['applied_count'],
         ))
 
     partnership = report.get('partnership_tax_items', {}) or {}

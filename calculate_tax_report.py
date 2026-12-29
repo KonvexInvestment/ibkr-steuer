@@ -118,6 +118,8 @@ INCOME_ACTIVITY_CODES = frozenset({
 # entsteht: Trade-Settlements (BUY/SELL/ADJ/ASSIGN/EXE) laufen ueber
 # trades.csv, Devisenumsaetze (FOREX) ueber die FX-Engine, Ein- und
 # Auszahlungen (DEP/WITH) sind keine Ertraege.
+#   ADJ-Gebührenkorrekturen fehlen dort und laufen über
+#   _collect_commission_corrections.
 #   CORP = Nominalrueckzahlungen aus Kapitalmassnahmen, in echten Daten
 #   T-Bill-Maturities; der Ertrag daraus kommt aus dem BILL-Pfad. Achtung:
 #   Return of Capital laeuft ebenfalls hier durch und ist noch offen (#58).
@@ -6957,7 +6959,8 @@ def _transaction_tax_has_uncovered_close(open_trade, trades, closed_lots,
 def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
                                   closed_lots, tax_year, base_currency,
                                   usd_to_eur_rates, eligible_trade,
-                                  lot_consumed, trade_tx_ids):
+                                  lot_consumed, trade_tx_ids,
+                                  commission_correction=False):
     """Wirkung eines TTAX-Anteils auf genau einen Trade (Fill).
 
     Wendet NICHTS an: Der Aufrufer uebernimmt alle Fills eines Events
@@ -6969,6 +6972,10 @@ def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
     ('embedded', 'historical_close', 'close', 'open'), EUR-Betraege
     ``applied``/``deferred``/``historical`` (positiv = Kostenreduktion des
     PnL) und ``adjustments`` als Liste ``(close_trade, reduction_eur, source)``.
+
+    ``commission_correction``: Der Betrag ist eine Gebührenkorrektur. Das Feld
+    ``taxes`` sagt dann nichts über sie aus, und eine Short-Eröffnung folgt
+    ihren Lots; was nicht im Steuerjahr schließt, weist der Aufrufer zurück.
     """
     epsilon = 0.0000001
     fill_amount_eur = amount_eur * share
@@ -6982,7 +6989,7 @@ def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
 
     embedded_eur = _trade_value_eur(
         trade.get('taxes'), trade, base_currency, usd_to_eur_rates)
-    if abs(embedded_eur) > epsilon:
+    if abs(embedded_eur) > epsilon and not commission_correction:
         tolerance = max(0.0001, abs(fill_amount_eur) * 0.001)
         if abs(embedded_eur - fill_amount_eur) <= tolerance:
             result['kind'] = 'embedded'
@@ -7026,7 +7033,8 @@ def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
     # werden. Ohne Eingriff in die separate Zufluss-FIFO bleibt der seltene
     # Fall bewusst manuell statt die Steuer ins falsche Jahr zu verschieben.
     if (
-        trade.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+        not commission_correction
+        and trade.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
         and (trade.get('buySell') or '').upper() == 'SELL'
     ):
         result['reason'] = 'short_option_eroeffnung'
@@ -7077,7 +7085,8 @@ def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
                 (close_trade, lot_reduction * close_share, 'opening_basis'))
         result['applied'] += lot_reduction
 
-    if (remaining_quantity > epsilon
+    # Eine Gebührenkorrektur mit offenem Rest ist ohnehin ein Prüffall.
+    if (remaining_quantity > epsilon and not commission_correction
             and _transaction_tax_has_uncovered_close(
                 trade, trades, closed_lots, tax_year, trade_tx_ids)):
         # Ohne jede Lot-Zeile ist die Ursache eine Flex-Query-Konfiguration
@@ -7242,6 +7251,95 @@ def _collect_transaction_tax_adjustments(
         })
 
     return dict(adjustments), resolved_oids, audit
+
+
+def is_commission_correction(row):
+    """Nachträglich neu berechnete Handelsgebühr, nur im Statement of Funds.
+
+    Andere ADJ-Buchungen (Position MTM, Option Cash Settlement) stecken schon
+    im Ergebnis der Trades und dürfen nicht noch einmal zählen.
+    """
+    return ((row.get('activityCode') or '').strip().upper() == 'ADJ'
+            and 'commission computed after trade reported' in (
+                row.get('activityDescription') or '').lower())
+
+
+def _is_option_delivery(trade):
+    """Ausübung oder Andienung mit Lieferung: Option geschlossen, Ergebnis null.
+
+    Prämie und Gebühr stecken dann im gelieferten Wertpapier.
+    """
+    return (trade.get('assetCategory') in ('OPT', 'FOP', 'FSFOP')
+            and trade.get('transactionType') == 'BookTrade'
+            and abs(safe_float(trade.get('fifoPnlRealized'), 0.0)) < 0.0000001)
+
+
+def _collect_commission_corrections(
+        funds, trades, closed_lots, tax_year, base_currency,
+        usd_to_eur_rates, eligible_trade=None):
+    """Ordnet Gebührenkorrekturen des Steuerjahres den Schließungen zu.
+
+    IBKR bucht die alte Gebühr zurück und die neue ab; im Trade bleibt die
+    alte ``ibCommission``. Die Buchung trägt die ``tradeID`` der Ausführung.
+    Korrekturen einer Eröffnung folgen über die CLOSED_LOTs der Schließung.
+
+    Returns ``(adjustments, unresolved_oids, audit)``, ``adjustments`` im
+    Format von ``_collect_transaction_tax_adjustments``. Unklar bleibt eine
+    Korrektur, deren Trade fehlt, noch offen ist oder in einem anderen Jahr
+    schloss: Ihr Betrag gehört nicht ungeprüft in dieses Steuerjahr.
+    """
+    epsilon = 0.0000001
+    trades_by_id, trades_by_conid = defaultdict(list), defaultdict(list)
+    for trade in trades:
+        trades_by_id[str(trade.get('tradeID') or '').strip()].append(trade)
+        trades_by_conid[str(trade.get('conid') or '').strip()].append(trade)
+    lots_by_conid = defaultdict(list)
+    for lot in closed_lots:
+        lots_by_conid[str(lot.get('conid') or '').strip()].append(lot)
+    trade_tx_ids = {
+        str(trade.get('transactionID') or '').strip() for trade in trades
+    } - {''}
+    # Rück- und Neubuchung eines Trades gehören zusammen.
+    rows_by_trade = defaultdict(list)
+    for row in funds:
+        booked = parse_date(row.get('reportDate') or row.get('date'))
+        if (is_commission_correction(row)
+                and booked and booked.year == tax_year):
+            rows_by_trade[str(row.get('tradeID') or '').strip()].append(row)
+
+    adjustments = defaultdict(list)
+    unresolved_oids = set()
+    audit = {'applied_count': 0, 'applied_eur': 0.0, 'unresolved_count': 0}
+    for trade_id, rows in rows_by_trade.items():
+        amount_eur = sum(
+            _stmtfund_value_eur(row, base_currency, usd_to_eur_rates)
+            for row in rows)
+        candidates = trades_by_id[trade_id] if trade_id else []
+        outcome = None
+        if len(candidates) == 1:
+            conid = str(candidates[0].get('conid') or '').strip()
+            outcome = _transaction_tax_fill_outcome(
+                candidates[0], 1.0, amount_eur, trades_by_conid[conid],
+                lots_by_conid[conid], tax_year, base_currency,
+                usd_to_eur_rates, eligible_trade, {}, trade_tx_ids,
+                commission_correction=True)
+        if (outcome is None or outcome['reason']
+                or outcome['kind'] == 'historical_close'
+                or abs(outcome['deferred']) > epsilon
+                or abs(outcome['historical']) > epsilon
+                or any(_is_option_delivery(close_trade)
+                       for close_trade, _, _ in outcome['adjustments'])):
+            unresolved_oids.update(id(row) for row in rows)
+            audit['unresolved_count'] += len(rows)
+            continue
+        for close_trade, reduction_eur, _source in outcome['adjustments']:
+            adjustments[id(close_trade)].append({
+                'reduction_eur': reduction_eur,
+                'source': 'commission_correction',
+            })
+        audit['applied_count'] += len(rows)
+        audit['applied_eur'] += amount_eur
+    return dict(adjustments), unresolved_oids, audit
 
 
 def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrides=None,
@@ -7614,6 +7712,16 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             usd_to_eur_rates,
             eligible_trade=_transaction_tax_trade_is_eligible,
         )
+    # Gebührenkorrekturen wirken wie TTAX auf die Zeile der Schließung und
+    # nehmen denselben Weg, auch bei der Tageskurs-Bruttozuordnung.
+    commission_corrections, commission_unresolved_oids, commission_audit = \
+        _collect_commission_corrections(
+            funds, trades, _alias_closed_lots, tax_year, base_currency,
+            usd_to_eur_rates,
+            eligible_trade=_transaction_tax_trade_is_eligible,
+        )
+    for _oid, _corrections in commission_corrections.items():
+        transaction_tax_adjustments.setdefault(_oid, []).extend(_corrections)
     transaction_tax_target_trade_oids = set(transaction_tax_adjustments)
 
     # 3. Capital Gains (Stocks & Options)
@@ -9923,6 +10031,13 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Alles Weitere: siehe KNOWN_IGNORED_ACTIVITY_CODES (still uebersprungen)
         # bzw. FEE_ACTIVITY_CODES, MANUAL_REVIEW_ACTIVITY_CODES und der
         # Unbekannt-Guard nach der Umrechnung.
+        if id(f) in commission_unresolved_oids:
+            register_unhandled_activity_code(
+                unhandled_activity_codes, code,
+                _stmtfund_value_eur(f, base_currency, usd_to_eur_rates),
+                description=f.get('activityDescription', ''),
+            )
+            continue
         if code in KNOWN_IGNORED_ACTIVITY_CODES:
             continue
 
@@ -11968,6 +12083,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             # Cash-Buchungen ohne sichere automatische Zuordnung (Prueffall).
             "fee_by_activity_code": dict(sorted(fee_by_activity_code.items())),
             "transaction_tax": transaction_tax_audit,
+            "commission_corrections": commission_audit,
             # CLOSED_LOT-Abdeckung: lot_rows=0 bei closing_trades>0 heisst
             # Flex Query ohne "Closed Lots" (Notice closed_lots_missing).
             "closed_lot_coverage": closed_lot_coverage,
