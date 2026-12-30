@@ -6592,6 +6592,9 @@ TRANSACTION_TAX_STATUS_LABELS = {
     'applied_to_close': 'Verkaufssteuer im Schluss-Trade berücksichtigt',
     'applied_via_closed_lot': (
         'Kaufsteuer über CLOSED_LOT im realisierten Ergebnis berücksichtigt'),
+    'applied_from_prior_year': (
+        'Kaufsteuer aus einem Vorjahr, anteilig für die im Steuerjahr '
+        'verkauften Stücke berücksichtigt'),
     'partially_applied': (
         'teilweise realisiert, Rest entfällt auf die offene Position'),
     'deferred_open_position': (
@@ -6603,6 +6606,12 @@ TRANSACTION_TAX_STATUS_LABELS = {
 }
 
 TRANSACTION_TAX_REASON_LABELS = {
+    'split_verhaeltnis_fehlt': (
+        'Aktiensplit zwischen Kauf und Verkauf ohne belegtes Verhältnis'),
+    'kontraktnummer_gewechselt': (
+        'Kauf und Verkauf unter verschiedenen Kontraktnummern ohne belegten '
+        'Aktiensplit'),
+    'wechselkurs_fehlt': 'kein Wechselkurs für den Tag der Vorjahresbuchung',
     'kein_eindeutiger_trade': (
         'kein Trade mit gleicher Kontraktnummer am Buchungstag'),
     'mehrere_trades_am_selben_tag': (
@@ -6649,6 +6658,24 @@ def _transaction_tax_lot_opening_id(lot):
     return str(lot.get('origTransactionID') or lot.get('transactionID') or '').strip()
 
 
+def _transaction_tax_split_conids(lot):
+    """conid eines Lots und alle, unter denen es vor einem Split lief."""
+    return {str(lot.get('conid') or '').strip()}.union(
+        *(event['conids'] for event in lot.get('_split_events') or []))
+
+
+def _transaction_tax_identities(row, field, closed_lots):
+    """Kennungen des Instruments, bei der conid auch die nach einem Split."""
+    identity = str(row[field]).strip()
+    identities = {identity}
+    if field == 'conid':
+        for lot in closed_lots:
+            conids = _transaction_tax_split_conids(lot)
+            if identity in conids:
+                identities |= conids
+    return identities
+
+
 def _transaction_tax_open_lots(open_trade, closed_lots, trade_tx_ids=None):
     """Findet CLOSED_LOTs, die exakt aus dem belasteten Opening stammen.
 
@@ -6677,7 +6704,7 @@ def _transaction_tax_open_lots(open_trade, closed_lots, trade_tx_ids=None):
         if lot_open != open_timestamp:
             continue
         if open_conid:
-            identity_match = str(lot.get('conid') or '').strip() == open_conid
+            identity_match = open_conid in _transaction_tax_split_conids(lot)
         else:
             identity_match = bool(
                 open_symbol and (lot.get('symbol') or '').strip() == open_symbol
@@ -6883,7 +6910,8 @@ def _transaction_tax_daily_fills(row, candidates, same_day_rows):
 
 
 def _transaction_tax_has_uncovered_close(open_trade, trades, closed_lots,
-                                         tax_year, trade_tx_ids=None):
+                                         tax_year, trade_tx_ids=None,
+                                         first_year=None):
     """Fehlende Lots sind bei moeglichen Schliessungen kein offener Bestand.
 
     Auch Schliessungen anderer Anschaffungen sind erlaubt, sofern ihre Lots
@@ -6891,6 +6919,8 @@ def _transaction_tax_has_uncovered_close(open_trade, trades, closed_lots,
     Mehrere Schluss-Fills zur selben Sekunde teilen sich ein Lot
     mengenproportional (``_transaction_tax_split_close_targets``). Ohne diesen
     Nachweis bleibt die TTAX-Zuordnung bewusst ein Prueffall.
+    ``first_year`` laesst Schliessungen davor aus: ``closed_lots`` enthaelt
+    nur die Lots des Steuerjahres.
     """
     open_date = parse_date(
         open_trade.get('dateTime') or open_trade.get('tradeDate')
@@ -6899,14 +6929,15 @@ def _transaction_tax_has_uncovered_close(open_trade, trades, closed_lots,
                            if str(open_trade.get(field) or '').strip()), None)
     if not open_date or not identity_field:
         return True
-    identity = str(open_trade[identity_field]).strip()
+    identities = _transaction_tax_identities(
+        open_trade, identity_field, closed_lots)
     open_timestamp = _normalize_ibkr_timestamp(open_trade.get('dateTime'))
     for close_trade in trades:
         if close_trade is open_trade:
             continue
         if close_trade.get('assetCategory') != open_trade.get('assetCategory'):
             continue
-        if str(close_trade.get(identity_field) or '').strip() != identity:
+        if str(close_trade.get(identity_field) or '').strip() not in identities:
             continue
         if (close_trade.get('openCloseIndicator') or '').upper() != 'C' and (
                 abs(safe_float(close_trade.get('fifoPnlRealized'))) < 1e-7):
@@ -6920,6 +6951,8 @@ def _transaction_tax_has_uncovered_close(open_trade, trades, closed_lots,
         if not close_date:
             return True
         if close_date.year > tax_year or close_date < open_date:
+            continue
+        if first_year and close_date.year < first_year:
             continue
         close_timestamp = _normalize_ibkr_timestamp(
             close_trade.get('dateTime'))
@@ -6957,13 +6990,16 @@ def _transaction_tax_has_uncovered_close(open_trade, trades, closed_lots,
 def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
                                   closed_lots, tax_year, base_currency,
                                   usd_to_eur_rates, eligible_trade,
-                                  lot_consumed, trade_tx_ids):
+                                  lot_consumed, trade_tx_ids,
+                                  prior_lots=None):
     """Wirkung eines TTAX-Anteils auf genau einen Trade (Fill).
 
     Wendet NICHTS an: Der Aufrufer uebernimmt alle Fills eines Events
     gemeinsam oder verwirft das Event als Prueffall. ``lot_consumed`` ist der
     geteilte Lot-Konsum aller Fills eines Events (Teilausfuehrungen derselben
-    Sekunde duerfen ein Lot nicht doppelt beanspruchen).
+    Sekunde duerfen ein Lot nicht doppelt beanspruchen). ``prior_lots`` sind
+    bei einer Vorjahresbuchung die Lots der Vorjahre, sonst None: Schon frueher
+    verkaufte Stuecke zaehlen im Steuerjahr nicht noch einmal.
 
     Returns dict: ``reason`` (Prueffall-Code oder None), ``kind`` in
     ('embedded', 'historical_close', 'close', 'open'), EUR-Betraege
@@ -7038,13 +7074,20 @@ def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
         return result
 
     result['kind'] = 'open'
-    open_lots = sorted(
-        _transaction_tax_open_lots(trade, closed_lots, trade_tx_ids),
-        key=lambda lot: lot.get('reportDate') or lot.get('dateTime') or '',
-    )
+    open_lots = _transaction_tax_open_lots(trade, closed_lots, trade_tx_ids)
+    if open_lots and prior_lots:
+        open_lots += _transaction_tax_open_lots(
+            trade, prior_lots, trade_tx_ids)
+    open_lots.sort(
+        key=lambda lot: lot.get('reportDate') or lot.get('dateTime') or '')
     remaining_quantity = open_quantity
     for lot in open_lots:
-        lot_total = abs(safe_float(lot.get('quantity'), 0.0))
+        # Das Lot zaehlt Stuecke nach einem Split, die Eroeffnung davor.
+        split_factor = lot.get('_split_factor', 1.0)
+        if not split_factor:
+            result['reason'] = 'split_verhaeltnis_fehlt'
+            return result
+        lot_total = abs(safe_float(lot.get('quantity'), 0.0)) / split_factor
         available = max(0.0, lot_total - lot_consumed.get(id(lot), 0.0))
         lot_quantity = min(remaining_quantity, available)
         if lot_quantity <= epsilon:
@@ -7079,7 +7122,8 @@ def _transaction_tax_fill_outcome(trade, share, amount_eur, trades,
 
     if (remaining_quantity > epsilon
             and _transaction_tax_has_uncovered_close(
-                trade, trades, closed_lots, tax_year, trade_tx_ids)):
+                trade, trades, closed_lots, tax_year, trade_tx_ids,
+                first_year=None if prior_lots is None else tax_year)):
         # Ohne jede Lot-Zeile ist die Ursache eine Flex-Query-Konfiguration
         # (Trades ohne "Closed Lots"), nicht ein einzelnes fehlendes Lot.
         result['reason'] = (
@@ -7106,9 +7150,38 @@ def _transaction_tax_event_status(outcomes, applied_eur, deferred_eur,
     return 'applied_to_close'
 
 
+def _transaction_tax_has_linked_lot(openings, closed_lots):
+    """Nennt ein Lot die ID einer dieser Eroeffnungen, egal unter welcher conid?"""
+    opening_ids = {str(trade.get('transactionID') or '').strip()
+                   for trade in openings} - {''}
+    return any(_transaction_tax_lot_opening_id(lot) in opening_ids
+               for lot in closed_lots)
+
+
+def _transaction_tax_is_sold_in(row, trades, closed_lots, tax_year):
+    """Betrifft eine TTAX-Buchung einen Verkauf im Steuerjahr?"""
+    if _transaction_tax_has_linked_lot(
+            _transaction_tax_trade_candidates(row, trades), closed_lots):
+        return True
+    field = next((name for name in ('conid', 'isin', 'symbol')
+                  if str(row.get(name) or '').strip()), None)
+    if not field:
+        return True
+    identities = _transaction_tax_identities(row, field, closed_lots)
+    for trade in trades:
+        if str(trade.get(field) or '').strip() not in identities:
+            continue
+        booked = parse_date(trade.get('reportDate') or trade.get('dateTime'))
+        if booked and booked.year == tax_year and (
+                'C' in (trade.get('openCloseIndicator') or '').upper()
+                or abs(safe_float(trade.get('fifoPnlRealized'))) > 1e-7):
+            return True
+    return False
+
+
 def _collect_transaction_tax_adjustments(
         funds, trades, closed_lots, tax_year, base_currency,
-        usd_to_eur_rates, eligible_trade=None):
+        usd_to_eur_rates, eligible_trade=None, prior_funds=(), prior_lots=()):
     """Ermittelt TTAX-Korrekturen ohne unsichere Pauschalzuordnung.
 
     Returns ``(adjustments, resolved_oids, audit)``. ``adjustments`` ist nach
@@ -7119,11 +7192,20 @@ def _collect_transaction_tax_adjustments(
     Fills, alle Lots) oder komplett als Prueffall gemeldet; Teilanwendungen
     gibt es nicht. Tagesaggregate (FR/ES-Finanztransaktionssteuer) werden
     ueber ``_transaction_tax_daily_fills`` auf die Same-Day-Fills verteilt.
+
+    ``prior_funds``: TTAX-Buchungen der Vorjahre. Von ihnen zaehlt nur der
+    Anteil der im Steuerjahr verkauften Stuecke. Ob der Rest frueher verkauft
+    wurde oder noch offen ist, bleibt ohne Aussage. ``prior_lots``: Lots der
+    Vorjahre, nur fuer diese Buchungen.
     """
+    prior_rows = [row for row in prior_funds
+                  if _transaction_tax_is_sold_in(
+                      row, trades, closed_lots, tax_year)]
+    prior_oids = {id(row) for row in prior_rows}
     ttax_rows = [
         row for row in funds
         if (row.get('activityCode') or '').strip().upper() == 'TTAX'
-    ]
+    ] + prior_rows
     adjustments = defaultdict(list)
     resolved_oids = set()
     details = []
@@ -7151,6 +7233,7 @@ def _collect_transaction_tax_adjustments(
         details.append({
             'status': 'unmatched',
             'reason': reason,
+            'prior_year': id(row) in prior_oids,
             'symbol': row.get('symbol', ''),
             'date': row.get('date') or row.get('reportDate') or '',
             'amount_eur': amount_eur,
@@ -7160,8 +7243,18 @@ def _collect_transaction_tax_adjustments(
         })
 
     for row in ttax_rows:
-        amount_eur = _stmtfund_value_eur(
-            row, base_currency, usd_to_eur_rates)
+        is_prior_year = id(row) in prior_oids
+        source_base = _source_base_currency(row, base_currency)
+        try:
+            if is_prior_year and source_base != 'EUR' and not usd_to_eur_rates:
+                raise FxCurrencyError('Vorjahr ohne Wechselkurse')
+            amount_eur = _stmtfund_value_eur(
+                row, source_base, usd_to_eur_rates)
+        except FxCurrencyError:
+            if not is_prior_year:
+                raise
+            add_unmatched(row, 0.0, 'wechselkurs_fehlt')
+            continue
         candidates = _transaction_tax_trade_candidates(row, trades)
         if not candidates:
             add_unmatched(row, amount_eur, 'kein_eindeutiger_trade')
@@ -7183,14 +7276,27 @@ def _collect_transaction_tax_adjustments(
             outcome = _transaction_tax_fill_outcome(
                 trade, share, amount_eur, trades, closed_lots, tax_year,
                 base_currency, usd_to_eur_rates, eligible_trade,
-                lot_consumed, trade_tx_ids)
+                lot_consumed, trade_tx_ids,
+                prior_lots if is_prior_year else None)
             if outcome['reason']:
                 failure = outcome['reason']
                 break
             outcomes.append(outcome)
+        if is_prior_year and failure == 'short_option_eroeffnung':
+            continue  # gehoert ins Eroeffnungsjahr und wird dort gemeldet
         if failure:
             add_unmatched(row, amount_eur, failure, len(fills))
             continue
+        if is_prior_year:
+            if not any(outcome['adjustments'] for outcome in outcomes):
+                bought = [trade for (trade, _), outcome in zip(fills, outcomes)
+                          if outcome['kind'] == 'open']
+                if _transaction_tax_has_linked_lot(bought, closed_lots):
+                    add_unmatched(row, amount_eur, 'kontraktnummer_gewechselt',
+                                  len(fills))
+                continue
+            for outcome in outcomes:
+                outcome['deferred'] = 0.0
 
         for outcome in outcomes:
             for close_trade, reduction, source in outcome['adjustments']:
@@ -7219,7 +7325,8 @@ def _collect_transaction_tax_adjustments(
         if fill_mode == 'net':
             audit['net_aggregate_count'] += 1
         details.append({
-            'status': _transaction_tax_event_status(
+            'status': 'applied_from_prior_year' if is_prior_year else
+            _transaction_tax_event_status(
                 outcomes, applied_eur, deferred_eur, historical_eur),
             'symbol': row.get('symbol', ''),
             'date': row.get('date') or row.get('reportDate') or '',
@@ -7608,11 +7715,19 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # ableitbaren Rechenweg und bleibt Prueffall.
         return _effective_classification(isin) != 'anlage_so'
 
+    prior_transaction_taxes, _ = _dedupe_funds(load_csv(
+        os.path.join(ib_tax_dir, 'prior_transaction_taxes.csv')))
+    # Lots der Vorjahre dienen nur der Kaufsteuer und bleiben deshalb getrennt.
+    prior_closed_lots = load_csv(
+        os.path.join(ib_tax_dir, 'prior_closed_lots.csv'))
+    _annotate_lot_split_factors(prior_closed_lots, stock_split_index)
     transaction_tax_adjustments, transaction_tax_resolved_oids, \
         transaction_tax_audit = _collect_transaction_tax_adjustments(
             funds, trades, _alias_closed_lots, tax_year, base_currency,
             usd_to_eur_rates,
             eligible_trade=_transaction_tax_trade_is_eligible,
+            prior_funds=prior_transaction_taxes,
+            prior_lots=prior_closed_lots,
         )
     transaction_tax_target_trade_oids = set(transaction_tax_adjustments)
 
@@ -9776,6 +9891,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     other_fees_eur = 0.0            # nachrichtlich: laufende Gebuehren/Umsatzsteuer (OFEE/STAX)
     fee_by_activity_code = {}       # {code: Summe EUR}
     unhandled_activity_codes = {}   # Cash-Buchungen ohne sichere automatische Behandlung
+    # Vorjahresbuchungen durchlaufen die Funds-Schleife nicht.
+    for item in transaction_tax_audit['details']:
+        if item.get('prior_year') and item['status'] == 'unmatched':
+            register_unhandled_activity_code(
+                unhandled_activity_codes, 'TTAX', item['amount_eur'],
+                description=f"Vorjahr, {item['symbol']}")
     withholding_tax_eur = 0.0
     domestic_withholding_tax_eur = 0.0
 

@@ -120,6 +120,8 @@ CASH_REPORT_GROUPS = {
     'cfd_charges': ('cfdCharges',),
 }
 FUNDS_GAPS_CSV = 'funds_gaps.csv'
+PRIOR_TRANSACTION_TAXES_CSV = 'prior_transaction_taxes.csv'
+PRIOR_CLOSED_LOTS_CSV = 'prior_closed_lots.csv'
 
 
 def funds_gap(stmt, base_currency):
@@ -480,6 +482,20 @@ def _trades_and_lots(export, base):
     return trades, lots
 
 
+def _transaction_taxes(export, base):
+    """TTAX bookings of an earlier year: the tax counts when the shares are sold."""
+    rows = [normalize_ibkr_row(row.attrib)
+            for row in rows_of(export['stmt'], 'StmtFunds')
+            if (row.get('activityCode') or '').strip().upper() == 'TTAX']
+    # Each booking is listed once per level.
+    in_base = [r for r in rows if r.get('levelOfDetail') == 'BaseCurrency']
+    rows = in_base or rows
+    if export['currency'] != base:
+        for row in rows:
+            row[HISTORY_BASE_FIELD] = export['currency']
+    return rows
+
+
 def _option_transfers(export, base):
     rows = []
     for row in rows_of(export['stmt'], 'Transfers'):
@@ -591,8 +607,8 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
     The latest end date is the tax year. Its exports (one or several without
     overlap) supply every section. Earlier years supply only what a closing in
     the tax year refers to: trades, corporate actions, option transfers,
-    exchange rates and the currency ledger. ``other_rates`` and
-    ``other_put_assignments`` come from the other exports of the upload.
+    transaction taxes with the lots sold before, exchange rates and the currency
+    ledger. ``other_rates`` and ``other_put_assignments`` come from the other exports of the upload.
     """
     exports = order_exports(exports)
     year, base = exports[-1]['to_date'][:4], exports[-1]['currency']
@@ -617,7 +633,12 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
         'trades.csv': [r for trades, _ in executed for r in trades],
         'closed_lots.csv': [
             r for _, lots in executed[:len(current)] for r in lots],
+        # Kept apart: only the transaction tax of an earlier year reads them.
+        PRIOR_CLOSED_LOTS_CSV: [
+            r for _, lots in executed[len(current):] for r in lots],
         'statement_of_funds.csv': section('StmtFunds'),
+        PRIOR_TRANSACTION_TAXES_CSV: [
+            r for e in history for r in _transaction_taxes(e, base)],
         'financial_instruments.csv': section('SecuritiesInfo'),
         'corporate_actions.csv': section('CorporateActions', ordered),
         'transfers.csv': [r for e in ordered for r in _option_transfers(e, base)],

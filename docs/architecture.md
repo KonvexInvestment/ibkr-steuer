@@ -180,13 +180,15 @@ TTAX transaction taxes are the one review-class code with an automated path (`_c
 
 For "Daily Trade Charge" rows the amount is distributed pro rata by trade value across the purchase fills of the day (never across sales); other TTAX texts still need a homogeneous group or a single fill confirmed by the quantity; sale-side tax reduces the closing trade, purchase-side tax is carried through CLOSED_LOTs (lot `transactionID` points at the opening fill; several closing fills in the same second share a lot by quantity).
 
+A purchase tax booked in an earlier year (`prior_transaction_taxes.csv`) reduces the result of the tax year by the share of the lots sold in it; the purchase year must be among the loaded exports. Lots sold in earlier years are kept apart in `prior_closed_lots.csv` and are read only here, so that shares sold before do not count again when a lot does not prove which purchase of the same second it closes. A booking that cannot be assigned becomes a review item if the security is sold in the tax year or one of its lots names the taxed purchase. Covered by `tests/test_prior_year_transaction_tax.py`.
+
 An event is applied completely or not at all; anything unconfirmed stays a review item with a reason code, and the reasons are shown to the user (notice, Rechenwege table, TXT). Both the per-trade form (Italian derivative tax) and the daily aggregate were checked against real exports.
 
 An export without any CLOSED_LOT row (Flex Query "Trades" without the "Closed Lots" level of detail) gets its own review reason `closed_lot_sektion_fehlt` and the notice `closed_lots_missing`, built from `audit['closed_lot_coverage']` (`lot_rows`, `closing_trades`, per-account `closing_trades_without_lots`, all summed in the merge).
 
 ## Extraction (`extract_ibkr_data.py`)
 
-`read_export` reads one XML file and `extract` writes all exports of one account as CSV inputs. There is one path: a single export, several exports of the tax year and prior-year exports differ only in which sections are taken. The latest end date is the tax year; earlier years supply only trades, corporate actions, option transfers, exchange rates and the currency ledger.
+`read_export` reads one XML file and `extract` writes all exports of one account as CSV inputs. There is one path: a single export, several exports of the tax year and prior-year exports differ only in which sections are taken. The latest end date is the tax year; earlier years supply only trades, corporate actions, option transfers, transaction taxes with the lots sold before, exchange rates and the currency ledger.
 
 Exports of one account must not overlap, otherwise extraction raises `FlexExportError`. Therefore extraction deduplicates nothing: identical rows are separate fills, lots or bookings, and one `transactionID` can cover several bookings. A period that reaches back into the previous year counts from 1 January of its end year. `pnl_summary` rows of one year are summed per category, conid, ISIN, symbol and level, because a symbol can name several securities after a split. A section without rows writes no file. Regression: `tests/test_quarterly_history_extraction.py`.
 
