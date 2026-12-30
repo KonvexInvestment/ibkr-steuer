@@ -4238,21 +4238,23 @@ def _render_transparency_details():
                 "Verkäufe). Der Betrag wird nach Transaktionswert auf die "
                 "Kauf-Fills verteilt: Verkaufssteuer mindert den Schluss-Trade "
                 "sofort, Kaufsteuer wird über die CLOSED_LOTs bis zum Verkauf "
-                "getragen. Ohne CLOSED_LOT-Zeilen im Export (Flex Query: "
+                "getragen, auch aus einem Vorjahr, dessen XML mit hochgeladen "
+                "ist: Dann zählt nur der Anteil der im Steuerjahr verkauften "
+                "Stücke. Ohne CLOSED_LOT-Zeilen im Export (Flex Query: "
                 "Trades, Levels of Detail, Closed Lots) ist die Kaufsteuer "
                 "nicht zuordenbar. Nicht belegbare Buchungen bleiben Prüffall "
                 "und sind in keiner Zeile enthalten."
             )
             ttax_table = (
-                "| Datum | Symbol | Betrag (EUR) | Status | berücksichtigt | "
-                "offen | Fills | Grund |\n"
+                "| Datum | Symbol | Betrag | Status | berücksichtigt (EUR) | "
+                "offen (EUR) | Fills | Grund |\n"
                 "|-------|--------|-------------:|--------|---------------:|"
                 "------:|------:|-------|\n")
             for item in ttax_details:
                 ttax_table += (
                     f"| {esc(str(item.get('date', ''))[:10])} | "
                     f"{esc(str(item.get('symbol', '')))} | "
-                    f"{fmt_de(float(item.get('amount_eur') or 0))} | "
+                    f"{esc(calculate_tax_report.transaction_tax_amount_text(item))} | "
                     f"{esc(calculate_tax_report.get_transaction_tax_status_label(item.get('status')))} | "
                     f"{fmt_de(float(item.get('applied_eur') or 0))} | "
                     f"{fmt_de(float(item.get('deferred_eur') or 0))} | "
@@ -4912,7 +4914,7 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 
 | XML-Sektion | Inhalt | Filter |
 |---|---|---|
-| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts) |
+| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts); aus Vorjahres-XMLs → prior_closed_lots.csv, nur für die Kaufsteuer (TTAX) |
 | `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Vollständig übernommen; die Berechnung zählt jede Buchung einmal (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
 | `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
 | `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
@@ -5042,7 +5044,7 @@ Aus `statement_of_funds.csv` werden Cash-Positionen nach `activityCode` zugeordn
 | `CFD` | CFD-Zinsen und -Gebühren | Habenzinsen in Topf 2, Finanzierungskosten wie `DINT` nur nachrichtlich |
 | `FRTAX` / `WHT` | Quellensteuer (Withholding Tax) | Zeile 41 (anrechenbar). Ausnahmen: deutsche Kapitalertragsteuer auf DE-Wertpapieren geht nach Zeile 37/38; liegt sie auf einem DE-Fonds, wird sie als Prüffall gemeldet, da §32d Abs. 5 EStG nur ausländische Steuern erfasst und die Formularzuordnung nicht automatisierbar ist. Korrekturen für Ausschüttungen früherer Jahre gehören zur Anrechnung jenes Jahres und erscheinen als Prüffall. Quellensteuer auf IBKR-Guthabenzinsen ist nicht anrechenbar (DBA-Satz 0 %) und erscheint als Prüffall |
 | `OFEE` / `STAX` | Gebühren, Umsatzsteuer | Nicht abziehbar (§20 Abs. 9), nur nachrichtlich |
-| `TTAX` | Transaktionssteuer | Nach §20 Abs. 4 EStG ergebniswirksam. IBKR bucht Finanztransaktionssteuern (French Daily Trade Charge Tax 0,3 %, seit 1. April 2025 0,4 %; Spanish Daily Trade Charge Tax 0,2 %) als Tagesaggregat pro Wertpapier. Die Stückzahl der Buchung (Feld `tradeQuantity`, ersatzweise Ende des Buchungstexts) ist die Summe der Kauf-Fills des Tages, bei Käufen und Verkäufen am selben Tag der Nettoerwerb (Käufe abzüglich Verkäufe); der Betrag wird nach Transaktionswert auf die Kauf-Fills verteilt. Verkaufssteuer mindert den Schluss-Trade sofort, Kaufsteuer wird über das geschlossene Lot anteilig bis zum Verkauf getragen; mehrere Schluss-Fills zur selben Sekunde teilen sich ein Lot mengenproportional. Bereits in `Trade.taxes` enthaltene Beträge werden nicht doppelt abgezogen. Prüffall bleiben Buchungen ohne konsistente Zuordnung (Stückzahl passt nicht, gemischte Richtungen, Verkauf ohne CLOSED_LOT-Beleg, Export ohne CLOSED_LOT-Zeilen), Steuern auf Stillhalter-Eröffnungen (Zufluss im Eröffnungsjahr, §11 EStG) sowie Instrumente mit eigenem Rechenweg (Anlage SO). Jede Buchung steht mit Status und Grund im Bereich Rechenwege |
+| `TTAX` | Transaktionssteuer | Nach §20 Abs. 4 EStG ergebniswirksam. IBKR bucht Finanztransaktionssteuern (French Daily Trade Charge Tax 0,3 %, seit 1. April 2025 0,4 %; Spanish Daily Trade Charge Tax 0,2 %) als Tagesaggregat pro Wertpapier. Die Stückzahl der Buchung (Feld `tradeQuantity`, ersatzweise Ende des Buchungstexts) ist die Summe der Kauf-Fills des Tages, bei Käufen und Verkäufen am selben Tag der Nettoerwerb (Käufe abzüglich Verkäufe); der Betrag wird nach Transaktionswert auf die Kauf-Fills verteilt. Verkaufssteuer mindert den Schluss-Trade sofort, Kaufsteuer wird über das geschlossene Lot anteilig bis zum Verkauf getragen; mehrere Schluss-Fills zur selben Sekunde teilen sich ein Lot mengenproportional. Liegt der Kauf in einem Vorjahr, kommt die Buchung aus dem Vorjahres-XML und zählt nur mit dem Anteil der im Steuerjahr verkauften Stücke; ohne dieses XML fehlt sie. Lässt sie sich nicht zuordnen und wird das Wertpapier im Steuerjahr verkauft, ist sie ein Prüffall. Bereits in `Trade.taxes` enthaltene Beträge werden nicht doppelt abgezogen. Prüffall bleiben Buchungen ohne konsistente Zuordnung (Stückzahl passt nicht, gemischte Richtungen, Verkauf ohne CLOSED_LOT-Beleg, Export ohne CLOSED_LOT-Zeilen), Steuern auf Stillhalter-Eröffnungen (Zufluss im Eröffnungsjahr, §11 EStG) sowie Instrumente mit eigenem Rechenweg (Anlage SO). Jede Buchung des Steuerjahres und jede berücksichtigte oder ungeklärte Buchung eines Vorjahres steht mit Status und Grund im Bereich Rechenwege |
 | `BUY` / `SELL` / `ADJ` / `ASSIGN` / `EXE` | Trade- und Settlement-Buchungen | Übersprungen; das realisierte Ergebnis kommt aus den Trade-Daten |
 | `DEP` / `WITH` | Ein- und Auszahlungen | Übersprungen; kein eigener Kapitalertrag |
 | `FOREX` | Devisenumsatz | Übersprungen; das Ergebnis kommt aus der separaten FX-Rechnung |
@@ -5708,7 +5710,7 @@ def _build_text_report():
         for item in ttax_details:
             line = (
                 f"  {str(item.get('date', ''))[:10]} {str(item.get('symbol', '')):<20} "
-                f"{fmt_de(float(item.get('amount_eur') or 0)):>10} EUR  "
+                f"{calculate_tax_report.transaction_tax_amount_text(item):>14}  "
                 f"{calculate_tax_report.get_transaction_tax_status_label(item.get('status'))}")
             if int(item.get('fills') or 1) > 1:
                 line += f" (auf {int(item.get('fills'))} Teilausführungen verteilt)"

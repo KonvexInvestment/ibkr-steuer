@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 40  # Quellensteuer auf Zinsen nicht in Zeile 41.
+SCHEMA_VERSION = 41  # Kaufsteuer aus Vorjahren beim Verkauf abziehen.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 19  # Eigener Abschnitt im Textreport.
 
@@ -1589,6 +1589,27 @@ def collect_notices(report, context=None):
                 for reason, count in sorted(
                     ttax_reasons.items(), key=lambda kv: (-kv[1], kv[0]))
             ) + ". Einzelbuchungen im Bereich Rechenwege."
+            prior = [item for item in transaction_tax['details']
+                     if item.get('prior_year')
+                     and item.get('status') == 'unmatched']
+            if prior:
+                reason_text += (
+                    f" {len(prior)} TTAX-Buchung(en) aus einem Vorjahr: "
+                    "Kaufsteuer eines im Steuerjahr verkauften Wertpapiers. "
+                    "Sie mindert den Gewinn nur, soweit die verkauften Stücke "
+                    "aus dem besteuerten Kauf stammen.")
+            if any(item['reason'] == 'closed_lot_abdeckung_unvollstaendig'
+                   for item in prior):
+                reason_text += (
+                    " Stammen verkaufte Stücke aus einem Jahr, dessen Export "
+                    "fehlt, diese XML mit hochladen.")
+            unconverted = [
+                calculate_tax_report.transaction_tax_amount_text(item)
+                for item in prior if item.get('unconverted_currency')]
+            if unconverted:
+                reason_text += (
+                    " Ohne Wechselkurs und deshalb nicht im Saldo: "
+                    f"{'; '.join(unconverted)}.")
         notices.append(_notice(
             'unhandled_activity_codes', 'prueffall', 'normal',
             'Cash-Buchungen ohne automatische Zuordnung',
