@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 42  # Andienung: Prämie des Verkaufs, den IBKR im Closed Lot nennt.
+SCHEMA_VERSION = 43  # Ergebnis laut Kontoauszug für die Überleitung.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 19  # Eigener Abschnitt im Textreport.
+VIEW_SCHEMA_VERSION = 20  # Überleitung vom Kontoauszug im Export.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py

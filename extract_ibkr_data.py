@@ -521,7 +521,8 @@ def _pnl_summary(exports):
                 'assetCategory', 'conid', 'isin', 'symbol', 'levelOfDetail'))
             if key in total:
                 for f in ('realizedSTProfit', 'realizedLTProfit',
-                          'realizedSTLoss', 'realizedLTLoss'):
+                          'realizedSTLoss', 'realizedLTLoss',
+                          'totalRealizedPnl'):
                     total[key][f] = str(float(total[key].get(f) or 0)
                                         + float(row.get(f) or 0))
             else:
@@ -665,7 +666,12 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
             # Without the section in any export a split stays invisible.
             'corporate_actions_section': 'present' if all(
                 e['stmt'].find('CorporateActions') is not None
-                for e in exports) else 'missing'}],
+                for e in exports) else 'missing',
+            # A total of only some exports is not the total of the year.
+            'statement_total': 'present' if all(
+                any(not row.get('assetCategory') and row.get('totalRealizedPnl')
+                    for row in rows_of(e['stmt'], 'FIFOPerformanceSummaryInBase'))
+                for e in current) else 'missing'}],
         **_fx_references(current, base),
     }
     for name, rows in write.items():

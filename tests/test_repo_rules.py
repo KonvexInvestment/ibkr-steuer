@@ -7,7 +7,7 @@ import re
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EM_DASH = '\u2014'
 # Diese Module liefern Texte für Oberfläche und Exporte.
-UI_MODULES = ('app.py', 'ui_model.py', 'tax_preview.py')
+UI_MODULES = ('app.py', 'ui_model.py', 'tax_preview.py', 'statement_bridge.py')
 # Hier erreichen nur die Texte von Ausnahmen die Oberfläche; Konsolenausgaben
 # unterdrückt die App.
 CORE_MODULES = ('calculate_tax_report.py', 'extract_ibkr_data.py',
