@@ -607,8 +607,10 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
     The latest end date is the tax year. Its exports (one or several without
     overlap) supply every section. Earlier years supply only what a closing in
     the tax year refers to: trades, corporate actions, option transfers,
-    transaction taxes with the lots sold before, exchange rates and the currency
-    ledger. ``other_rates`` and ``other_put_assignments`` come from the other exports of the upload.
+    transaction taxes, closed lots (for that tax and as proof of which option
+    sale a closing used up), exchange rates and the currency ledger.
+    ``other_rates`` and ``other_put_assignments`` come from the other exports of
+    the upload.
     """
     exports = order_exports(exports)
     year, base = exports[-1]['to_date'][:4], exports[-1]['currency']

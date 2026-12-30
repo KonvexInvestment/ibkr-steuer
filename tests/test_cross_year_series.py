@@ -3,8 +3,8 @@
 Cross-Year-Same-Series-FIFO-Konflikt: Wenn dieselbe Option-Series sowohl im
 Vorjahr als auch im Steuerjahr angedient wurde, hat der Same-Year-Block frueher
 faelschlich die aeltesten Sells konsumiert (die im Vorjahres-Lauf bereits
-versteuert waren). Pre-consume im _current_year_series_state-Build verschiebt
-den FIFO-Startpunkt auf die juengeren Sells.
+versteuert waren). Die gemeinsame Zuordnung aller Andienungen
+(_collect_assignment_fifo_matches) gibt der frueheren Andienung ihre Sells zuerst.
 
 Mixed-Year-Konsum: Wenn eine Steuerjahr-Andienung Sells aus mehreren Jahren
 konsumiert, muss nur der Vorjahresanteil als cross-year gelten.

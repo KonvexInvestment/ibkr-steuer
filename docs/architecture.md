@@ -92,7 +92,7 @@ Review notices cover a delivering account missing from the computation, long tra
 
 Shares that another uploaded account received through a put assignment and that were sold here after a transfer carry a cost basis reduced by the premium; the app passes the put assignments of all other uploaded statements to each account (`extract_put_assignment_purchases`, `other_put_assignments` of `extract`), `_transferred_assignment_sales` matches them to the closed lots by the purchase's `transactionID`, which a lot keeps through a transfer and a split, and the critical review notice `transferred_assigned_stock` names the premium (strike minus carried basis) where it is unambiguous. The result itself is not corrected, and the CLI has no such cross-account data.
 
-Both accounts are assumed to belong to the same taxpayer; partial transfers within a series are matched in FIFO order, not by lot identity. Covered by `tests/test_option_transfers.py`.
+Both accounts are assumed to belong to the same taxpayer; an outgoing partial transfer carries no lot identity and takes sales in chronological order, except quantities that a CLOSED_LOT assigns to a later closing. Covered by `tests/test_option_transfers.py`.
 
 ### Shorts opened in a prior year without that year's XML
 
@@ -188,7 +188,7 @@ An export without any CLOSED_LOT row (Flex Query "Trades" without the "Closed Lo
 
 ## Extraction (`extract_ibkr_data.py`)
 
-`read_export` reads one XML file and `extract` writes all exports of one account as CSV inputs. There is one path: a single export, several exports of the tax year and prior-year exports differ only in which sections are taken. The latest end date is the tax year; earlier years supply only trades, corporate actions, option transfers, transaction taxes with the lots sold before, exchange rates and the currency ledger.
+`read_export` reads one XML file and `extract` writes all exports of one account as CSV inputs. There is one path: a single export, several exports of the tax year and prior-year exports differ only in which sections are taken. The latest end date is the tax year; earlier years supply only trades, corporate actions, option transfers, transaction taxes, closed lots (for that tax and as proof of which option sale a closing used up), exchange rates and the currency ledger.
 
 Exports of one account must not overlap, otherwise extraction raises `FlexExportError`. Therefore extraction deduplicates nothing: identical rows are separate fills, lots or bookings, and one `transactionID` can cover several bookings. A period that reaches back into the previous year counts from 1 January of its end year. `pnl_summary` rows of one year are summed per category, conid, ISIN, symbol and level, because a symbol can name several securities after a split. A section without rows writes no file. Regression: `tests/test_quarterly_history_extraction.py`.
 
