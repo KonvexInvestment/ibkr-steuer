@@ -23,9 +23,9 @@ import ui_model
 from calculate_tax_report import (
     _annotate_close_open_lot_quantities,
     _close_open_closing_quantity,
+    _collect_assignment_fifo_matches,
     _collect_option_series_events,
     _detect_zufluss_unmatched,
-    _get_open_option_sells,
     _option_close_open_unresolved,
     _option_opening_closing_quantities,
     _option_sell_open_quantity,
@@ -140,9 +140,9 @@ def test_opened_quantity_is_exact_for_assignment_lookup():
     assignment = _with(make_assignment("2025-04-15", 1, expiry="2025-06-20"),
                        openCloseIndicator="C")
     assert _option_sell_open_quantity(co_sell) == 1.0
-    state = _get_open_option_sells([long_buy, co_sell, assignment], "OPT", "100",
-                                   "2025-06-20", "P", 1, underlying="TEST")
-    assert [s["_open_qty"] for s in state] == [1]
+    match, = _collect_assignment_fifo_matches(
+        [long_buy, co_sell, assignment], 2025)[id(assignment)]
+    assert match["sell"] is co_sell and match["sell_quantity"] == 1
     rd = calculate_for_trades([long_buy, co_sell, assignment], tax_year=2025)
     audit = rd["audit"]
     assert audit.get("stillhalter_unmatched") == []
@@ -265,14 +265,13 @@ def test_open_sells_for_assignment_ignore_long_sales():
     short = _with(make_sell("2025-01-10", 1, 3.0), openCloseIndicator="O")
     long_sale = _with(make_sell("2025-05-10", 1, 4.0), openCloseIndicator="C",
                       fifoPnlRealized="50")
-    trades = [short, make_assignment("2025-03-21", 1),
+    assignment = make_assignment("2025-03-21", 1)
+    trades = [short, assignment,
               _with(make_buy_close("2025-04-01", 1, 3.5, 0),
                     openCloseIndicator="O"),
               long_sale]
-    state = _get_open_option_sells(trades, "OPT", "100", "2024-12-20", "P", 1,
-                                   underlying="TEST")
-    assert [s["tradeID"] for s in state] == [short["tradeID"]]
-    assert state[0]["_open_qty"] == 1
+    match, = _collect_assignment_fifo_matches(trades, 2025)[id(assignment)]
+    assert match["sell"] is short and match["sell_quantity"] == 1
     print("  OK  Andienung: offener Verkauf ist der Short, nicht der Long-Verkauf")
 
 

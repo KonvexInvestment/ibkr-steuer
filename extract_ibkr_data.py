@@ -633,7 +633,8 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
         'trades.csv': [r for trades, _ in executed for r in trades],
         'closed_lots.csv': [
             r for _, lots in executed[:len(current)] for r in lots],
-        # Kept apart: only the transaction tax of an earlier year reads them.
+        # Kept apart: read only for the transaction tax of an earlier year
+        # and to prove which option sale a closing used up.
         PRIOR_CLOSED_LOTS_CSV: [
             r for _, lots in executed[len(current):] for r in lots],
         'statement_of_funds.csv': section('StmtFunds'),
