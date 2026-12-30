@@ -20,6 +20,7 @@ import contextlib
 import copy
 import html
 import io
+import json
 import os
 import tempfile
 import time
@@ -27,6 +28,7 @@ from collections import defaultdict
 from datetime import datetime as _dt
 
 import streamlit as st
+import streamlit.components.v1 as components
 from streamlit import config as _st_config
 
 import extract_ibkr_data
@@ -6195,6 +6197,26 @@ def _build_exports():
     return cache
 
 
+def _open_in_browser_button(label, document):
+    """Schaltfläche, die ``document`` ohne Speichern in einem Tab öffnet.
+
+    Streamlit kann nur herunterladen. Der Link zeigt deshalb auf eine
+    Kopie im Speicher des Browsers, sie gilt, solange die App offen ist.
+    """
+    # <\/ hält ein </script> in der Seite davon ab, dieses Skript zu beenden.
+    content = json.dumps(document).replace('</', '<\\/')
+    components.html(
+        '<style>body{margin:0}a{display:block;box-sizing:border-box;'
+        'padding:11px;border:1px solid #5b84cf;border-radius:8px;'
+        'text-align:center;text-decoration:none;color:#5f8fe8;'
+        'font:14px/20px "Source Sans Pro",system-ui,sans-serif}'
+        'a:hover{background:#5b84cf22}</style>'
+        f'<a id="open" target="_blank">{html.escape(label)}</a><script>'
+        'document.getElementById("open").href=URL.createObjectURL('
+        f'new Blob([{content}],{{type:"text/html;charset=utf-8"}}))</script>',
+        height=46)
+
+
 def render_export():
     st.markdown('<p class="page-title">Export</p>', unsafe_allow_html=True)
     provisional = bool(preview or final['fx_incomplete'])
@@ -6281,6 +6303,9 @@ def render_export():
 
     section_title("Überleitung vom Kontoauszug")
     if exports['statement_bridge']:
+        _open_in_browser_button(
+            ('Vorläufige Überleitung im Browser öffnen' if provisional
+             else 'Überleitung im Browser öffnen'), exports['statement_bridge'])
         st.download_button(
             label=('Vorläufige Überleitung als HTML herunterladen' if provisional
                    else 'Überleitung als HTML herunterladen'),
@@ -6291,7 +6316,7 @@ def render_export():
         )
         st.caption(
             "Vom realisierten Ergebnis des IBKR-Kontoauszugs Posten für Posten "
-            "zu Zeile 19. Die Seite öffnet sich im Browser und lässt sich drucken."
+            "zu Zeile 19, zum Lesen und Drucken."
         )
     elif d.get('base_currency') != 'EUR':
         st.caption("Die Überleitung gibt es nur für Konten mit Basiswährung EUR.")

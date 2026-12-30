@@ -3,6 +3,7 @@ import contextlib
 import importlib
 import io
 import itertools
+import json
 import os
 import re
 import sys
@@ -113,6 +114,15 @@ def test_unexplained_difference_is_shown_on_the_page_and_in_the_app():
     at = _export(make_xml(body=_body(total=150)))
     assert ('Übrige Unterschiede', '37,00') in _rows(_page(at))
     assert any('37,00 EUR' in item.value for item in at.warning)
+
+
+def test_page_opens_without_download():
+    at = _export(make_xml(body=_body()))
+    frame, = [f.proto.srcdoc for f in at.main if f.type == 'iframe']
+    assert 'Überleitung im Browser öffnen' in frame
+    content = re.search(r'new Blob\(\[(".*")\]', frame).group(1)
+    assert json.loads(content) == _page(at)
+    assert frame.count('</script>') == 1  # die Seite beendet es nicht
 
 
 def test_every_account_has_its_own_bridge_and_they_add_up():
