@@ -265,10 +265,9 @@ def test_assignment_fifo_reuses_split_allocation():
         'fifoPnlRealized': '0',
     })
 
-    matches_by_assignment, adjusted_identities = \
+    matches_by_assignment = \
         _collect_assignment_fifo_matches([sell, assignment], 2025)
 
-    assert len(adjusted_identities) == 1
     matches = matches_by_assignment.get(id(assignment), [])
     assert len(matches) == 1
     assert matches[0]['sell'] is sell
@@ -292,10 +291,9 @@ def test_assignment_fifo_partial_assignments_share_original_lot():
     second = dict(first)
     second['reportDate'] = '2025-12-30'
 
-    matches_by_assignment, adjusted_identities = \
+    matches_by_assignment = \
         _collect_assignment_fifo_matches([sell, first, second], 2025)
 
-    assert len(adjusted_identities) == 1
     first_matches = matches_by_assignment.get(id(first), [])
     second_matches = matches_by_assignment.get(id(second), [])
     assert len(first_matches) == 1

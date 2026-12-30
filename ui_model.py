@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 41  # Kaufsteuer aus Vorjahren beim Verkauf abziehen.
+SCHEMA_VERSION = 42  # Andienung: Prämie des Verkaufs, den IBKR im Closed Lot nennt.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 19  # Eigener Abschnitt im Textreport.
 
@@ -1116,7 +1116,7 @@ def collect_notices(report, context=None):
             'stillhalter_unmatched', 'prueffall', 'kritisch',
             'Stillhalterprämie nicht zuordenbar',
             f"Für {len(cy_unmatched)} Andienung(en) fehlt der ursprüngliche "
-            f"Optionsverkauf: {syms}. Die steuerliche Trennung der Prämie vom "
+            f"Optionsverkauf ganz oder teilweise: {syms}. Die steuerliche Trennung der Prämie vom "
             "Ergebnis des gelieferten Basiswerts ist damit nicht belegbar. "
             "Lösung: bei Trades auch die Closed Lots exportieren oder das "
             "Vorjahres-XML mit dem Optionsverkauf zusätzlich hochladen.",
@@ -1131,7 +1131,7 @@ def collect_notices(report, context=None):
             'Vorjahres-Lot ohne Optionsverkauf',
             f"Für {len(prior_unmatched)} frühere Put-Andienung(en), deren "
             f"Aktien-Lot im Steuerjahr veräußert wurde, fehlt der "
-            f"ursprüngliche Optionsverkauf: {syms}. Ohne den Original-Trade "
+            f"ursprüngliche Optionsverkauf ganz oder teilweise: {syms}. Ohne den Original-Trade "
             "kann die damalige Prämie nicht aus dem Aktienergebnis "
             "herausgerechnet werden. Lösung: ältere XML-Historie hochladen.",
             'prueffaelle', len(prior_unmatched), prior_unmatched,
