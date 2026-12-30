@@ -6649,6 +6649,14 @@ def get_transaction_tax_status_label(status):
     return TRANSACTION_TAX_STATUS_LABELS.get(status, status or '')
 
 
+def transaction_tax_amount_text(item):
+    """Betrag einer TTAX-Buchung mit Währung, ohne Wechselkurs im Original."""
+    if item.get('unconverted_currency'):
+        return (f"{fmt_de(item['unconverted_amount'])} "
+                f"{item['unconverted_currency']}")
+    return f"{fmt_de(safe_float(item.get('amount_eur'), 0.0))} EUR"
+
+
 def get_transaction_tax_reason_label(reason):
     return TRANSACTION_TAX_REASON_LABELS.get(reason, reason or '')
 
@@ -7254,6 +7262,10 @@ def _collect_transaction_tax_adjustments(
             if not is_prior_year:
                 raise
             add_unmatched(row, 0.0, 'wechselkurs_fehlt')
+            # Ohne Kurs steht der Betrag nicht im Saldo, aber im Prueffall.
+            details[-1].update(
+                unconverted_amount=safe_float(row.get('amount'), 0.0),
+                unconverted_currency=row.get('currency') or source_base)
             continue
         candidates = _transaction_tax_trade_candidates(row, trades)
         if not candidates:
@@ -7288,12 +7300,16 @@ def _collect_transaction_tax_adjustments(
             add_unmatched(row, amount_eur, failure, len(fills))
             continue
         if is_prior_year:
+            bought = [trade for (trade, _), outcome in zip(fills, outcomes)
+                      if outcome['kind'] == 'open']
+            # Ein Lot nennt den Kauf, wurde aber nicht verbraucht: andere conid.
+            if _transaction_tax_has_linked_lot(
+                    bought, [lot for lot in closed_lots
+                             if id(lot) not in lot_consumed]):
+                add_unmatched(row, amount_eur, 'kontraktnummer_gewechselt',
+                              len(fills))
+                continue
             if not any(outcome['adjustments'] for outcome in outcomes):
-                bought = [trade for (trade, _), outcome in zip(fills, outcomes)
-                          if outcome['kind'] == 'open']
-                if _transaction_tax_has_linked_lot(bought, closed_lots):
-                    add_unmatched(row, amount_eur, 'kontraktnummer_gewechselt',
-                                  len(fills))
                 continue
             for outcome in outcomes:
                 outcome['deferred'] = 0.0

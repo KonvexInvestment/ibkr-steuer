@@ -224,6 +224,42 @@ def test_sale_under_an_unrelated_contract_number_is_a_review_case():
     assert '-9,00 EUR' in _review_notice(report)
 
 
+def test_new_contract_number_between_two_sales_is_a_review_case():
+    """Ein Teil unter der alten conid verkauft, der Rest unter einer neuen.
+
+    Die Buchung zählt ganz oder gar nicht; der Rest darf nicht still fehlen.
+    """
+    renamed = _trade('4', 'SELL', '2024-08-01', -60, 100)
+    bought = (2023, _buy(), _tax())
+    lot = _lot('2024-08-01', 60, '1')
+    two_buys = (2023, _buy(quantity=30) + _buy('2023-02-03', 70, tid='9'),
+                _daily_tax(100))
+    for first, sold, second_lot in (
+            (bought, 40, lot),
+            (two_buys, 30, _lot('2024-08-01', 60, '9'))):
+        second = (2024, _sell('2024-05-05', sold)
+                  + (renamed + second_lot).replace('conid="77"', 'conid="88"'), '')
+        report = _run(first, second)
+        audit = _check(report, 200, ['unmatched'])
+        assert audit['details'][0]['reason'] == 'kontraktnummer_gewechselt'
+        assert '-9,00 EUR' in _review_notice(report)
+
+
+def test_missing_older_year_is_named_in_the_review_case():
+    """40 Stück aus 2022 ohne Export, 50 aus dem besteuerten Kauf 2023."""
+    bought = (2023, _buy(), _tax())
+    sold = (2024, _trade('2', 'SELL', '2024-05-05', -90, 100)
+            + _lot('2024-05-05', 40, '0', opened='2022-03-01')
+            + _lot('2024-05-05', 50, '1'), '')
+    report = _run(bought, sold)
+    audit = _check(report, 100, ['unmatched'])
+    assert (audit['details'][0]['reason']
+            == 'closed_lot_abdeckung_unvollstaendig')
+    assert 'diese XML mit hochladen' in _review_notice(report)
+    older = (2022, _buy('2022-03-01', 40, tid='0'), '')
+    _check(_run(older, bought, sold), 100 - 4.5, ['applied_from_prior_year'])
+
+
 def _split(text='SPLIT 2 FOR 1', conids=(('77', 100),)):
     """Kapitalmaßnahme im Januar 2024, je conid eine Zeile mit Stückzahl."""
     return '</Trades><CorporateActions>' + ''.join(
@@ -261,7 +297,9 @@ def test_dollar_account_without_rates_is_a_review_case():
                   bases={2023: 'USD'})
     audit = _check(report, 100, ['unmatched'])
     assert audit['details'][0]['reason'] == 'wechselkurs_fehlt'
-    assert 'kein Wechselkurs' in _review_notice(report)
+    body = _review_notice(report)
+    assert 'kein Wechselkurs' in body and '-9,00 USD' in body
+    assert 'mit hochladen' not in body
 
 
 def test_change_of_the_base_currency_in_both_directions():
