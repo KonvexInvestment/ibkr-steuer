@@ -484,6 +484,37 @@ def test_withholding_tax_ends_at_the_value_of_line_41():
     assert line_41 == '16,30'
 
 
+def _notes(page):
+    return dict(re.findall(r'<h3>([^<]*)</h3><p class="muted">([^<]*)</p>', page))
+
+
+def test_lists_name_the_dividends_they_leave_out():
+    """Der Kontoauszug zeigt sie, und die Steuer der Fonds steht in der Liste."""
+    at = _export(_income_xml())
+    assert _notes(_page(at))['Dividenden'] == (
+        'Nicht enthalten: Ausschüttungen der Fonds (Anlage KAP-INV) und deutsche '
+        'Dividenden mit Steuerabzug (Anlage KAP, Zeile 7).')
+    report = at.session_state['snapshot']['payload']['merged']
+    toggles = {'zufluss': True, 'invstg': False, 'tageskurs': True, 'variante_b': True}
+    final = ui_model.build_final_values(report, toggles)
+    details = statement_bridge.build_details(report, final, toggles)
+    assert details['bookings'][0][3] == ''
+
+
+def test_only_fund_distributions_still_get_the_note():
+    xml = make_xml(body=_body().replace(DIVIDEND, '<StmtFunds>' + _cash(
+        86, 'DIV', 'VOO Distribution', 20, **FUND) + '</StmtFunds>'))
+    page = _page(_export(xml))
+    assert _notes(page) == {
+        'Dividenden': 'Nicht enthalten: Ausschüttungen der Fonds (Anlage KAP-INV).'}
+    assert 'Summe Dividenden' not in page
+
+
+def test_withholding_tax_names_line_41():
+    assert _notes(_page(_export(_income_xml())))['Ausländische Quellensteuer'] == (
+        'Einbehaltene Steuer steht mit Minus. Anlage KAP, Zeile 41: 16,30 EUR.')
+
+
 def test_lists_follow_the_switches():
     """Jede Liste enthält genau die Buchungen, die build_final_values zählt."""
     report = _export(_income_xml()).session_state['snapshot']['payload']['merged']
@@ -495,7 +526,7 @@ def test_lists_follow_the_switches():
         details = statement_bridge.build_details(report, final, toggles)
         assert statement_bridge.is_explained(details['end'] - sum(
             amount for _, amount in details['items'])), (toggles, details)
-        for title, rows, amount in details['bookings']:
+        for title, rows, amount, _note in details['bookings']:
             rest = amount - sum(row['amount_eur'] for row in rows)
             expected = 1.2 if 'steuer' in title and invstg else 0.0
             assert abs(rest - expected) < 0.006, (toggles, title, rest)

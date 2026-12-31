@@ -40,6 +40,8 @@ th { font-size:13px; color:#5d6b7a; }
 .bookings th:nth-child(1) { width:85px; } .bookings th:nth-child(3) { width:130px; }
 .bookings th:nth-child(4) { width:90px; }
 .sum td { font-weight:700; }
+h2, h3 { break-after:avoid; }
+tr { break-inside:avoid; }
 .total td { font-weight:700; border-top:2px solid #1c2733; }
 """
 
@@ -199,7 +201,7 @@ def build_details(report, final, toggles):
 
     Parameter wie bei ``build_bridge``. Rückgabe: ``items`` (Bezeichnung,
     Ergebnis), ``end`` und ``bookings`` (Überschrift, Buchungen, Betrag laut
-    App) für Dividenden, Zinsen und Quellensteuer.
+    App, Hinweis) für Dividenden, Zinsen und Quellensteuer.
     """
     categories = {label: values['gain'] + values['loss']
                   for label, values in report['topf2_by_category'].items()}
@@ -226,20 +228,32 @@ def build_details(report, final, toggles):
             report['zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur']) > 0.01:
         dividends.append('domestic_dividend')
         taxes.append('domestic_tax')
+    # Der Kontoauszug nennt auch diese Dividenden, die Liste sonst nicht.
+    booked = {row['kind'] for row in report['income_bookings']}
+    elsewhere = ' und '.join(
+        text for kind, text in (
+            ('fund_dividend', 'Ausschüttungen der Fonds (Anlage KAP-INV)'),
+            ('domestic_dividend', 'deutsche Dividenden mit Steuerabzug '
+                                  '(Anlage KAP, Zeile 7)'))
+        if kind in booked and kind not in dividends)
     return {
         'items': [(label, round(amount, 2)) for label, amount in items
                   if abs(amount) >= 0.005],
         'end': round(final['zeile_19'], 2),
         'bookings': [
             (title, [row for row in report['income_bookings']
-                     if row['kind'] in kinds], round(amount, 2))
-            for title, kinds, amount in (
-                ('Dividenden', dividends, final['dividends']),
-                ('Zinsen', ['interest'], final['interest']),
+                     if row['kind'] in kinds], round(amount, 2), note)
+            for title, kinds, amount, note in (
+                ('Dividenden', dividends, final['dividends'],
+                 elsewhere and f'Nicht enthalten: {elsewhere}.'),
+                ('Zinsen', ['interest'], final['interest'], ''),
                 # Einbehalten ist negativ gebucht, Zeile 41 zählt positiv.
                 ('Quellensteuer' if 'domestic_tax' in taxes
                  else 'Ausländische Quellensteuer', taxes,
-                 0 - final['quellensteuer']))]}
+                 0 - final['quellensteuer'],
+                 'Einbehaltene Steuer steht mit Minus. Anlage KAP, Zeile 41: '
+                 f"{fmt_de(final['quellensteuer'])} EUR." if booked & set(taxes)
+                 else ''))]}
 
 
 def is_explained(rest):
@@ -278,10 +292,12 @@ def _booking_row(cells, css=''):
             + f'<td class="num">{amount}</td><td class="num">{amount_eur}</td></tr>')
 
 
-def _bookings(title, rows, amount):
+def _bookings(title, rows, amount, note=''):
     """Alle Buchungen einer Art, je Währung mit Summe."""
+    heading = f'<h3>{title}</h3>' + (
+        f'<p class="muted">{escape(note)}</p>' if note else '')
     if not rows and not amount:
-        return ''
+        return heading if note else ''
     lines, total = [], 0.0
     for currency in sorted({row['currency'] for row in rows}):
         chosen = sorted((row for row in rows if row['currency'] == currency),
@@ -303,7 +319,7 @@ def _bookings(title, rows, amount):
                  if any(row['kind'] == 'fund_tax' for row in rows)
                  else 'Rundung' if is_explained(rest) else 'Übrige Unterschiede')
         lines.append(_booking_row(('', label, '', fmt_de(rest))))
-    return (f'<h3>{title}</h3><table class="bookings"><thead><tr>'
+    return (heading + '<table class="bookings"><thead><tr>'
             '<th>Datum</th><th>Beschreibung</th><th class="num">Betrag</th><th class="num">EUR</th></tr></thead><tbody>'
             + ''.join(lines)
             + _booking_row(('', f'Summe {title}', '', fmt_de(amount)),
