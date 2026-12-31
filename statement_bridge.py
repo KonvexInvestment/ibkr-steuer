@@ -2,17 +2,22 @@
 
 Der Kontoauszug von Interactive Brokers nennt einen realisierten Gewinn, die
 Steuererklärung einen anderen. Dieses Modul zerlegt den Unterschied je Konto in
-benannte Posten und stellt sie als eigenständige HTML-Seite dar. Es rechnet
-keine Steuerwerte, sondern liest nur, was ``calculate_tax`` und
-``build_final_values`` schon ermittelt haben.
+benannte Posten und stellt sie als eigenständige HTML-Seite dar, dazu die
+Zusammensetzung der Zeile 19 und die einzelnen Dividenden, Zinsen und
+Quellensteuern. Es rechnet keine Steuerwerte, sondern liest nur, was
+``calculate_tax`` und ``build_final_values`` schon ermittelt haben.
 """
 
 from html import escape
 
-from calculate_tax_report import fmt_de, safe_float
+from calculate_tax_report import (
+    PARTNERSHIP_TOPF2_LABEL, TOPF2_CAT_LABELS, fmt_de, format_german_date, safe_float)
 
 # Bis zu diesem Betrag ist ein Rest Rundung der angezeigten Cent-Beträge.
 ROUNDING_LIMIT = 0.05
+# Gemeinsam ausgewiesen, solange die Abgrenzung der beiden offen ist (#114).
+OPTION_ITEM = 'Stillhalter- und Termingeschäfte'
+OPTION_CATEGORIES = ('Optionen', 'Stillhalterprämien', 'Futures', 'CFDs')
 REPAYMENT_NOTE = ' Die Tilgung von Fremdwährungsschulden ist nicht angesetzt.'
 
 STYLE = """
@@ -20,6 +25,7 @@ body { margin:0 auto; max-width:900px; padding:32px 24px; color:#1c2733;
   font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
 h1 { font-size:26px; line-height:1.25; margin:0 0 8px; }
 h2 { font-size:18px; margin:32px 0 8px; }
+h3 { font-size:15px; margin:24px 0 6px; }
 p { margin:0 0 10px; }
 .muted, td p { color:#5d6b7a; font-size:13px; }
 td p { margin:2px 0 0; }
@@ -31,6 +37,11 @@ th, td { text-align:left; vertical-align:top; padding:6px 8px;
   border-bottom:1px solid #dde3ea; }
 th { font-size:13px; color:#5d6b7a; }
 .num { text-align:right; white-space:nowrap; }
+.bookings th:nth-child(1) { width:85px; } .bookings th:nth-child(3) { width:130px; }
+.bookings th:nth-child(4) { width:90px; }
+.sum td { font-weight:700; }
+h2, h3 { break-after:avoid; }
+tr { break-inside:avoid; }
 .total td { font-weight:700; border-top:2px solid #1c2733; }
 """
 
@@ -168,6 +179,83 @@ def build_bridge(report, final, toggles):
     return {'start': start, 'steps': steps, 'rest': rest, 'end': end}
 
 
+def _daily_rates(report):
+    """Tageskurs-Korrekturen in Topf 2 je Kategorie der Aufschlüsselung."""
+    totals = {}
+    for row in report['fx_correction_details']:
+        if row['topf'] != 'Topf2':
+            continue
+        category = row['assetCategory']
+        if category != 'STK':
+            label = TOPF2_CAT_LABELS.get(category, category)
+        elif row['isin'] in report['partnership_tax_items']:
+            label = PARTNERSHIP_TOPF2_LABEL
+        else:
+            label = 'Crypto/Commodity ETPs'
+        totals[label] = totals.get(label, 0.0) + row['delta_eur']
+    return totals
+
+
+def build_details(report, final, toggles):
+    """Woraus Zeile 19 eines Kontos besteht und die Buchungen dahinter.
+
+    Parameter wie bei ``build_bridge``. Rückgabe: ``items`` (Bezeichnung,
+    Ergebnis), ``end`` und ``bookings`` (Überschrift, Buchungen, Betrag laut
+    App, Hinweis) für Dividenden, Zinsen und Quellensteuer.
+    """
+    categories = {label: values['gain'] + values['loss']
+                  for label, values in report['topf2_by_category'].items()}
+    if toggles['tageskurs']:
+        for label, amount in _daily_rates(report).items():
+            categories[label] = categories.get(label, 0.0) + amount
+    options = final['zufluss_shift'] + sum(
+        categories.pop(label, 0.0) for label in OPTION_CATEGORIES)
+    currency = categories.pop('Devisen', 0.0)
+    has_funds_as_stocks = (not toggles['invstg']
+                           and report['kap_inv']['etf_by_isin'])
+    items = [
+        ('Aktien und Fonds' if has_funds_as_stocks else 'Aktien', final['topf_1']),
+        (OPTION_ITEM, options),
+        *sorted(categories.items()),
+        ('Fremdwährung', currency),
+        ('Dividenden und Ausschüttungen', final['dividends']),
+        ('Zinsen', final['interest'])]
+    # Dieselben Buchungen, die build_final_values bei diesen Schaltern zählt.
+    dividends, taxes = ['dividend'], ['foreign_tax', 'fund_tax']
+    if not toggles['invstg']:
+        dividends.append('fund_dividend')
+    if toggles.get('variante_b') and abs(
+            report['zeile_7_kapitalertraege_mit_inlaendischem_steuerabzug_eur']) > 0.01:
+        dividends.append('domestic_dividend')
+        taxes.append('domestic_tax')
+    # Der Kontoauszug nennt auch diese Dividenden, die Liste sonst nicht.
+    booked = {row['kind'] for row in report['income_bookings']}
+    elsewhere = ' und '.join(
+        text for kind, text in (
+            ('fund_dividend', 'Ausschüttungen der Fonds (Anlage KAP-INV)'),
+            ('domestic_dividend', 'deutsche Dividenden mit Steuerabzug '
+                                  '(Anlage KAP, Zeile 7)'))
+        if kind in booked and kind not in dividends)
+    return {
+        'items': [(label, round(amount, 2)) for label, amount in items
+                  if abs(amount) >= 0.005],
+        'end': round(final['zeile_19'], 2),
+        'bookings': [
+            (title, [row for row in report['income_bookings']
+                     if row['kind'] in kinds], round(amount, 2), note)
+            for title, kinds, amount, note in (
+                ('Dividenden', dividends, final['dividends'],
+                 elsewhere and f'Nicht enthalten: {elsewhere}.'),
+                ('Zinsen', ['interest'], final['interest'], ''),
+                # Einbehalten ist negativ gebucht, Zeile 41 zählt positiv.
+                ('Quellensteuer' if 'domestic_tax' in taxes
+                 else 'Ausländische Quellensteuer', taxes,
+                 0 - final['quellensteuer'],
+                 'Einbehaltene Steuer steht mit Minus. Anlage KAP, Zeile 41: '
+                 f"{fmt_de(final['quellensteuer'])} EUR." if booked & set(taxes)
+                 else ''))]}
+
+
 def is_explained(rest):
     """Ob ein Rest nur aus gerundeten Cent-Beträgen besteht."""
     return abs(rest) <= ROUNDING_LIMIT
@@ -179,15 +267,73 @@ def _row(label, amount, note='', css=''):
             f'<td class="num">{fmt_de(amount or 0.0)}</td></tr>')
 
 
-def _table(rows, rest, end):
+def _table(rows, rest, end, heading='EUR'):
     """Tabelle, die mit Zeile 19 endet und einen Rest offen ausweist."""
     if rest:
         rows = rows + [_row('Rundung' if is_explained(rest)
                             else 'Übrige Unterschiede', rest)]
-    return ('<table><thead><tr><th>Posten</th><th class="num">EUR</th></tr></thead>'
-            '<tbody>' + ''.join(rows)
+    return (f'<table><thead><tr><th>Posten</th><th class="num">{heading}</th></tr>'
+            '</thead><tbody>' + ''.join(rows)
             + _row('Anlage KAP, Zeile 19', end, css=' class="total"')
             + '</tbody></table>')
+
+
+def _booking_text(row):
+    """Beschreibung, bei einem Zahltag in einem anderen Jahr mit Buchungstag."""
+    if row['date'][:4] == row['booked'][:4]:
+        return row['description']
+    return f"{row['description']} (gebucht am {format_german_date(row['booked'])})"
+
+
+def _booking_row(cells, css=''):
+    """Zeile einer Buchungsliste; die beiden letzten Zellen sind Beträge."""
+    *texts, amount, amount_eur = map(escape, cells)
+    return (f'<tr{css}>' + ''.join(f'<td>{text}</td>' for text in texts)
+            + f'<td class="num">{amount}</td><td class="num">{amount_eur}</td></tr>')
+
+
+def _bookings(title, rows, amount, note=''):
+    """Alle Buchungen einer Art, je Währung mit Summe."""
+    heading = f'<h3>{title}</h3>' + (
+        f'<p class="muted">{escape(note)}</p>' if note else '')
+    if not rows and not amount:
+        return heading if note else ''
+    lines, total = [], 0.0
+    for currency in sorted({row['currency'] for row in rows}):
+        chosen = sorted((row for row in rows if row['currency'] == currency),
+                        key=lambda row: row['date'])
+        lines += [_booking_row((
+            format_german_date(row['date']), _booking_text(row),
+            f"{fmt_de(row['amount'])} {currency}", fmt_de(row['amount_eur'])))
+            for row in chosen]
+        subtotal = sum(row['amount_eur'] for row in chosen)
+        total += subtotal
+        lines.append(_booking_row((
+            '', f'Summe {currency}',
+            f"{fmt_de(sum(row['amount'] for row in chosen))} {currency}",
+            fmt_de(subtotal)), ' class="sum"'))
+    rest = round(amount - total, 2)
+    if rest:
+        # Fonds: Der Teil, den die Teilfreistellung ausschließt.
+        label = ('Quellensteuer der Fonds, die nicht angerechnet wird'
+                 if any(row['kind'] == 'fund_tax' for row in rows)
+                 else 'Rundung' if is_explained(rest) else 'Übrige Unterschiede')
+        lines.append(_booking_row(('', label, '', fmt_de(rest))))
+    return (heading + '<table class="bookings"><thead><tr>'
+            '<th>Datum</th><th>Beschreibung</th><th class="num">Betrag</th><th class="num">EUR</th></tr></thead><tbody>'
+            + ''.join(lines)
+            + _booking_row(('', f'Summe {title}', '', fmt_de(amount)),
+                           ' class="total"') + '</tbody></table>')
+
+
+def _details(details):
+    """Zusammensetzung der Zeile 19 und die Buchungen eines Kontos."""
+    items = details['items']
+    rest = round(details['end'] - sum(amount for _, amount in items), 2)
+    return ('<h3>Woraus Zeile 19 besteht</h3>'
+            + _table([_row(*item) for item in items], rest, details['end'],
+                     'Ergebnis EUR')
+            + ''.join(_bookings(*group) for group in details['bookings']))
 
 
 def _review(titles):
@@ -206,25 +352,27 @@ def build_page(accounts, zeile_19, tax_year, created_at, review_titles=(),
                remarks=()):
     """Eigenständige HTML-Seite mit der Überleitung aller Konten.
 
-    ``accounts``: (Konto, Ergebnis von ``build_bridge``, Zeile 19 des Kontos).
+    ``accounts``: (Konto, Ergebnis von ``build_bridge``, Zeile 19 des Kontos,
+    Ergebnis von ``build_details``).
     ``zeile_19``: der Wert, den die App für alle Konten zusammen anzeigt.
     ``remarks``: Vorbehalte zum ganzen Ergebnis, etwa ein Teiljahr.
     """
     parts = []
-    for account, bridge, _end in accounts:
+    for account, bridge, _end, details in accounts:
         parts.append(f'<h2>Konto {escape(account)}</h2>')
         if bridge is None:
             parts.append('<p>Der Export dieses Kontos enthält keine Gesamtsumme '
                          'des Kontoauszugs für das ganze Steuerjahr. Eine '
                          'Überleitung ist nicht möglich.</p>')
-            continue
-        parts.append(_table(
-            [_row('Realisiertes Ergebnis laut Kontoauszug, alle Vermögenswerte',
-                  bridge['start'], css=' class="total"')]
-            + [_row(*step) for step in bridge['steps']],
-            bridge['rest'], bridge['end']))
+        else:
+            parts.append('<h3>Vom Kontoauszug zur Zeile 19: was sich ändert</h3>' + _table(
+                [_row('Realisiertes Ergebnis laut Kontoauszug, alle '
+                      'Vermögenswerte', bridge['start'], css=' class="total"')]
+                + [_row(*step) for step in bridge['steps']],
+                bridge['rest'], bridge['end']))
+        parts.append(_details(details))
     if len(accounts) > 1:
-        ends = [(account, round(end, 2)) for account, _bridge, end in accounts]
+        ends = [(account, round(end, 2)) for account, _, end, _ in accounts]
         total = round(zeile_19, 2)
         parts.append('<h2>Alle Konten zusammen</h2>' + _table(
             [_row(f'Konto {account}', end) for account, end in ends],

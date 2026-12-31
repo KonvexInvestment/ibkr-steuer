@@ -9869,6 +9869,29 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             }
         return no_invstg_income_by_isin[isin]
 
+    # Einzelne Buchungen für die Seite zu Zeile 19, mit dem Betrag in der
+    # Währung des Kontoauszugs. ``funds`` nennt ihn oft nur in Basiswährung.
+    _currency_rows = {
+        (f.get('transactionID'), f.get('activityDescription')): f
+        for f in all_funds
+        if f.get('levelOfDetail') == 'Currency' and f.get('transactionID')}
+    income_bookings = []
+
+    def record_booking(row, kind, value_eur):
+        shown = _currency_rows.get(
+            (row.get('transactionID'), row.get('activityDescription')), row)
+        income_bookings.append({
+            'kind': kind,
+            # Der Kontoauszug nennt den Zahltag, das Steuerjahr folgt aus dem
+            # Buchungstag.
+            'date': (row.get('date') or row.get('reportDate') or '')[:10],
+            'booked': (row.get('reportDate') or row.get('date') or '')[:10],
+            'description': row.get('activityDescription', ''),
+            'currency': shown.get('currency', ''),
+            'amount': safe_float(shown.get('amount'), 0.0),
+            'amount_eur': value_eur,
+        })
+
     for f in funds:
         code = f.get('activityCode')
         if not code and is_german_dividend_tax_row(f):
@@ -9955,6 +9978,14 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         if (code in _distribution_codes and not is_partnership
                 and funds_match_key(f) not in german_dividend_tax_keys):
             record_distribution(f, _fund_isin_raw, date, amount_eur, False)
+        if code in ('DIV', 'PIL'):
+            record_booking(
+                f, 'fund_dividend' if is_etf_fund else 'domestic_dividend'
+                if (is_de_isin(f)
+                    and funds_match_key(f) in german_dividend_tax_keys)
+                else 'dividend', amount_eur)
+        elif code in ('INTR', 'CINT', 'INTP') or (code == 'CFD' and amount_eur >= 0):
+            record_booking(f, 'interest', amount_eur)
         if code == 'DIV':
             if is_etf_fund:
                 etf_dividends_eur += amount_eur
@@ -10068,6 +10099,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 })
             if not is_german_dividend_tax_row(f) and not is_partnership:
                 record_distribution(f, _fund_isin_raw, date, amount_eur, True)
+            if is_german_dividend_tax_row(f):
+                if not is_etf_fund:
+                    record_booking(f, 'domestic_tax', amount_eur)
+            elif not is_partnership:
+                record_booking(
+                    f, 'fund_tax' if is_etf_fund else 'foreign_tax', amount_eur)
             if is_german_dividend_tax_row(f) and not is_etf_fund:
                 domestic_withholding_tax_eur += amount_eur
             elif is_german_dividend_tax_row(f) and is_etf_fund:
@@ -11907,6 +11944,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
              'isin': (row.get('isin') or '').strip(),
              'realized': safe_float(row.get('totalRealizedPnl'), 0.0)}
             for row in load_csv(summary_path)] if has_statement_total else [],
+        # Dividenden, Zinsen und Quellensteuer einzeln, nur für den Export.
+        "income_bookings": income_bookings,
         # Plausibility Metadata
         "audit": {
             "funds_processed": funds_processed,

@@ -90,7 +90,14 @@ def _page(at):
 def _rows(page):
     """Zeilen (Bezeichnung, Betrag) der Überleitung in Lesereihenfolge."""
     return re.findall(r'<td>([^<]+)(?:<p>[^<]*</p>)?</td><td class="num">([^<]+)</td>',
-                      page)
+                      re.sub(r'<h3>(?!Vom Kontoauszug).*?(?=<h2>|</body>)', '', page))
+
+
+def _table(page, title):
+    """Zellen der Tabelle unter ``title``, ohne Kopf."""
+    table = page.split(f'<h3>{title}</h3>')[1].split('</table>')[0]
+    return [tuple(re.findall(r'<td[^>]*>([^<]*)', row))
+            for row in table.split('</thead>')[1].split('</tr>')[:-1]]
 
 
 # Punkt 1: Ende bei der Zeile 19 der App
@@ -219,7 +226,12 @@ def _notices(at):
 
 def test_texts_from_outside_are_escaped():
     page = statement_bridge.build_page(
-        [('<i>U1', None, 1.0)], 1.0, 2025, '01.01.2026',
+        [('<i>U1', None, 1.0, {'items': [('<i>Posten', 1.0)], 'end': 1.0, 'bookings': [
+            ('Zinsen', [{'kind': 'interest', 'date': '2025-01-02',
+                         'booked': '2025-01-02',
+                         'description': '<b>Text', 'currency': '<u>',
+                         'amount': 1.0, 'amount_eur': 1.0}], 1.0)]})],
+        1.0, 2025, '01.01.2026',
         review_titles=['<b>Titel'], remarks=['<u>Hinweis'])
     for tag in ('<i>', '<b>', '<u>'):
         assert tag not in page
@@ -343,8 +355,10 @@ def _bridges_of_scenario(module, name):
         shown = {**report, 'statement_summary': _statement_rows(folder, report)}
         for zufluss, invstg, tageskurs in itertools.product((True, False), repeat=3):
             toggles = {'zufluss': zufluss, 'invstg': invstg, 'tageskurs': tageskurs}
-            found.append((toggles, statement_bridge.build_bridge(
-                shown, ui_model.build_final_values(shown, toggles), toggles)))
+            final = ui_model.build_final_values(shown, toggles)
+            found.append((
+                toggles, statement_bridge.build_bridge(shown, final, toggles),
+                statement_bridge.build_details(shown, final, toggles)))
         return report
 
     loaded = importlib.import_module(module)
@@ -369,8 +383,150 @@ def _bridges_of_scenario(module, name):
 def test_every_correction_of_the_calculation_has_an_item():
     for module, name, label, amount in SCENARIOS:
         bridges = _bridges_of_scenario(module, name)
-        for toggles, bridge in bridges:
+        for toggles, bridge, details in bridges:
             assert statement_bridge.is_explained(bridge['rest']), (name, toggles, bridge)
-        shown = [step[1] for _toggles, bridge in bridges
+            assert statement_bridge.is_explained(details['end'] - sum(
+                amount for _, amount in details['items'])), (name, toggles, details)
+        shown = [step[1] for _toggles, bridge, _details in bridges
                  for step in bridge['steps'] if step[0].startswith(label)]
         assert amount in shown, (name, shown)
+
+
+# Zusammensetzung der Zeile 19 und einzelne Buchungen
+
+def _cash(tid, code, text, amount, currency='EUR', eur=None, isin='US0000000005',
+          symbol='ABC', extra=''):
+    """Buchung wie im Export: in Basiswährung und, falls fremd, im Original."""
+    row = ('<StatementOfFundsLine accountId="U123" transactionID="{tid}" '
+           'activityCode="{code}" activityDescription="{text}" symbol="{symbol}" '
+           'isin="{isin}" date="2025-05-0{day}" reportDate="2025-05-0{day}" '
+           'levelOfDetail="{level}" currency="{currency}" amount="{amount}" '
+           'fxRateToBase="1" {extra}/>')
+    values = dict(tid=tid, code=code, text=text, symbol=symbol, isin=isin,
+                  day=tid % 10, extra=extra)
+    base = row.format(level='BaseCurrency', currency='EUR',
+                      amount=amount if eur is None else eur, **values)
+    return base + ('' if eur is None else row.format(
+        level='Currency', currency=currency, amount=amount, **values))
+
+
+FUND = dict(isin='US9229083632', symbol='VOO', extra='subCategory="ETF"')
+GERMAN = dict(isin='DE0007164600', symbol='SAP')
+
+
+def _income_xml():
+    bookings = (
+        _cash(81, 'DIV', 'ABC Dividend', 100, 'USD', 90)
+        + _cash(82, 'DIV', 'XYZ Dividend', 50, 'CHF', 52)
+        + _cash(83, 'FRTAX', 'ABC Dividend - US Tax', -15, 'USD', -13.5)
+        + _cash(84, 'CINT', 'EUR Credit Interest', 7)
+        + _cash(85, 'DINT', 'EUR Debit Interest', -3)
+        + _cash(86, 'DIV', 'VOO Distribution', 20, **FUND)
+        + _cash(86, 'FRTAX', 'VOO Distribution - Tax', -4, **FUND)
+        + _cash(87, 'DIV', 'SAP Dividend', 40, **GERMAN)
+        + _cash(87, 'FRTAX', 'SAP Dividend - DE Tax', -10.55, **GERMAN))
+    return make_xml(body=_body().replace(DIVIDEND, f'<StmtFunds>{bookings}</StmtFunds>'))
+
+
+def test_page_shows_what_line_19_consists_of():
+    page = _page(_export(_income_xml()))
+    assert _table(page, 'Woraus Zeile 19 besteht') == [
+        ('Aktien', '280,00'), ('Fremdwährung', '3,00'),
+        ('Dividenden und Ausschüttungen', '142,00'), ('Zinsen', '7,00'),
+        ('Anlage KAP, Zeile 19', '432,00')]
+    assert 'Ergebnis EUR' in page
+
+
+def test_stocks_are_named_with_the_funds_they_contain():
+    for xml, expected in ((make_xml(body=_body()), 'Aktien'),
+                          (_income_xml(), 'Aktien und Fonds')):
+        report = _export(xml).session_state['snapshot']['payload']['merged']
+        toggles = {'zufluss': True, 'invstg': False, 'tageskurs': True}
+        details = statement_bridge.build_details(
+            report, ui_model.build_final_values(report, toggles), toggles)
+        assert details['items'][0][0] == expected
+
+
+def test_every_booking_is_listed_by_currency():
+    page = _page(_export(_income_xml()))
+    assert _table(page, 'Dividenden') == [
+        ('02.05.2025', 'XYZ Dividend', '50,00 CHF', '52,00'),
+        ('', 'Summe CHF', '50,00 CHF', '52,00'),
+        ('01.05.2025', 'ABC Dividend', '100,00 USD', '90,00'),
+        ('', 'Summe USD', '100,00 USD', '90,00'),
+        ('', 'Summe Dividenden', '', '142,00')]
+    assert _table(page, 'Zinsen') == [
+        ('04.05.2025', 'EUR Credit Interest', '7,00 EUR', '7,00'),
+        ('', 'Summe EUR', '7,00 EUR', '7,00'), ('', 'Summe Zinsen', '', '7,00')]
+    assert 'Debit Interest' not in page and 'SAP' not in page
+
+
+def test_payment_of_the_prior_year_names_the_day_of_the_booking():
+    """Sonst sähe eine Dividende vom Jahresende aus wie ein falsches Jahr."""
+    page = _page(_export(_income_xml().replace(
+        'date="2025-05-01" reportDate="2025-05-01"',
+        'date="2024-12-31" reportDate="2025-01-02"')))
+    assert ('31.12.2024', 'ABC Dividend (gebucht am 02.01.2025)', '100,00 USD',
+            '90,00') in _table(page, 'Dividenden')
+
+
+def test_withholding_tax_ends_at_the_value_of_line_41():
+    at = _export(_income_xml())
+    rows = _table(_page(at), 'Ausländische Quellensteuer')
+    line_41, = re.findall(r'Zeile 41[^\n]*?([\d.,]+) EUR',
+                          at.session_state['export_cache']['txt'])[:1]
+    assert ('03.05.2025', 'ABC Dividend - US Tax', '-15,00 USD', '-13,50') in rows
+    assert ('06.05.2025', 'VOO Distribution - Tax', '-4,00 EUR', '-4,00') in rows
+    # 30 % des Fonds sind freigestellt, so viel seiner Steuer entfällt.
+    assert ('', 'Quellensteuer der Fonds, die nicht angerechnet wird', '',
+            '1,20') in rows
+    assert rows[-1] == ('', 'Summe Ausländische Quellensteuer', '', f'-{line_41}')
+    assert line_41 == '16,30'
+
+
+def _notes(page):
+    return dict(re.findall(r'<h3>([^<]*)</h3><p class="muted">([^<]*)</p>', page))
+
+
+def test_lists_name_the_dividends_they_leave_out():
+    """Der Kontoauszug zeigt sie, und die Steuer der Fonds steht in der Liste."""
+    at = _export(_income_xml())
+    assert _notes(_page(at))['Dividenden'] == (
+        'Nicht enthalten: Ausschüttungen der Fonds (Anlage KAP-INV) und deutsche '
+        'Dividenden mit Steuerabzug (Anlage KAP, Zeile 7).')
+    report = at.session_state['snapshot']['payload']['merged']
+    toggles = {'zufluss': True, 'invstg': False, 'tageskurs': True, 'variante_b': True}
+    final = ui_model.build_final_values(report, toggles)
+    details = statement_bridge.build_details(report, final, toggles)
+    assert details['bookings'][0][3] == ''
+
+
+def test_only_fund_distributions_still_get_the_note():
+    xml = make_xml(body=_body().replace(DIVIDEND, '<StmtFunds>' + _cash(
+        86, 'DIV', 'VOO Distribution', 20, **FUND) + '</StmtFunds>'))
+    page = _page(_export(xml))
+    assert _notes(page) == {
+        'Dividenden': 'Nicht enthalten: Ausschüttungen der Fonds (Anlage KAP-INV).'}
+    assert 'Summe Dividenden' not in page
+
+
+def test_withholding_tax_names_line_41():
+    assert _notes(_page(_export(_income_xml())))['Ausländische Quellensteuer'] == (
+        'Einbehaltene Steuer steht mit Minus. Anlage KAP, Zeile 41: 16,30 EUR.')
+
+
+def test_lists_follow_the_switches():
+    """Jede Liste enthält genau die Buchungen, die build_final_values zählt."""
+    report = _export(_income_xml()).session_state['snapshot']['payload']['merged']
+    for zufluss, invstg, tageskurs, variante_b in itertools.product(
+            (True, False), repeat=4):
+        toggles = {'zufluss': zufluss, 'invstg': invstg, 'tageskurs': tageskurs,
+                   'variante_b': variante_b}
+        final = ui_model.build_final_values(report, toggles)
+        details = statement_bridge.build_details(report, final, toggles)
+        assert statement_bridge.is_explained(details['end'] - sum(
+            amount for _, amount in details['items'])), (toggles, details)
+        for title, rows, amount, _note in details['bookings']:
+            rest = amount - sum(row['amount_eur'] for row in rows)
+            expected = 1.2 if 'steuer' in title and invstg else 0.0
+            assert abs(rest - expected) < 0.006, (toggles, title, rest)
