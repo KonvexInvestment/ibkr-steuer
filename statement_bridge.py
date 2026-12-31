@@ -303,8 +303,8 @@ def _bookings(title, rows, amount):
                  if any(row['kind'] == 'fund_tax' for row in rows)
                  else 'Rundung' if is_explained(rest) else 'Übrige Unterschiede')
         lines.append(_booking_row(('', label, '', fmt_de(rest))))
-    return (f'<h3>{title}</h3><table class="bookings"><thead><tr><th>Datum</th><th>Beschreibung</th>'
-            '<th class="num">Betrag</th><th class="num">EUR</th></tr></thead><tbody>'
+    return (f'<h3>{title}</h3><table class="bookings"><thead><tr>'
+            '<th>Datum</th><th>Beschreibung</th><th class="num">Betrag</th><th class="num">EUR</th></tr></thead><tbody>'
             + ''.join(lines)
             + _booking_row(('', f'Summe {title}', '', fmt_de(amount)),
                            ' class="total"') + '</tbody></table>')
@@ -314,7 +314,7 @@ def _details(details):
     """Zusammensetzung der Zeile 19 und die Buchungen eines Kontos."""
     items = details['items']
     rest = round(details['end'] - sum(amount for _, amount in items), 2)
-    return ('<h3>Zusammensetzung der Zeile 19</h3>'
+    return ('<h3>Woraus Zeile 19 besteht</h3>'
             + _table([_row(*item) for item in items], rest, details['end'],
                      'Ergebnis EUR')
             + ''.join(_bookings(*group) for group in details['bookings']))
@@ -349,7 +349,7 @@ def build_page(accounts, zeile_19, tax_year, created_at, review_titles=(),
                          'des Kontoauszugs für das ganze Steuerjahr. Eine '
                          'Überleitung ist nicht möglich.</p>')
         else:
-            parts.append(_table(
+            parts.append('<h3>Vom Kontoauszug zur Zeile 19: was sich ändert</h3>' + _table(
                 [_row('Realisiertes Ergebnis laut Kontoauszug, alle '
                       'Vermögenswerte', bridge['start'], css=' class="total"')]
                 + [_row(*step) for step in bridge['steps']],

@@ -90,7 +90,7 @@ def _page(at):
 def _rows(page):
     """Zeilen (Bezeichnung, Betrag) der Überleitung in Lesereihenfolge."""
     return re.findall(r'<td>([^<]+)(?:<p>[^<]*</p>)?</td><td class="num">([^<]+)</td>',
-                      re.sub(r'<h3>.*?(?=<h2>|</body>)', '', page))
+                      re.sub(r'<h3>(?!Vom Kontoauszug).*?(?=<h2>|</body>)', '', page))
 
 
 def _table(page, title):
@@ -430,7 +430,7 @@ def _income_xml():
 
 def test_page_shows_what_line_19_consists_of():
     page = _page(_export(_income_xml()))
-    assert _table(page, 'Zusammensetzung der Zeile 19') == [
+    assert _table(page, 'Woraus Zeile 19 besteht') == [
         ('Aktien', '280,00'), ('Fremdwährung', '3,00'),
         ('Dividenden und Ausschüttungen', '142,00'), ('Zinsen', '7,00'),
         ('Anlage KAP, Zeile 19', '432,00')]
