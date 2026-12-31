@@ -22,6 +22,8 @@ Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_c
 
 The currency item is the whole difference to IBKR's currency result. `currency_note` names a cause only if the report proves it (`fx_source`, `fx_option_a_meta`, and `days_negative` in `fx_results` when the app computed the result from the cash bookings), and says so if a part stays unexplained.
 
+`statement_bridge.build_details` adds what line 19 consists of and the single bookings behind dividends, interest and withholding tax (`income_bookings`: every booking `calculate_tax` counted, with the amount in the currency of the statement). The lists contain exactly the kinds that `build_final_values` counts with the current toggles and end at its values. Written options and other derivatives share one item until #114 settles the split. A new category of `topf2_by_category` appears under its own name.
+
 There is no bridge for a base currency other than EUR or if an export of the tax year lacks the total (`statement_total` in `account_info.csv`), because the total of a part of the year is not the total of the statement. Regression: `tests/test_statement_bridge.py`.
 
 ## Year-to-date preview (`tax_preview.py`)

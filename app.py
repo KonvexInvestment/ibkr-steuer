@@ -6101,7 +6101,7 @@ def _build_export_trade_details():
 
 
 def _statement_bridges():
-    """(Konto, Überleitung, Zeile 19) je Konto.
+    """(Konto, Überleitung, Zeile 19, Zusammensetzung und Buchungen) je Konto.
 
     Mit den Schaltern der Gesamtsicht, damit die Konten zusammen deren
     Zeile 19 ergeben.
@@ -6112,7 +6112,8 @@ def _statement_bridges():
         bridges.append((
             ', '.join(report['audit']['account_ids']) or name,
             statement_bridge.build_bridge(report, account_final, toggles),
-            account_final['zeile_19']))
+            account_final['zeile_19'],
+            statement_bridge.build_details(report, account_final, toggles)))
     return bridges
 
 
@@ -6174,9 +6175,9 @@ def _build_exports():
         'statement_bridge': statement_bridge.build_page(
             bridges, final['zeile_19'], steuerjahr, created_at,
             [n['title'] for n in prueffall_notices], remarks,
-        ) if any(bridge for _, bridge, _ in bridges) else None,
+        ) if any(bridge for _, bridge, *_ in bridges) else None,
         'bridge_rests': [
-            (account, bridge['rest']) for account, bridge, _ in bridges
+            (account, bridge['rest']) for account, bridge, *_ in bridges
             if bridge and not statement_bridge.is_explained(bridge['rest'])],
         'xlsx': xlsx_data,
         'xlsx_error': xlsx_error,
@@ -6319,7 +6320,8 @@ def render_export():
         )
         st.caption(
             "Vom realisierten Ergebnis des IBKR-Kontoauszugs Posten für Posten "
-            "zu Zeile 19, zum Lesen und Drucken."
+            "zu Zeile 19, dazu ihre Zusammensetzung und die einzelnen Dividenden, "
+            "Zinsen und Quellensteuern, zum Lesen und Drucken."
         )
     elif d.get('base_currency') != 'EUR':
         st.caption("Die Überleitung gibt es nur für Konten mit Basiswährung EUR.")
