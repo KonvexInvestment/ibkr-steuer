@@ -16,6 +16,14 @@ Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_c
 
 `ui_model.py` is the pure view-model layer (no Streamlit imports): toggle inventory and availability, cache keys and the snapshot commit protocol, the shared final-value arithmetic (`build_final_values`: six components, every form line derived from them), manual fund confirmations, and the notice system. `confirm_funds` applies a confirmation to each account's report before the merge, as if the catalog had known the fund, because creditable fund withholding tax is capped per account; everything after it reads one consistent report. Both `app.py` and `run_tests.py` compute user-facing values through this module, so the GUI and the regression tests share a single arithmetic.
 
+## Bridge from the IBKR statement (`statement_bridge.py`)
+
+`statement_bridge.build_bridge` explains, per account, the difference between the realised total of the IBKR statement (`statement_summary`, the row of `FIFOPerformanceSummaryInBase` without a category) and the `zeile_19` of `build_final_values`. It only reads values that are already calculated. Whatever no item explains is shown as „Übrige Unterschiede“ and as a warning on the export page; a new tax adjustment therefore needs its own item. `build_page` renders the page and lists the titles of the open review items.
+
+The currency item is the whole difference to IBKR's currency result. `currency_note` names a cause only if the report proves it (`fx_source`, `fx_option_a_meta`), and says so if a part stays unexplained.
+
+There is no bridge for a base currency other than EUR or if an export of the tax year lacks the total (`statement_total` in `account_info.csv`), because the total of a part of the year is not the total of the statement. Regression: `tests/test_statement_bridge.py`.
+
 ## Year-to-date preview (`tax_preview.py`)
 
 `tax_preview.py` is the pure year-to-date preview (no Streamlit). A statement that ends before 31 December is a partial year (`ibkr_dates.statement_gaps`, which starts at `dateOpened`/`dateFunded` and stops at `dateClosed` from AccountInformation).

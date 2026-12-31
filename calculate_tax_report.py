@@ -7354,6 +7354,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     statement_coverage_from = ''  # unbekannt: Exportbeginn nicht belegt
     statement_end = None
     corporate_actions_section = ''  # unbekannt (direkte Aufrufer, Tests)
+    has_statement_total = False
     xml_has_fx_data = False
     acct_path = os.path.join(ib_tax_dir, 'account_info.csv')
     if os.path.exists(acct_path):
@@ -7366,6 +7367,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             statement_end = parse_date(acct_rows[0].get('statement_coverage_to'))
             corporate_actions_section = acct_rows[0].get(
                 'corporate_actions_section', '')
+            has_statement_total = (
+                acct_rows[0].get('statement_total') == 'present')
             fx_count = int(acct_rows[0].get('fx_transactions_count', '-1'))
             xml_has_fx_data = fx_count > 0
             if tax_year is None:
@@ -11898,6 +11901,12 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         "classification_review_items": classification_review_items,
         # Trade-level details for FA reporting (Issue #17)
         "trade_details": debug_rows,
+        # Realisierte Ergebnisse laut Kontoauszug, nur für die Überleitung.
+        "statement_summary": [
+            {'category': row.get('assetCategory', ''),
+             'isin': (row.get('isin') or '').strip(),
+             'realized': safe_float(row.get('totalRealizedPnl'), 0.0)}
+            for row in load_csv(summary_path)] if has_statement_total else [],
         # Plausibility Metadata
         "audit": {
             "funds_processed": funds_processed,
