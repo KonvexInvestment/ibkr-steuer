@@ -8,7 +8,7 @@ Reference for contributors and coding agents: how the individual areas work, why
 
 A round sun/moon button in the top right switches between the dark default and a light colour scheme for the session; its label, icon and tooltip stay constant (stlite's Streamlit 1.45 derives the widget ID from them, so changing them would drop keyboard focus) and the visible sun/moon glyph comes from CSS (`_design_toggle_glyph_css`).
 
-Scheme-dependent colours of the custom CSS live in `DESIGN_PALETTES` (only the black video overlay is fixed); Streamlit's own widgets follow `NATIVE_THEMES`, applied via runtime `theme.*` options and at most `_DESIGN_FOLLOWUP_LIMIT` follow-up reruns at the end of the run (`_finish_run`); the dark entry must match `.streamlit/config.toml` and `index.html`.
+Scheme-dependent colours of the custom CSS live in `DESIGN_PALETTES` (only the black video overlay is fixed; the button that opens the bridge sits in its own frame and gets its colours from the palette directly); Streamlit's own widgets follow `NATIVE_THEMES`, applied via runtime `theme.*` options and at most `_DESIGN_FOLLOWUP_LIMIT` follow-up reruns at the end of the run (`_finish_run`); the dark entry must match `.streamlit/config.toml` and `index.html`.
 
 Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_contrast`); `_WCAG_CSS` lifts Streamlit's field borders, focus rings, placeholders, captions and uploader file sizes to those levels.
 
@@ -20,7 +20,7 @@ Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_c
 
 `statement_bridge.build_bridge` explains, per account, the difference between the realised total of the IBKR statement (`statement_summary`, the row of `FIFOPerformanceSummaryInBase` without a category) and the `zeile_19` of `build_final_values`. It only reads values that are already calculated. Whatever no item explains is shown as „Übrige Unterschiede“ and as a warning on the export page; a new tax adjustment therefore needs its own item. `build_page` renders the page and lists the titles of the open review items.
 
-The currency item is the whole difference to IBKR's currency result. `currency_note` names a cause only if the report proves it (`fx_source`, `fx_option_a_meta`), and says so if a part stays unexplained.
+The currency item is the whole difference to IBKR's currency result. `currency_note` names a cause only if the report proves it (`fx_source`, `fx_option_a_meta`, and `days_negative` in `fx_results` when the app computed the result from the cash bookings), and says so if a part stays unexplained.
 
 There is no bridge for a base currency other than EUR or if an export of the tax year lacks the total (`statement_total` in `account_info.csv`), because the total of a part of the year is not the total of the statement. Regression: `tests/test_statement_bridge.py`.
 

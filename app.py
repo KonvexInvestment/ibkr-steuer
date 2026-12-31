@@ -4920,7 +4920,7 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 | `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts); aus Vorjahres-XMLs → prior_closed_lots.csv, nur für die Kaufsteuer (TTAX) und als Beleg, welcher Optionsverkauf geschlossen wurde |
 | `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Vollständig übernommen; die Berechnung zählt jede Buchung einmal (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
 | `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
-| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
+| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>`. Die Gesamtzeile ist der Ausgangspunkt der Überleitung zu Zeile 19 (Export) |
 | `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION`; rechnet IBKR dort in US-Dollar, nur Währungsprüfung, kein Steuerwert |
 | `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |
 | `<ConversionRates>` | IBKR-Tageskurse je Währung (Flex Query: General Configuration, „Include Currency Rates?“) | Kursquelle der Tageskurs-Methode, auch für andere hochgeladene Konten derselben Basiswährung; bei USD-Basis Ergänzung der USD/EUR-Kurse |
@@ -6202,15 +6202,18 @@ def _open_in_browser_button(label, document):
 
     Streamlit kann nur herunterladen. Der Link zeigt deshalb auf eine
     Kopie im Speicher des Browsers, sie gilt, solange die App offen ist.
+    Der Rahmen erbt das CSS der App nicht, deshalb kommen die Farben hier
+    direkt aus der Palette.
     """
+    palette = DESIGN_PALETTES[_design_shown]
     # <\/ hält ein </script> in der Seite davon ab, dieses Skript zu beenden.
     content = json.dumps(document).replace('</', '<\\/')
     components.html(
         '<style>body{margin:0}a{display:block;box-sizing:border-box;'
-        'padding:11px;border:1px solid #5b84cf;border-radius:8px;'
-        'text-align:center;text-decoration:none;color:#5f8fe8;'
+        f'padding:11px;border:1px solid {palette["accent"]};border-radius:8px;'
+        f'text-align:center;text-decoration:none;color:{palette["accent"]};'
         'font:14px/20px "Source Sans Pro",system-ui,sans-serif}'
-        'a:hover{background:#5b84cf22}</style>'
+        f'a:hover{{background:{palette["accent-dim"]}}}</style>'
         f'<a id="open" target="_blank">{html.escape(label)}</a><script>'
         'document.getElementById("open").href=URL.createObjectURL('
         f'new Blob([{content}],{{type:"text/html;charset=utf-8"}}))</script>',

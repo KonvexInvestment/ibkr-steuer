@@ -16,7 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import calculate_tax_report  # noqa: E402
 import statement_bridge  # noqa: E402
 import ui_model  # noqa: E402
-from test_app_ui import assert_no_exception, make_dataset, make_xml, run_app  # noqa: E402
+from test_app_ui import (  # noqa: E402
+    DESIGN_TOGGLE_KEY, _app_constant, assert_no_exception, make_dataset, make_xml,
+    native_theme_snapshot, restore_native_theme, run_app)
 
 CURRENCY_ITEM = 'Fremdwährung: gesamter Unterschied zum Kontoauszug'
 
@@ -123,6 +125,26 @@ def test_page_opens_without_download():
     content = re.search(r'new Blob\(\[(".*")\]', frame).group(1)
     assert json.loads(content) == _page(at)
     assert frame.count('</script>') == 1  # die Seite beendet es nicht
+
+
+def test_open_button_uses_the_colors_of_the_design():
+    """Der Rahmen erbt das CSS der App nicht. Den Kontrast der Palette prüft
+    test_palettes_meet_wcag_aa_contrast."""
+    palettes = _app_constant('DESIGN_PALETTES')
+    saved = native_theme_snapshot()
+    try:
+        at = _export(make_xml(body=_body()))
+        for design in ('dunkel', 'hell'):
+            frame, = [f.proto.srcdoc for f in at.main if f.type == 'iframe']
+            style = frame.split('</style>')[0]
+            assert f"color:{palettes[design]['accent']};" in style, design
+            assert set(re.findall(r'#[0-9a-f]{6}', style)) == {
+                palettes[design]['accent']}, design
+            at.button(key=DESIGN_TOGGLE_KEY).click()
+            at.run()
+            assert_no_exception(at, 'Farbschema gewechselt')
+    finally:
+        restore_native_theme(saved)
 
 
 def test_every_account_has_its_own_bridge_and_they_add_up():
