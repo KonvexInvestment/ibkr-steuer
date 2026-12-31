@@ -137,9 +137,9 @@ def build_bridge(report, final, toggles):
     currency = report['fx_total_gain'] + report['fx_total_loss'] - _realized(
         report, lambda row: row['category'] == 'CASH')
     steps = [
-        ('Investmentfonds: stehen in der Anlage KAP-INV',
+        ('Investmentfonds: gehören in die Anlage KAP-INV',
          -_realized(report, lambda row: row['isin'] in fund_isins), ''),
-        ('Physische Edelmetalle: stehen in der Anlage SO',
+        ('Physische Edelmetalle: gehören in die Anlage SO',
          -_realized(report, lambda row: row['isin'] in private_sale_isins), ''),
         ('Dividenden' + (', ohne Ausschüttungen der Fonds' if fund_isins else ''),
          final['dividends'], ''),
