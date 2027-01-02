@@ -16,7 +16,7 @@ from calculate_tax_report import (
 
 # Bis zu diesem Betrag ist ein Rest Rundung der angezeigten Cent-Beträge.
 ROUNDING_LIMIT = 0.05
-# Gemeinsam ausgewiesen, solange die Abgrenzung der beiden offen ist (#114).
+# Gemeinsam ausgewiesen: netto je Kategorie, Zeile 22 trennt Zahlung und Prämie.
 OPTION_ITEM = 'Stillhalter- und Termingeschäfte'
 OPTION_CATEGORIES = ('Optionen', 'Stillhalterprämien', 'Futures', 'CFDs')
 REPAYMENT_NOTE = ' Die Tilgung von Fremdwährungsschulden ist nicht angesetzt.'

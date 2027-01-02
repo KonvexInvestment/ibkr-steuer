@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 44  # Dividenden, Zinsen und Quellensteuer einzeln.
+SCHEMA_VERSION = 45  # Zahlungen für Rückkauf und Barausgleich im Audit.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 22  # Zeilennummern der Anlage KAP je Steuerjahr.
+VIEW_SCHEMA_VERSION = 23  # Zeile 22 ohne Verrechnung mit der Prämie.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -524,6 +524,15 @@ def build_final_values(report, toggles):
 
     topf_1 = stocks_gain + stocks_loss
     topf_2 = dividends + interest + options_gain + options_loss
+
+    # Rückkauf und Barausgleich verkaufter Optionen stehen getrennt von der
+    # Prämie in Zeile 22 (calculate_tax_report._short_closings). Erst nach dem
+    # Saldo: Das Netto bleibt auch in der letzten Stelle gleich.
+    short_close_gross = sum(
+        closing['gross_tageskurs_eur' if tageskurs_on else 'gross_eur']
+        for closing in audit['short_closings'])
+    options_gain += short_close_gross
+    options_loss -= short_close_gross
     return {
         'stocks_gain': stocks_gain,
         'stocks_loss': stocks_loss,
@@ -547,6 +556,7 @@ def build_final_values(report, toggles):
         'tageskurs_kapinv_corr_raw': kapinv_corr_raw,
         'tageskurs_kapinv_corr': kapinv_corr,
         'zufluss_shift': zufluss_shift,
+        'short_close_gross': short_close_gross,
         # Bei ausgeschaltetem Zuflussprinzip im Steuerjahr verbleibende
         # Vorjahres-Prämien (Andienungen und Glattstellungen), für Exporte.
         'zufluss_prior_premium_kept': (
@@ -661,6 +671,33 @@ def _zufluss_off_notice(report, ctx):
         'zufluss_off', 'transparenz', 'normal',
         'Zuflussprinzip ausgeschaltet', body,
         'rechenwege', len(cross) + len(prior), [*prior, *cross],
+    )
+
+
+def _cash_settlement_notice(report, ctx, kap_zeile):
+    """Prüffall: Barausgleich in einem Jahr, dessen Vordruck für Verluste aus
+    Termingeschäften eine eigene, nicht abgebildete Zeile hatte."""
+    year = report['tax_year']
+    settlements = [c for c in report['audit']['short_closings']
+                   if c['kind'] == 'barausgleich']
+    if not settlements or not (  # Verluste ab 2021: § 20 Abs. 6 S. 5 EStG a. F.
+            2021 <= year < calculate_tax_report.SHORT_CLOSE_GROSS_FROM['barausgleich']):
+        return None
+    field = ('payment_tageskurs_eur' if ctx.get('tageskurs_on', True)
+             else 'payment_eur')
+    symbols = ', '.join(f"{c['symbol']} ({c['date']})" for c in settlements)
+    return _notice(
+        'cash_settlement_old_form', 'prueffall', 'normal',
+        'Barausgleich: eigene Zeile im Vordruck 2021 bis 2024',
+        f"Bei {len(settlements)} Schließung(en) verkaufter Optionen wurde ein "
+        f"Barausgleich gezahlt: {symbols}, zusammen "
+        f"{fmt_de(sum(c[field] for c in settlements))} EUR. Der Vordruck "
+        f"{year} hatte für Verluste aus Termingeschäften die eigene Zeile 24, "
+        f"getrennt von Zeile {kap_zeile[19]}. Die App bildet diese Zeile nicht "
+        f"ab und zieht den Barausgleich in Zeile {kap_zeile[19]} ab. Dasselbe "
+        "gilt für Verluste aus gekauften Optionen und Futures. Bitte die "
+        "Aufteilung für dieses Steuerjahr prüfen.",
+        'kap', len(settlements), settlements,
     )
 
 
@@ -1135,6 +1172,10 @@ def collect_notices(report, context=None):
     notices.extend(_fx_ledger_notices(audit.get('fx_ledger') or []))
     if audit.get('funds_gaps'):
         notices.append(_funds_section_notice(audit['funds_gaps'], kap_zeile))
+
+    old_form = _cash_settlement_notice(report, ctx, kap_zeile)
+    if old_form:
+        notices.append(old_form)
 
     unmatched = audit.get('stillhalter_unmatched', []) or []
     cy_unmatched = [u for u in unmatched if u.get('type') != 'cross_year']

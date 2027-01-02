@@ -176,7 +176,8 @@ def test_excel_contains_partnership_details_and_summary():
     final = {
         'stocks_gain': 0.0, 'stocks_loss': 0.0, 'topf_1': 0.0,
         'dividends': 20.0, 'interest': 5.0, 'options_gain': 104.0,
-        'options_loss': 0.0, 'topf_2': 129.0, 'zeile_7': 0.0,
+        'options_loss': 0.0, 'short_close_gross': 0.0, 'topf_2': 129.0,
+        'zeile_7': 0.0,
         'zeile_19': 129.0, 'zeile_20': 0.0, 'zeile_22': 0.0,
         'zeile_23': 0.0, 'zeile_37': 0.0, 'zeile_38': 0.0,
         'quellensteuer': 3.0, 'etf_wht': 0.0,

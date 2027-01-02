@@ -2412,6 +2412,7 @@ if topf2_cats:
         # An: Vorjahres-Prämien aus Andienungen heraus. Aus: die vom Core
         # abgezogene Prämie glattgestellter Vorjahres-Shorts zurück.
         zufluss_adjustment=final['zufluss_shift'],
+        short_close_gross=final['short_close_gross'],
     )
 
 prueffall_notices = [
@@ -3066,6 +3067,14 @@ def render_kap():
                 "Anpassungszeilen verändern Gewinn- und Verlustspalten "
                 "mit Vorzeichen; beide Spalten sind bis zur Summenzeile "
                 "addierbar."
+            )
+        if final['short_close_gross'] > 0.005:
+            st.caption(
+                f"{calculate_tax_report.SHORT_CLOSE_LABEL}: Bei verkauften "
+                "Optionen steht die Zahlung für Rückkauf oder Barausgleich "
+                "voll bei den Verlusten und die Prämie voll bei den Gewinnen. "
+                "Die Zeilen darüber enthalten je Schließung nur die Differenz. "
+                "Das Netto bleibt gleich."
             )
         if abs(topf2_breakdown['net'] - final['topf_2']) > 0.01:
             st.error(
@@ -4956,7 +4965,7 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 
 | XML-Sektion | Inhalt | Filter |
 |---|---|---|
-| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts); aus Vorjahres-XMLs → prior_closed_lots.csv, nur für die Kaufsteuer (TTAX) und als Beleg, welcher Optionsverkauf geschlossen wurde |
+| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid`, `openCloseIndicator` und `cost`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts); aus Vorjahres-XMLs → prior_closed_lots.csv, nur für die Kaufsteuer (TTAX) und als Beleg, welcher Optionsverkauf geschlossen wurde |
 | `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Vollständig übernommen; die Berechnung zählt jede Buchung einmal (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
 | `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
 | `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>`. Die Gesamtzeile ist der Ausgangspunkt der Überleitung zu Zeile {kap_zeile[19]} (Export) |
@@ -5155,7 +5164,15 @@ Zeile {kap_zeile[41]} = Quellensteuer außerhalb der Fonds
             Quellensteuer auf Guthabenzinsen ist nicht anrechenbar)
 ```
 
-**Zeile {kap_zeile[22]} bei Stillhaltergeschäften:** Wird eine verkaufte Option zurückgekauft oder mit Barausgleich ausgeübt, verrechnet das Tool den Rückkaufpreis oder Barausgleich mit der Prämie; in Zeile {kap_zeile[22]} steht nur ein verbleibender Nettoverlust. Das BMF-Schreiben vom 14.05.2025 trennt beides: Die Prämie ist Einnahme nach §20 Abs. 1 Nr. 11 EStG, die beim Rückkauf gezahlte Prämie ist zum Zeitpunkt der Zahlung negativer Kapitalertrag (Rn. 25, 33), ein Barausgleich ist Verlust aus einem Termingeschäft (Rn. 26, 34). Bei getrenntem Ausweis, wie ihn manche Brokerberichte verwenden, fällt Zeile {kap_zeile[22]} deshalb höher aus. Zeile {kap_zeile[19]} ist in beiden Darstellungen gleich. Das Formular legt nicht fest, wie fein Verluste aufzuteilen sind. Nach unserer Auslegung ändert die Darstellung die Steuer nicht, weil die Verlustverrechnungsbeschränkung für Termingeschäfte aufgehoben ist und Zeile {kap_zeile[22]} nur ausweist, welche Verluste in Zeile {kap_zeile[19]} enthalten sind.
+**Zeile {kap_zeile[22]} bei Stillhaltergeschäften:** Wird eine verkaufte Option zurückgekauft oder mit Barausgleich ausgeübt, weist IBKR nur das Ergebnis aus, also Prämie minus Zahlung. Das BMF-Schreiben vom 14.05.2025 trennt beides: Die Prämie ist Einnahme nach §20 Abs. 1 Nr. 11 EStG, die beim Rückkauf gezahlte Prämie ist zum Zeitpunkt der Zahlung negativer Kapitalertrag (Rn. 25, 33), ein Barausgleich ist Verlust aus einem Termingeschäft (Rn. 26, 34). Die Zahlung steht deshalb samt Gebühren in voller Höhe in Zeile {kap_zeile[22]}, die Prämie in voller Höhe bei den Gewinnen:
+
+- **Prämie aus einem Vorjahr:** in jedem Steuerjahr. Die Prämie zählt nach dem Zuflussprinzip schon im Verkaufsjahr, hier bleibt nur die Zahlung.
+- **Rückkauf im selben Jahr:** ab dem Steuerjahr 2024. Die seitdem geltende Fassung des §20 Abs. 1 Nr. 11 EStG sieht den Abzug des Rückkaufs von der Prämie nicht mehr vor. Das Formular regelt den Ausweis nicht ausdrücklich, das ist unsere Auslegung. Für frühere Jahre verrechnet das Tool Rückkauf und Prämie.
+- **Barausgleich im selben Jahr:** ab dem Steuerjahr 2025. Der BFH behandelt ihn als eigenen Verlust (VIII R 55/13). Für frühere Jahre verrechnet das Tool ihn mit der Prämie. Von 2021 bis 2024 hatte das Formular für Verluste aus Termingeschäften die eigene Zeile 24. Das Tool bildet sie nicht ab: Einen Barausgleich aus diesen Jahren meldet es als Prüffall, Verluste aus gekauften Optionen und Futures stehen auch für diese Jahre in den Zeilen {kap_zeile[19]} und {kap_zeile[22]}.
+
+Zeile {kap_zeile[19]} ist in beiden Darstellungen gleich. Nach unserer Auslegung ändert sich auch die Steuer nicht, weil die Verlustverrechnungsbeschränkung für Termingeschäfte aufgehoben ist und Zeile {kap_zeile[22]} nur ausweist, welche Verluste in Zeile {kap_zeile[19]} enthalten sind. Die Trade-Details zeigen weiter das Ergebnis je Ausführung. Bei gekauften Optionen zählt ebenfalls das Ergebnis.
+
+**Rückkauf im Folgejahr, Rechtslage bis 2023:** Nach dem BFH-Urteil VIII R 27/21 mindert ein Rückkauf im Folgejahr die Prämie in dem Jahr, in dem sie eingenommen wurde. Das Tool stellt wie die Finanzverwaltung auf das Jahr der Zahlung ab (BMF Rn. 25).
 
 **Anlage KAP-INV (wenn InvStG aktiviert):**
 
@@ -5333,6 +5350,12 @@ def _build_excel(trade_details, trades_by_topf, export_context):
         ("Topf 2", "Zinsen netto", f['interest'], ""),
         ("Topf 2", "Sonstige Gewinne", f['options_gain'], partial_note),
         ("Topf 2", "Sonstige Verluste", f['options_loss'], partial_note),
+        *([("Topf 2", calculate_tax_report.SHORT_CLOSE_LABEL, f['short_close_gross'],
+            "In Gewinnen und Verlusten enthalten, netto 0: Zahlungen für "
+            "Rückkauf und Barausgleich stehen voll bei den Verlusten, Prämien "
+            "voll bei den Gewinnen; die Trade-Details zeigen je Schließung "
+            "nur die Differenz")]
+          if f['short_close_gross'] > 0.005 else []),
         ("Topf 2", "Saldo Sonstiges", f['topf_2'], partial_note),
         ("Anlage KAP", "Zeile 7 - inländischer Steuerabzug", f['zeile_7'], ""),
         ("Anlage KAP", f"Zeile {kap_zeile[19]} - ausländische Kapitalerträge netto", f['zeile_19'], partial_note),
@@ -5918,6 +5941,12 @@ def _build_text_report():
             f"N {fmt_de(topf2_breakdown['net']):>10} EUR\n"
             "  Anpassungszeilen sind mit Vorzeichen in G/V addierbar.\n"
         )
+        if final['short_close_gross'] > 0.005:
+            topf2_detail_export += (
+                f"  {calculate_tax_report.SHORT_CLOSE_LABEL}: Zahlungen für Rückkauf und "
+                "Barausgleich stehen voll bei V,\n  Prämien voll bei G; die "
+                "Zeilen darüber enthalten je Schließung nur die Differenz.\n"
+            )
 
     special_products_export = ""
     if no_invstg_summary:

@@ -68,7 +68,7 @@ def test_quarterly_tax_year_with_history_keeps_tax_year_sections():
                symbol="SYN 100 P" conid="900" underlyingSymbol="SYN"
                dateTime="2024-12-20 10:00:00"
                tradeDate="2024-12-20" reportDate="2024-12-20"
-               closePrice="1.00" fifoPnlRealized="0"
+               closePrice="1.00" fifoPnlRealized="0" cost="-100"
                transactionID="HIST_OPT_SELL" tradePrice="1.00"
                underlyingConid="9000" openCloseIndicator="O" />
       </Trades>
@@ -381,14 +381,14 @@ def test_anonymous_history_fills_keep_full_prior_year_premium():
         underlyingSymbol="SYN" symbol="SYN 100 P" strike="100" putCall="P"
         expiry="2025-12-19" currency="EUR" dateTime="2024-12-20 10:00:00"
         buySell="SELL" openCloseIndicator="O" quantity="-1" tradePrice="2"
-        closePrice="2" fifoPnlRealized="0" fxRateToBase="1"
+        closePrice="2" fifoPnlRealized="0" cost="-199" fxRateToBase="1"
         ibCommission="-1" transactionType="ExchTrade" multiplier="100"
         transactionID="9001" />'''
     closing = opening.replace('2024-12-20', '2025-01-10').replace(
         'buySell="SELL" openCloseIndicator="O" quantity="-1"',
         'buySell="BUY" openCloseIndicator="C" quantity="3"').replace(
         'tradePrice="2"', 'tradePrice="1"').replace(
-        'fifoPnlRealized="0"', 'fifoPnlRealized="297"').replace(
+        'fifoPnlRealized="0" cost="-199"', 'fifoPnlRealized="297" cost="597"').replace(
         'ibCommission="-1"', 'ibCommission="0"').replace('9001', '9002')
     with tempfile.TemporaryDirectory() as tmp:
         history = write_xml(tmp, 'history.xml', '2024-01-01', '2024-12-31',
