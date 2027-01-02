@@ -23,6 +23,7 @@ import io
 import json
 import os
 import tempfile
+import textwrap
 import time
 from collections import defaultdict
 from datetime import datetime as _dt
@@ -1114,7 +1115,8 @@ def build_tax_result_summary_html(
         kap_inv_status_tone: str = "ok",
         review_items=None,
         so_rows=None,
-        is_preview=False) -> str:
+        is_preview=False,
+        entry_notes=None) -> str:
     """Formularzentrierte Eintragungsuebersicht — keine Zeile faellt weg."""
     kap_inv_lines = list(kap_inv_lines or [])
     review_items = list(review_items or [])
@@ -1202,6 +1204,16 @@ def build_tax_result_summary_html(
         review_html = (
             '<div class="notice prueffall" style="margin-top:0.9rem;">'
             '<div class="notice-title">Noch zu prüfen</div>'
+            f'<ul style="margin:0.3rem 0 0 1.1rem;padding:0;">{items}</ul></div>'
+        )
+    if entry_notes:
+        items = "".join(
+            f"<li><strong>{html.escape(title)}:</strong> {html.escape(body)}</li>"
+            for title, body in entry_notes
+        )
+        review_html += (
+            '<div class="notice transparenz" style="margin-top:0.9rem;">'
+            '<div class="notice-title">Beim Eintragen in ELSTER</div>'
             f'<ul style="margin:0.3rem 0 0 1.1rem;padding:0;">{items}</ul></div>'
         )
 
@@ -2962,6 +2974,7 @@ def render_overview():
             review_items=review_items,
             so_rows=summary_so_rows,
             is_preview=bool(preview),
+            entry_notes=vm['entry_notes'],
         ),
         unsafe_allow_html=True,
     )
@@ -6101,6 +6114,12 @@ def _build_text_report():
         f"\nPRÜFFALL: {n['title']}\n  {n['body']}\n"
         for n in prueffall_notices if n['id'] != 'fx_currency_unresolved'
     )
+    entry_notes_export = ''
+    if vm['entry_notes']:
+        entry_notes_export = '\nBEIM EINTRAGEN IN ELSTER\n' + ''.join(
+            f"  {title}:\n" + textwrap.fill(
+                body, 76, initial_indent='    ', subsequent_indent='    ') + '\n'
+            for title, body in vm['entry_notes'])
     title = 'Steuerbericht'
     if preview:
         title = '\n'.join([
@@ -6141,7 +6160,7 @@ ANLAGE KAP {"ZWISCHENSTAND" if preview else "EINTRAGUNGEN"}{zufluss_off_header}
   Zeile {kap_zeile[22]} (Verluste o. Aktien): {fmt_de(final['zeile_22']):>8} EUR{fx_partial_suffix}
   Zeile {kap_zeile[23]} (Aktienverluste): {fmt_de(final['zeile_23']):>11} EUR
   Zeile {kap_zeile[41]} (ausl. Quellensteuer): {fmt_de(final['quellensteuer']):>8} EUR
-{de_kest_export}{kap_inv_entries_export}{"" if not has_so_data else chr(10) + "ANLAGE SO (§23 EStG): PRIVATE VERÄUSSERUNGSGESCHÄFTE" + chr(10) + f"  Physische Gold-ETCs (BFH VIII R 35/14, VIII R 4/15)" + chr(10) + f"  Steuerpflichtig (≤ 1J): {fmt_de(so_taxable):>12} EUR  → Anlage SO" + chr(10) + f"  Steuerfrei (> 1J):      {fmt_de(so_free):>12} EUR" + chr(10)}═══════════════════════════════════════════════════
+{de_kest_export}{kap_inv_entries_export}{"" if not has_so_data else chr(10) + "ANLAGE SO (§23 EStG): PRIVATE VERÄUSSERUNGSGESCHÄFTE" + chr(10) + f"  Physische Gold-ETCs (BFH VIII R 35/14, VIII R 4/15)" + chr(10) + f"  Steuerpflichtig (≤ 1J): {fmt_de(so_taxable):>12} EUR  → Anlage SO" + chr(10) + f"  Steuerfrei (> 1J):      {fmt_de(so_free):>12} EUR" + chr(10)}{entry_notes_export}═══════════════════════════════════════════════════
 """
     return report_text
 

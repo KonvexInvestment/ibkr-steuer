@@ -676,8 +676,8 @@ def build_topf2_breakdown(topf2_by_category, dividends_eur, interest_eur,
     }
 
 
-_KAP_ZEILEN_AB_2026 = {18: 15, 19: 16, 20: 17, 22: 18, 23: 19, 37: 39,
-                       38: 40, 41: 43}
+_KAP_ZEILEN_AB_2026 = {16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 22: 18, 23: 19,
+                       37: 39, 38: 40, 41: 43}
 
 
 def kap_zeilen(tax_year):
