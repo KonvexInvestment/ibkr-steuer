@@ -19,6 +19,8 @@ import ui_model  # noqa: E402
 from test_app_ui import (  # noqa: E402
     DESIGN_TOGGLE_KEY, _app_constant, assert_no_exception, make_dataset, make_xml,
     native_theme_snapshot, restore_native_theme, run_app)
+from test_prior_openings_from_lots import CALL, compute, lot, trade  # noqa: E402
+from test_short_closings import year_of  # noqa: E402
 
 CURRENCY_ITEM = 'Fremdwährung: gesamter Unterschied zum Kontoauszug'
 
@@ -115,7 +117,8 @@ def test_bridge_leads_from_the_statement_to_line_19_of_the_app():
         ('Anlage KAP, Zeile 19', '292,00')]
     text = at.session_state['export_cache']['txt']
     assert re.search(r'Zeile 19 \(Netto\): +292,00 EUR', text)
-    assert set(re.findall(r'Zeile \d+', page)) == {'Zeile 19'}
+    assert set(re.findall(r'Zeile \d+', page)) == {
+        'Zeile 19', 'Zeile 20', 'Zeile 22', 'Zeile 23'}
     assert not at.warning
 
 
@@ -210,7 +213,7 @@ def test_open_review_cases_are_listed_on_the_page():
     head = _page(at).split('<table')[0]
     assert titles == ['Cash-Buchungen ohne automatische Zuordnung'], titles
     assert re.findall(r'<li>([^<]+)</li>', head) == titles
-    assert 'Ein offener Prüffall' in head
+    assert 'Ein offener Prüffall</strong>: Die Beträge können sich noch ändern.' in head
     at.session_state['nav'] = 'overview'
     at.run()
     assert any('1 offener Prüffall' in item.value for item in at.markdown)
@@ -226,7 +229,9 @@ def _notices(at):
 
 def test_texts_from_outside_are_escaped():
     page = statement_bridge.build_page(
-        [('<i>U1', None, 1.0, {'items': [('<i>Posten', 1.0)], 'end': 1.0, 'bookings': [
+        [('<i>U1', None, 1.0, {
+            'items': [('<i>Posten', 1.0, None)], 'total': (1.0, 0.0), 'end': 1.0,
+            'stocks': 'Aktien', 'lines': {20: 0.0, 22: 0.0, 23: 0.0}, 'bookings': [
             ('Zinsen', [{'kind': 'interest', 'date': '2025-01-02',
                          'booked': '2025-01-02',
                          'description': '<b>Text', 'currency': '<u>',
@@ -357,7 +362,7 @@ def _bridges_of_scenario(module, name):
             toggles = {'zufluss': zufluss, 'invstg': invstg, 'tageskurs': tageskurs}
             final = ui_model.build_final_values(shown, toggles)
             found.append((
-                toggles, statement_bridge.build_bridge(shown, final, toggles),
+                toggles, final, statement_bridge.build_bridge(shown, final, toggles),
                 statement_bridge.build_details(shown, final, toggles)))
         return report
 
@@ -380,14 +385,27 @@ def _bridges_of_scenario(module, name):
     return found
 
 
+def _assert_composition(details, final, context):
+    """Gewinne und Verluste der Posten ergeben die Zeilen 19, 20, 22 und 23."""
+    items = details['items']
+    gains, losses = (sum(item[column] or 0 for item in items) for column in (1, 2))
+    stocks = [item for item in items if item[0].startswith('Aktien')]
+    for shown, expected in (
+            (gains + losses, final['zeile_19']),
+            (sum(item[1] for item in stocks), final['zeile_20']),
+            (-losses, final['zeile_22'] + final['zeile_23']),
+            (-sum(item[2] for item in stocks), final['zeile_23'])):
+        assert statement_bridge.is_explained(shown - expected), (
+            context, shown, expected, details)
+
+
 def test_every_correction_of_the_calculation_has_an_item():
     for module, name, label, amount in SCENARIOS:
         bridges = _bridges_of_scenario(module, name)
-        for toggles, bridge, details in bridges:
+        for toggles, final, bridge, details in bridges:
             assert statement_bridge.is_explained(bridge['rest']), (name, toggles, bridge)
-            assert statement_bridge.is_explained(details['end'] - sum(
-                amount for _, amount in details['items'])), (name, toggles, details)
-        shown = [step[1] for _toggles, bridge, _details in bridges
+            _assert_composition(details, final, (name, toggles))
+        shown = [step[1] for _toggles, _final, bridge, _details in bridges
                  for step in bridge['steps'] if step[0].startswith(label)]
         assert amount in shown, (name, shown)
 
@@ -431,10 +449,57 @@ def _income_xml():
 def test_page_shows_what_line_19_consists_of():
     page = _page(_export(_income_xml()))
     assert _table(page, 'Woraus Zeile 19 besteht') == [
-        ('Aktien', '280,00'), ('Fremdwährung', '3,00'),
-        ('Dividenden und Ausschüttungen', '142,00'), ('Zinsen', '7,00'),
-        ('Anlage KAP, Zeile 19', '432,00')]
-    assert 'Ergebnis EUR' in page
+        ('Aktien', '280,00', '0,00', '280,00'),
+        ('Fremdwährung', '5,00', '-2,00', '3,00'),
+        ('Dividenden und Ausschüttungen', '142,00', '', '142,00'),
+        ('Zinsen', '7,00', '', '7,00'),
+        ('Summe', '434,00', '-2,00', '432,00'),
+        ('Anlage KAP, Zeile 19', '', '', '432,00')]
+    for heading in ('Gewinn EUR', 'Verlust EUR', 'Ergebnis EUR'):
+        assert f'<th class="num">{heading}</th>' in page
+    assert ('Gewinne aus Aktien (Zeile 20): 280,00 EUR. Verluste ohne Aktien '
+            '(Zeile 22): 2,00 EUR. Verluste aus Aktien (Zeile 23): 0,00 EUR.') in page
+
+
+# Rechenbeispiele, in denen Gewinn und Verlust eines Postens auseinanderfallen:
+# Zahlung getrennt von der Prämie, Tageskurs kehrt das Vorzeichen um.
+GROSS_SCENARIOS = (
+    ('test_short_closings', 'test_same_year_buyback_is_separate_since_2024'),
+    ('test_short_closings', 'test_prior_year_premium_counts_in_full_in_every_year'),
+    ('test_short_closings', 'test_cash_settlement_is_separate_since_2025'),
+    ('test_short_closings', 'test_usd_base'),
+    ('test_short_closings', 'test_breakdown_and_accounts_add_up'),
+    ('test_tageskurs_gross_bucket',
+     'test_stock_gain_flips_to_loss_before_tageskurs_split'),
+    ('test_tageskurs_gross_bucket',
+     'test_no_invstg_gain_flips_to_loss_in_topf2'),
+    ('test_asset_category_routing', 'test_warrants_route_to_topf2'),
+    ('test_asset_category_routing', 'test_cfd_trades_route_to_topf2'),
+)
+
+
+def test_gains_and_losses_of_the_items_add_up_to_the_lines():
+    for module, name in GROSS_SCENARIOS:
+        for toggles, final, _bridge, details in _bridges_of_scenario(module, name):
+            _assert_composition(details, final, (name, toggles))
+
+
+def test_daily_rates_move_a_gain_to_the_losses_of_its_own_item():
+    """Mit IBKRs Kurs ein Gewinn, mit den Tageskursen ein Verlust.
+
+    Handrechnung: Call für 501 USD gekauft (Kurs 0,90) und für 519 USD verkauft
+    (Kurs 0,80). IBKR: 18 x 0,80 = 14,40 EUR, Tageskurse: 415,20 - 450,90.
+    """
+    body = trade(CALL, 'B1', '2025-01-02', 'BUY', 1, 5, 0, 0.9, 'O', cost=501) + trade(
+        CALL, 'S1', '2025-02-10', 'SELL', -1, 5.2, 18, 0.8, 'C', cost=-501) + lot(
+        CALL, 'B1', 'S1', '2025-01-02', '2025-02-10', 'SELL', 1, 501, 18, 0.8)
+    report = compute(year_of(body, 2025))
+    for tageskurs, expected in ((False, (14.4, 0)), (True, (0, -35.7))):
+        toggles = {'zufluss': True, 'invstg': True, 'tageskurs': tageskurs}
+        final = ui_model.build_final_values(report, toggles)
+        details = statement_bridge.build_details(report, final, toggles)
+        assert details['items'] == [(statement_bridge.OPTION_ITEM, *expected)]
+        _assert_composition(details, final, toggles)
 
 
 def test_stocks_are_named_with_the_funds_they_contain():
@@ -445,6 +510,34 @@ def test_stocks_are_named_with_the_funds_they_contain():
         details = statement_bridge.build_details(
             report, ui_model.build_final_values(report, toggles), toggles)
         assert details['items'][0][0] == expected
+        page = statement_bridge.build_page(
+            [('U1', None, details['end'], details)], details['end'], 2025, '')
+        assert f'Gewinne aus {expected} (Zeile 20)' in page
+        assert f'Verluste aus {expected} (Zeile 23)' in page
+        assert f'Verluste ohne {expected} (Zeile 22)' in page
+
+
+def _composition_page(items, total, end):
+    details = {'items': items, 'total': total, 'end': end, 'stocks': 'Aktien',
+               'lines': {20: 0.0, 22: 0.0, 23: 0.0}, 'bookings': []}
+    return statement_bridge.build_page([('U1', None, end, details)], end, 2025, '')
+
+
+def test_rest_of_the_composition_is_shown_in_every_column():
+    """Ein Rest in Gewinn und Verlust fällt auch bei gleichem Saldo auf."""
+    for total, end, expected in (
+            ((100.0, -40.0), 60.0, None),
+            ((100.01, -40.0), 60.01, ('Rundung', '0,01', '0,00', '0,01')),
+            ((105.0, -45.0), 60.0, ('Übrige Unterschiede', '5,00', '-5,00', '0,00'))):
+        rows = _table(_composition_page([('Anleihen', 100.0, -40.0)], total, end),
+                      'Woraus Zeile 19 besteht')
+        assert rows[1:-2] == ([expected] if expected else []), rows
+
+
+def test_negative_gains_are_explained():
+    for interest, explained in ((-120.0, True), (120.0, False)):
+        page = _composition_page([('Zinsen', interest, None)], (interest, 0.0), interest)
+        assert ('Ein Minus in der Spalte Gewinn ist ein Abzug' in page) is explained
 
 
 def test_every_booking_is_listed_by_currency():
@@ -524,8 +617,7 @@ def test_lists_follow_the_switches():
                    'variante_b': variante_b}
         final = ui_model.build_final_values(report, toggles)
         details = statement_bridge.build_details(report, final, toggles)
-        assert statement_bridge.is_explained(details['end'] - sum(
-            amount for _, amount in details['items'])), (toggles, details)
+        _assert_composition(details, final, toggles)
         for title, rows, amount, _note in details['bookings']:
             rest = amount - sum(row['amount_eur'] for row in rows)
             expected = 1.2 if 'steuer' in title and invstg else 0.0
