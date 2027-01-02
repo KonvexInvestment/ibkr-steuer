@@ -26,6 +26,7 @@ from calculate_tax_report import (
     IncompleteReportError,
     _transferred_assignment_sales,
     calculate_tax,
+    kap_zeilen,
     merge_report_data,
 )
 from extract_ibkr_data import extract_put_assignment_purchases
@@ -533,10 +534,11 @@ class TransferredAssignedStock(unittest.TestCase):
         self.assertEqual(extract_put_assignment_purchases(stmt), [put_assignment()] * 2)
 
     def test_notice_names_account_and_premium(self):
-        self.assertIsNone(ui_model._transferred_assignment_notice({}))
+        self.assertIsNone(ui_model._transferred_assignment_notice(
+            {}, kap_zeilen(2025)))
         notice = ui_model._transferred_assignment_notice({
             'transferred_assignment_sales': self.sales(
-                [stock_lot(cost='3765.5')], [put_assignment()])})
+                [stock_lot(cost='3765.5')], [put_assignment()])}, kap_zeilen(2025))
         self.assertEqual((notice['class'], notice['severity']), ('prueffall', 'kritisch'))
         self.assertIn('Put-Andienung im Konto UA', notice['body'])
         self.assertIn('zusammen rund 1.234,50 USD', notice['body'])
@@ -550,7 +552,8 @@ class TransferredAssignedStock(unittest.TestCase):
         other['audit']['transferred_assignment_sales'] = \
             self.sales([stock_lot()], [put_assignment('')], account='UC')
         merged = merge_report_data([report, other])
-        body = ui_model._transferred_assignment_notice(merged['audit'])['body']
+        body = ui_model._transferred_assignment_notice(
+            merged['audit'], kap_zeilen(2025))['body']
         self.assertIn('2 Verkaufsposition(en) (XYZ) im Konto UB, UC', body)
         self.assertIn('rund 200,00 USD (bei 1 Position(en) lässt sich der Betrag '
                       'nicht bestimmen)', body)

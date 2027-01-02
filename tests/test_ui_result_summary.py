@@ -14,6 +14,7 @@ from collections import defaultdict
 from openpyxl import load_workbook
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import calculate_tax_report  # noqa: E402
 import ui_model  # noqa: E402
 
 
@@ -32,7 +33,7 @@ def load_summary_renderer():
         if isinstance(node, ast.FunctionDef) and node.name in wanted
     ]
     assert {node.name for node in nodes} == wanted
-    namespace = {"html": html}
+    namespace = {"html": html, "calculate_tax_report": calculate_tax_report}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), APP_PATH, "exec"),
          namespace)
     return namespace["build_tax_result_summary_html"]
@@ -59,6 +60,7 @@ def load_excel_builder():
             nodes.append(node)
     namespace = {
         "steuerjahr": 2025,
+        "kap_zeile": calculate_tax_report.kap_zeilen(2025),
         "defaultdict": defaultdict,
     }
     exec(compile(ast.Module(body=nodes, type_ignores=[]), APP_PATH, "exec"),

@@ -672,6 +672,21 @@ def build_topf2_breakdown(topf2_by_category, dividends_eur, interest_eur,
     }
 
 
+_KAP_ZEILEN_AB_2026 = {18: 15, 19: 16, 20: 17, 22: 18, 23: 19, 37: 39,
+                       38: 40, 41: 43}
+
+
+def kap_zeilen(tax_year):
+    """Zeilen der Anlage KAP im Vordruck des Steuerjahres.
+
+    Schlüssel ist die Zeile im Vordruck 2025, nach der auch Felder wie
+    ``zeile_19`` heißen. Der Vordruck 2026 ist neu nummeriert (ELSTER-Hilfe zur
+    Anlage KAP 2026). Zeile 7 und die Anlage KAP-INV sind gleich geblieben.
+    """
+    return (_KAP_ZEILEN_AB_2026 if (tax_year or 0) >= 2026
+            else {zeile: zeile for zeile in _KAP_ZEILEN_AB_2026})
+
+
 KAP_INV_FORM_MAPPING = {
     'aktienfonds': {
         'label': 'Aktienfonds', 'tfs_rate': 0.30,
@@ -892,7 +907,6 @@ def build_kap_inv_form(etf_by_isin, fx_by_isin=None, unknown_isins=None,
         'status': status,
         'warnings': warnings,
         'includes_tageskurs': bool(include_tageskurs),
-        'withholding_tax_form': 'Anlage KAP Zeile 41',
         'sale_values_final': not has_sale_activity,
     }
 
@@ -7377,6 +7391,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     tax_year = int(detected)
     if tax_year is None:
         tax_year = 2025  # fallback
+    kap_zeile = kap_zeilen(tax_year)
     if base_currency and base_currency not in ('EUR', 'USD'):
         # Die Umrechnung kennt nur EUR- und USD-Konten; jede andere Basis
         # wuerde Betraege still als EUR ausgeben.
@@ -7778,7 +7793,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                     'InvStG): Die realisierten IBKR-Werte sind pragmatisch in '
                     'Anlage KAP (Topf 2) enthalten; einbehaltene Quellensteuer '
                     'wird wegen § 32d Abs. 5 EStG / US-PTP-Einbehalt nicht '
-                    'automatisch auf Zeile 41 angerechnet. Streng nach '
+                    f'automatisch auf Zeile {kap_zeile[41]} angerechnet. Streng nach '
                     'deutschem Recht kann eine Jahresallokation (K-1/K-3) mit '
                     'Ueberleitungsrechnung erforderlich sein.'
                 ),
@@ -10149,7 +10164,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         print(f"  (i) Quellensteuer-Korrekturen für Vorjahres-Ausschüttungen: "
               f"{len(prior_year_withholding)} Buchung(en), netto "
               f"{prior_net:+,.2f} EUR (positiv = Erstattung). Nicht in "
-              f"Zeile 41 dieses Jahres, sie betreffen die Anrechnung des "
+              f"Zeile {kap_zeile[41]} dieses Jahres, sie betreffen die Anrechnung des "
               f"Ausschüttungsjahres.")
     if withholding_year_unresolved:
         unresolved_net = sum(item['amount_eur']
@@ -10742,7 +10757,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             fx_source = 'unresolved'
             print('WARNUNG: Konto-FX-Sektion nicht ermittelt (IBKR misst FX aus '
                   'Dollar-Sicht, und das Kontoledger reicht nicht fuer eine eigene '
-                  'Rechnung in EUR). Topf 2 / Zeile 19 / Zeile 22 bleiben '
+                  f'Rechnung in EUR). Topf 2 / Zeile {kap_zeile[19]} / Zeile {kap_zeile[22]} bleiben '
                   'vorlaeufig.')
         else:
             fx_source = 'ledger'
@@ -11556,7 +11571,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         if closed_lot_coverage['lots_without_closing_execution']:
             print(f"  WARNUNG: {closed_lot_coverage['lots_without_closing_execution']} "
                   "Lot(s) ohne schliessende Ausfuehrung (Export ohne Transaction ID): "
-                  "Aufteilung der Tageskurs-Korrektur auf Zeile 20/22/23 offen.")
+                  f"Aufteilung der Tageskurs-Korrektur auf Zeile {kap_zeile[20]}/{kap_zeile[22]}/{kap_zeile[23]} offen.")
 
         validate_tageskurs_gross_adjustments(
             fx_corr_by_topf, fx_corr_gain_adj, fx_corr_loss_adj
@@ -12068,7 +12083,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     print("="*60)
     if fx_unresolved:
         print('VORLAEUFIGER TEILBERICHT: Konto-FX-Sektion nicht ermittelt, '
-              'nicht als null bewertet. Topf 2, Zeile 19 und Zeile 22 '
+              f'nicht als null bewertet. Topf 2, Zeile {kap_zeile[19]} und Zeile {kap_zeile[22]} '
               'enthalten diesen Anteil nicht; vor Steuerabgabe klaeren.')
     print(f"Base Currency: {base_currency}")
     print("-" * 60)
@@ -12139,7 +12154,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             print(f"    Teilfreistellung:      {-tfs_reduction:>12,.2f} EUR")
         print(f"    ETF-Netto (klassifiziert, stpfl.): {etf_net_taxable:>8,.2f} EUR")
         print(f"    ETF-QSt (roh):         {etf_wht_reported:>12,.2f} EUR")
-        print(f"    ETF-QSt anrechenbar (Anlage KAP Z. 41): {etf_wht_anrechenbar:>12,.2f} EUR")
+        print(f"    ETF-QSt anrechenbar (Anlage KAP Z. {kap_zeile[41]}): {etf_wht_anrechenbar:>12,.2f} EUR")
 
     if partnership_tax_items:
         print("-" * 60)
@@ -12147,7 +12162,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         print("    Katalogisierte US-Limited-Partnerships (§1 Abs. 3 Nr. 2 InvStG):")
         print("    Realisierte IBKR-Werte pragmatisch in Anlage KAP (Topf 2) enthalten.")
         print("    Streng nach deutschem Recht ggf. Schedule K-1/K-3 (z.B. taxpackagesupport.com)")
-        print("    und Ueberleitungsrechnung pruefen; QSt nicht automatisch in Zeile 41.")
+        print(f"    und Ueberleitungsrechnung pruefen; QSt nicht automatisch in Zeile {kap_zeile[41]}.")
         for isin, item in sorted(partnership_tax_items.items()):
             p_topf2 = (
                 item['observed_trade_pnl_eur']
@@ -12162,9 +12177,9 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             print(
                 f"    {item['ticker']:6s} ({isin})  "
                 f"Topf 2 (o. TK): {p_topf2:>+10,.2f}  "
-                f"Verlust Z.22: {p_z22:>9,.2f}  "
+                f"Verlust Z.{kap_zeile[22]}: {p_z22:>9,.2f}  "
                 f"Tageskurs: {p_tk:>+9,.2f}  "
-                f"QSt (n. Z.41): {p_wht:>8,.2f} EUR"
+                f"QSt (n. Z.{kap_zeile[41]}): {p_wht:>8,.2f} EUR"
             )
 
     if anlage_so_result['details'] or anlage_so_result['total_gain'] != 0 or anlage_so_result['total_loss'] != 0:
@@ -12181,23 +12196,23 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         print(f"    (NICHT auf Anlage KAP)")
 
     print("-" * 60)
-    print("ZEILE 19 (Ausländische Kapitalerträge - NETTO):")
+    print(f"ZEILE {kap_zeile[19]} (Ausländische Kapitalerträge - NETTO):")
     print(f"    = Saldo Aktien + Saldo Sonstiges")
     print(f"    = {topf_1_aktien:,.2f} + {topf_2_sonstiges:,.2f}")
     print(f"    ═════════════════════════════════════")
-    print(f"    ZEILE 19:              {zeile_19_netto:>12,.2f} EUR")
+    print(f"    ZEILE {kap_zeile[19]}:              {zeile_19_netto:>12,.2f} EUR")
     if etf_by_isin:
         print(f"    KAP-INV (ETF netto):   {etf_net_taxable:>12,.2f} EUR")
     
     print("-" * 60)
     if domestic_taxed_dividends_eur > 0.01:
         print(f"ZEILE 7 (Kapitalerträge mit inländischem Steuerabzug): {domestic_taxed_dividends_eur:>12,.2f} EUR")
-        print(f"ZEILE 37 (Kapitalertragsteuer):                       {zeile_37_kapitalertragsteuer_eur:>12,.2f} EUR")
-        print(f"ZEILE 38 (Solidaritätszuschlag):                      {zeile_38_solidaritaetszuschlag_eur:>12,.2f} EUR")
-    print(f"ZEILE 20 (Davon: Aktiengewinne):   {zeile_20_stock_gains:>12,.2f} EUR")
-    print(f"ZEILE 22 (Verluste ohne Aktien):   {zeile_22_other_losses:>12,.2f} EUR")
-    print(f"ZEILE 23 (Aktienverluste):         {zeile_23_stock_losses:>12,.2f} EUR")
-    print(f"ZEILE 41 (ausländische Quellensteuer): {zeile_41_withholding_tax_eur:>12,.2f} EUR")
+        print(f"ZEILE {kap_zeile[37]} (Kapitalertragsteuer):                       {zeile_37_kapitalertragsteuer_eur:>12,.2f} EUR")
+        print(f"ZEILE {kap_zeile[38]} (Solidaritätszuschlag):                      {zeile_38_solidaritaetszuschlag_eur:>12,.2f} EUR")
+    print(f"ZEILE {kap_zeile[20]} (Davon: Aktiengewinne):   {zeile_20_stock_gains:>12,.2f} EUR")
+    print(f"ZEILE {kap_zeile[22]} (Verluste ohne Aktien):   {zeile_22_other_losses:>12,.2f} EUR")
+    print(f"ZEILE {kap_zeile[23]} (Aktienverluste):         {zeile_23_stock_losses:>12,.2f} EUR")
+    print(f"ZEILE {kap_zeile[41]} (ausländische Quellensteuer): {zeile_41_withholding_tax_eur:>12,.2f} EUR")
 
     if abs(fx_correction_total) > 0.01:
         corrected_z19 = zeile_19_netto + fx_correction_total
@@ -12205,7 +12220,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         print("TAGESKURS-VERGLEICH (Erlös/AK je zum eigenen Tageskurs)")
         print(f"    IBKR-Methode (Netto × Schlusskurs):  {zeile_19_netto:>12,.2f} EUR")
         print(f"    FX-Korrektur (CLOSED_LOT Analyse):   {fx_correction_total:>+12,.2f} EUR")
-        print(f"    Tageskurs-Methode Zeile 19:          {corrected_z19:>12,.2f} EUR")
+        print(f"    Tageskurs-Methode Zeile {kap_zeile[19]}:          {corrected_z19:>12,.2f} EUR")
         print(f"    Differenz:                           {fx_correction_total:>+12,.2f} EUR ({fx_correction_total/max(abs(zeile_19_netto),1)*100:+.2f}%)")
 
     print("\n" + "="*60)

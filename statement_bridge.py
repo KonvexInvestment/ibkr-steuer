@@ -11,7 +11,8 @@ Quellensteuern. Es rechnet keine Steuerwerte, sondern liest nur, was
 from html import escape
 
 from calculate_tax_report import (
-    PARTNERSHIP_TOPF2_LABEL, TOPF2_CAT_LABELS, fmt_de, format_german_date, safe_float)
+    PARTNERSHIP_TOPF2_LABEL, TOPF2_CAT_LABELS, fmt_de, format_german_date,
+    kap_zeilen, safe_float)
 
 # Bis zu diesem Betrag ist ein Rest Rundung der angezeigten Cent-Beträge.
 ROUNDING_LIMIT = 0.05
@@ -84,11 +85,12 @@ def _row_corrections(report, pools):
 def currency_note(report, amount):
     """Woher der Währungsposten ``amount`` kommt, nur soweit belegt."""
     source, meta = report['fx_source'], report['fx_option_a_meta']
+    kap_zeile = kap_zeilen(report.get('tax_year'))
     if source == 'unresolved':
         return ('Das Währungsergebnis dieses Kontos ist nicht ermittelt und '
-                'fehlt in Zeile 19.')
+                f'fehlt in Zeile {kap_zeile[19]}.')
     if source == 'none':
-        return 'Zeile 19 enthält für dieses Konto kein Währungsergebnis.'
+        return f'Zeile {kap_zeile[19]} enthält für dieses Konto kein Währungsergebnis.'
     if source == 'csv':
         return ('Die App hat das Währungsergebnis aus dem hochgeladenen '
                 'IBKR-Bericht (CSV) übernommen.')
@@ -203,6 +205,7 @@ def build_details(report, final, toggles):
     Ergebnis), ``end`` und ``bookings`` (Überschrift, Buchungen, Betrag laut
     App, Hinweis) für Dividenden, Zinsen und Quellensteuer.
     """
+    kap_zeile = kap_zeilen(report['tax_year'])
     categories = {label: values['gain'] + values['loss']
                   for label, values in report['topf2_by_category'].items()}
     if toggles['tageskurs']:
@@ -251,7 +254,7 @@ def build_details(report, final, toggles):
                 ('Quellensteuer' if 'domestic_tax' in taxes
                  else 'Ausländische Quellensteuer', taxes,
                  0 - final['quellensteuer'],
-                 'Einbehaltene Steuer steht mit Minus. Anlage KAP, Zeile 41: '
+                 f'Einbehaltene Steuer steht mit Minus. Anlage KAP, Zeile {kap_zeile[41]}: '
                  f"{fmt_de(final['quellensteuer'])} EUR." if booked & set(taxes)
                  else ''))]}
 
@@ -267,14 +270,14 @@ def _row(label, amount, note='', css=''):
             f'<td class="num">{fmt_de(amount or 0.0)}</td></tr>')
 
 
-def _table(rows, rest, end, heading='EUR'):
+def _table(rows, rest, end, kap_zeile, heading='EUR'):
     """Tabelle, die mit Zeile 19 endet und einen Rest offen ausweist."""
     if rest:
         rows = rows + [_row('Rundung' if is_explained(rest)
                             else 'Übrige Unterschiede', rest)]
     return (f'<table><thead><tr><th>Posten</th><th class="num">{heading}</th></tr>'
             '</thead><tbody>' + ''.join(rows)
-            + _row('Anlage KAP, Zeile 19', end, css=' class="total"')
+            + _row(f'Anlage KAP, Zeile {kap_zeile[19]}', end, css=' class="total"')
             + '</tbody></table>')
 
 
@@ -326,23 +329,23 @@ def _bookings(title, rows, amount, note=''):
                            ' class="total"') + '</tbody></table>')
 
 
-def _details(details):
+def _details(details, kap_zeile):
     """Zusammensetzung der Zeile 19 und die Buchungen eines Kontos."""
     items = details['items']
     rest = round(details['end'] - sum(amount for _, amount in items), 2)
-    return ('<h3>Woraus Zeile 19 besteht</h3>'
+    return (f'<h3>Woraus Zeile {kap_zeile[19]} besteht</h3>'
             + _table([_row(*item) for item in items], rest, details['end'],
-                     'Ergebnis EUR')
+                     kap_zeile, 'Ergebnis EUR')
             + ''.join(_bookings(*group) for group in details['bookings']))
 
 
-def _review(titles):
+def _review(titles, kap_zeile):
     """Kasten mit den offenen Prüffällen, leer ohne solche."""
     if not titles:
         return ''
     count = ('Ein offener Prüffall' if len(titles) == 1
              else f'{len(titles)} offene Prüffälle')
-    return (f'<div class="review"><strong>{count}</strong>: Zeile 19 kann sich '
+    return (f'<div class="review"><strong>{count}</strong>: Zeile {kap_zeile[19]} kann sich '
             'noch ändern. Einzelheiten stehen in der App im Bereich Prüffälle.<ul>'
             + ''.join(f'<li>{escape(title)}</li>' for title in titles)
             + '</ul></div>')
@@ -357,6 +360,7 @@ def build_page(accounts, zeile_19, tax_year, created_at, review_titles=(),
     ``zeile_19``: der Wert, den die App für alle Konten zusammen anzeigt.
     ``remarks``: Vorbehalte zum ganzen Ergebnis, etwa ein Teiljahr.
     """
+    kap_zeile = kap_zeilen(tax_year)
     parts = []
     for account, bridge, _end, details in accounts:
         parts.append(f'<h2>Konto {escape(account)}</h2>')
@@ -365,18 +369,19 @@ def build_page(accounts, zeile_19, tax_year, created_at, review_titles=(),
                          'des Kontoauszugs für das ganze Steuerjahr. Eine '
                          'Überleitung ist nicht möglich.</p>')
         else:
-            parts.append('<h3>Vom Kontoauszug zur Zeile 19: was sich ändert</h3>' + _table(
+            parts.append(f'<h3>Vom Kontoauszug zur Zeile {kap_zeile[19]}: was sich ändert</h3>' + _table(
                 [_row('Realisiertes Ergebnis laut Kontoauszug, alle '
                       'Vermögenswerte', bridge['start'], css=' class="total"')]
                 + [_row(*step) for step in bridge['steps']],
-                bridge['rest'], bridge['end']))
-        parts.append(_details(details))
+                bridge['rest'], bridge['end'], kap_zeile))
+        parts.append(_details(details, kap_zeile))
     if len(accounts) > 1:
         ends = [(account, round(end, 2)) for account, _, end, _ in accounts]
         total = round(zeile_19, 2)
         parts.append('<h2>Alle Konten zusammen</h2>' + _table(
             [_row(f'Konto {account}', end) for account, end in ends],
-            round(total - sum(end for _, end in ends), 2), total))
+            round(total - sum(end for _, end in ends), 2), total,
+            kap_zeile))
     title = f'Überleitung vom Kontoauszug zur Anlage KAP {tax_year}'
     return (
         '<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">'
@@ -384,7 +389,7 @@ def build_page(accounts, zeile_19, tax_year, created_at, review_titles=(),
         f'<title>{title}</title><style>{STYLE}</style></head><body><h1>{title}</h1>'
         f'<p class="muted">Erstellt: {escape(created_at)}</p>'
         + ''.join(f'<p><strong>{escape(remark)}</strong></p>' for remark in remarks)
-        + _review(review_titles)
+        + _review(review_titles, kap_zeile)
         + '<p>Der Kontoauszug von Interactive Brokers weist ein anderes Ergebnis '
         'aus als die Steuererklärung, weil er nicht nach deutschem Steuerrecht '
         'gerechnet ist. Ausgangspunkt ist die Gesamtzeile der Übersicht zur '

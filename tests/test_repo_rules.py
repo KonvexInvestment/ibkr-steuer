@@ -1,5 +1,5 @@
-"""Regeln für das ganze Repo: keine Em-Dashes in Texten für Nutzer, und die
-Web-Fassung lädt jedes Modul der App."""
+"""Regeln für das ganze Repo: keine Em-Dashes und keine festen Zeilennummern der
+Anlage KAP in Texten für Nutzer, und die Web-Fassung lädt jedes Modul der App."""
 import ast
 import os
 import re
@@ -65,6 +65,49 @@ def test_em_dash_check_detects_violations():
         f'    raise ValueError(f"Fehler {{x}} {EM_DASH} verboten")\n')
     assert _violations('app.py', tree) == [3, 4]
     assert _violations('calculate_tax_report.py', tree) == [4]
+
+
+# Zeilen der Anlage KAP, deren Nummer vom Steuerjahr abhängt (kap_zeilen).
+# Für eingesetzte Werte steht {}, damit auch der Rest einer Aufzählung auffällt.
+KAP_LINE = re.compile(
+    r'(?:Zeilen?|Z\.)\s?(?:(?:7|\{\})(?:\s?[/,\-–]\s?| bis | und | oder | bzw\. ))*'
+    r'(?:1[89]|2[0-3]|3[78]|41)\b'
+    # Erste Spalte einer Tabelle
+    r'|\|\s*\**(?:1[89]|2[0-3]|3[78]|41)\b', re.IGNORECASE)
+
+
+def _fixed_kap_lines(tree):
+    skip = _docstring_ids(tree)
+    texts = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            texts.append((node.lineno, ''.join(
+                part.value if isinstance(part, ast.Constant) else '{}'
+                for part in node.values)))
+            skip.update(map(id, node.values))
+        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+              and id(node) not in skip):
+            texts.append((node.lineno, node.value))
+    return sorted({line for line, text in texts if KAP_LINE.search(text)})
+
+
+def test_no_fixed_line_number_of_anlage_kap():
+    """Der Vordruck 2026 ist neu nummeriert: 19 ist dort die Zeile für
+    Aktienverluste. Texte holen ihre Nummer deshalb aus kap_zeilen."""
+    problems = [f"{name}:{line}" for name in UI_MODULES + CORE_MODULES
+                for line in _fixed_kap_lines(_parse(name))]
+    assert not problems, f"Feste Zeilennummer, kap_zeilen verwenden: {problems}"
+
+
+def test_line_number_check_detects_violations():
+    """Gegenprobe, auch über zusammengesetzte Zeichenketten hinweg."""
+    for text in ("'in Zeile 19.'", "'Z. 22'", "'in Zeile '\n'41 enthalten'",
+                 "f'Zeile 23: {x}'", "'Zeilen 7, 37 und 38'", "'ZEILE 20'",
+                 "f'Z. 7/{kap_zeile[37]}/38.'",
+                 "f'Zeile {kap_zeile[19]} bzw. 41'", "'| **19** | Saldo |'"):
+        assert _fixed_kap_lines(ast.parse(f"x = 1\ny = ({text})")), text
+    for text in ("f'Zeile {kap_zeile[19]}'", "'Zeile 7'", "'Z. 14'"):
+        assert not _fixed_kap_lines(ast.parse(f"x = 1\ny = ({text})")), text
 
 
 def test_web_version_mounts_exactly_the_modules_of_the_app():
