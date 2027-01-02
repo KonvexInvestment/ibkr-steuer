@@ -16,6 +16,19 @@ Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_c
 
 `ui_model.py` is the pure view-model layer (no Streamlit imports): toggle inventory and availability, cache keys and the snapshot commit protocol, the shared final-value arithmetic (`build_final_values`: six components, every form line derived from them), manual fund confirmations, and the notice system. `confirm_funds` applies a confirmation to each account's report before the merge, as if the catalog had known the fund, because creditable fund withholding tax is capped per account; everything after it reads one consistent report. Both `app.py` and `run_tests.py` compute user-facing values through this module, so the GUI and the regression tests share a single arithmetic.
 
+## Settings file (`settings_file.py`)
+
+The sidebar group „Einstellungen“ downloads the toggles and the assigned products as a text file (`einstellungen.ini`) and loads it again. Nothing is stored in the browser or on a server. Loading replaces both completely; an error names the place and changes nothing, because a typo must not silently calculate with the default.
+
+- Toggles at their default are written as comments only, so an old file follows a changed default. `setting` in `TOGGLE_INVENTORY` is the name in the file.
+- `apply_to_report` assigns a product only if the user could do it in the app: the export lists it as a fund or ETP and the catalog does not know it; a fund kind also needs a sale or income in the report (`no_effect_reason`). Everything else stays in `other_products` of the dataset's inputs, is listed with the reason, is written again with the next download and applies once a fitting export is added.
+- The sidebar lists every assignment with ISIN and kind, because the partial exemption depends on it.
+- Everything lives in the inputs of the dataset (`_domain`), so „Alle Daten entfernen“ resets it. `settings_epoch` gives the widgets new keys after loading; otherwise they would show the old state.
+- Download and upload are rendered before the calculation, so the settings can still be saved if it fails.
+- Messages quote the file in one shortened line (`quote`): a blank line would end the HTML block and let Markdown from the file load external content.
+
+Regression: `tests/test_settings_file.py`.
+
 ## Bridge from the IBKR statement (`statement_bridge.py`)
 
 `statement_bridge.build_bridge` explains, per account, the difference between the realised total of the IBKR statement (`statement_summary`, the row of `FIFOPerformanceSummaryInBase` without a category) and the `zeile_19` of `build_final_values`. It only reads values that are already calculated. Whatever no item explains is shown as „Übrige Unterschiede“ and as a warning on the export page; a new tax adjustment therefore needs its own item. `build_page` renders the page and lists the titles of the open review items.
