@@ -1469,6 +1469,16 @@ def _capture_csv_upload(widget_key):
     )
 
 
+def _remove_csv():
+    """Entfernt auch eine CSV vom Start-Screen, dessen Upload-Feld nicht mehr
+    da ist. Der neue Widget-Key leert die Felder der Seitenleiste; die XMLs
+    bleiben im Datensatz."""
+    st.session_state['dataset'] = ui_model.update_upload_dataset(
+        st.session_state.get('dataset'), csv_entry=None,
+    )
+    st.session_state['upload_epoch'] = st.session_state.get('upload_epoch', 0) + 1
+
+
 def _reset_all_data():
     """Expliziter Reset: neuer Widget-Key (upload_epoch), Domain-State und
     Snapshot verwerfen."""
@@ -1602,14 +1612,21 @@ def _render_uploaders(scope):
 
 # ── Domain-State (fachliche Eingaben, per dataset_id genamespaced) ───────────
 
-def _domain(dataset_id):
+def _domain(dataset):
+    """Eingaben zum Datensatz. Kam nur eine XML dazu, gelten sie weiter."""
     domains = st.session_state.setdefault('domain', {})
-    return domains.setdefault(dataset_id, {
-        'toggles': ui_model.default_toggles(),
-        'etf_overrides': {},
-        'anlage_so_overrides': [],
-        'no_invstg_overrides': [],
-    })
+    dataset_id = dataset.get('dataset_id', '')
+    if dataset_id not in domains:
+        previous = next(
+            (domains[i] for i in reversed(dataset.get('extends_dataset_ids', []))
+             if i in domains), None)
+        domains[dataset_id] = ui_model.carry_over_inputs(previous) if previous else {
+            'toggles': ui_model.default_toggles(),
+            'etf_overrides': {},
+            'anlage_so_overrides': [],
+            'no_invstg_overrides': [],
+        }
+    return domains[dataset_id]
 
 
 def _bind_toggle(dom, toggle_key, widget_key, label, help_text=None,
@@ -1719,7 +1736,7 @@ if not _dataset_files:
     _stop()
 
 _dataset_id = _dataset.get('dataset_id', '')
-_dom = _domain(_dataset_id)
+_dom = _domain(_dataset)
 
 # ── Sidebar-Skelett ──────────────────────────────────────────────────────────
 # Reihenfolge: Marke, Datengrundlage, Navigation, Berechnungsoptionen.
@@ -1736,6 +1753,19 @@ with st.sidebar:
     _data_card_slot = st.container()
     with st.expander("Daten ändern", expanded=False):
         _render_uploaders('sidebar')
+        if _dataset.get('csv'):
+            # Auch hier, weil die Datenkarte fehlt, wenn die Berechnung an der
+            # CSV scheitert.
+            st.markdown(
+                f'<div class="data-card-files">{esc(_dataset["csv"]["name"])}</div>',
+                unsafe_allow_html=True,
+            )
+            st.button(
+                "CSV entfernen",
+                key="_ui_remove_csv",
+                on_click=_remove_csv,
+                use_container_width=True,
+            )
         st.button(
             "Alle Daten entfernen",
             key="_ui_reset_all",
@@ -2138,7 +2168,8 @@ audit = d.get('audit', {}) or {}
 # ── Sidebar fuellen: Datengrundlage, Navigation, Berechnungsoptionen ─────────
 
 with _data_card_slot:
-    file_names = ", ".join(esc(f['name']) for f in _dataset_files)
+    file_names = ", ".join(
+        esc(f['name']) for f in _dataset_files + [_csv_entry] if f)
     acct_line = esc(", ".join(account_names)) if account_names else "-"
     st.markdown(
         f'<div class="data-card">'

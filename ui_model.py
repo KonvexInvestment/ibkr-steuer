@@ -120,6 +120,7 @@ def update_upload_dataset(existing=None, *, xml_entries=_UPLOAD_UNCHANGED,
     if xml_entries is _UPLOAD_UNCHANGED:
         files = [dict(entry) for entry in current.get('files', [])]
         dropped = list(current.get('dropped_duplicates', []))
+        extends = list(current.get('extends_dataset_ids', []))
         dataset_id = current.get('dataset_id')
         raw_upload_id = current.get('raw_upload_id')
         if dataset_id is None:
@@ -149,6 +150,7 @@ def update_upload_dataset(existing=None, *, xml_entries=_UPLOAD_UNCHANGED,
                 seen.add(key)
                 files.append(entry)
         dropped = list(validated['dropped_duplicates'])
+        extends = []
         dataset_id = build_dataset_id(files)
         raw_upload_id = build_raw_upload_id(raw_entries)
 
@@ -163,6 +165,7 @@ def update_upload_dataset(existing=None, *, xml_entries=_UPLOAD_UNCHANGED,
         'dropped_duplicates': dropped,
         'dataset_id': dataset_id,
         'raw_upload_id': raw_upload_id,
+        'extends_dataset_ids': extends,
         'csv': csv_value,
     }
 
@@ -175,6 +178,10 @@ def append_xml_uploads(existing, xml_entries):
     complete replacement.  Entries already present by kind/digest are ignored
     here so a still-mounted sidebar selection is not reported as a new
     duplicate on every subsequent addition.
+
+    ``extends_dataset_ids`` names the datasets before the addition, so that
+    the user's inputs can move on to the new one (``carry_over_inputs``). It is
+    a list because several uploads may arrive before the page is built again.
     """
     current = existing or {}
     current_files = [dict(entry) for entry in current.get('files', [])]
@@ -185,9 +192,27 @@ def append_xml_uploads(existing, xml_entries):
         dict(entry) for entry in (xml_entries or [])
         if (entry.get('kind'), entry.get('digest')) not in current_keys
     ]
-    return update_upload_dataset(
-        current, xml_entries=current_files + additions,
-    )
+    if not additions:
+        return dict(current)
+    return {
+        **update_upload_dataset(
+            current, xml_entries=current_files + additions,
+        ),
+        'extends_dataset_ids': [
+            *current.get('extends_dataset_ids', []), current.get('dataset_id')],
+    }
+
+
+def carry_over_inputs(domain):
+    """Copy of the user's inputs for a dataset which got another XML.
+
+    The chosen groups and legs of the Steuervorschau are positions in lists
+    built from the old files; in the new ones they may mean other options.
+    """
+    carried = copy.deepcopy(domain)
+    for field in ('groups', 'legs'):
+        carried.get('preview', {}).pop(field, None)
+    return carried
 
 
 # ── Compute cache protocol ───────────────────────────────────────────────────
