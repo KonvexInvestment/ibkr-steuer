@@ -34,8 +34,8 @@ def test_allowance_and_full_euros_are_always_named():
         assert f'Er gehört in Zeile {other}, wenn' in notes[ALLOWANCE]
         assert f'sonst in Zeile {declared}.' in notes[ALLOWANCE]
         assert f'steht in Zeile {other} eine 0.' in notes[ALLOWANCE]
-        assert (f'bleibt Zeile {other} leer, dann gehört der Betrag oder die 0 '
-                f'in Zeile {declared}.') in notes[ALLOWANCE]
+        assert (f'Zeile {other} bleibt dann leer, und der Betrag oder die 0 '
+                f'gehört in Zeile {declared}.') in notes[ALLOWANCE]
         assert f'Steuerbeträge in Zeile {tax} mit Cent' in notes['Volle Euro']
 
 
@@ -43,6 +43,10 @@ def test_line_7_needs_an_application():
     title = 'Zeile 7 braucht einen Antrag'
     notes = _notes(2025, zeile_7=100)
     assert 'Zeile 4, 5 oder 6' in notes[title]
+    # Mit Zeile 5 reicht eine der beiden Angaben nicht.
+    assert 'Mit Zeile 5 sind Zeile 16 und 17 beide' in notes[title]
+    assert 'Mit Zeile 5 sind Zeile 13 und 14 beide' in _notes(
+        2026, zeile_7=100)[title]
     assert 'den Zeilen 37, 38 und 41 mit Cent' in notes['Volle Euro']
     assert 'den Zeilen 39, 40 und 43 mit Cent' in _notes(
         2026, zeile_7=100)['Volle Euro']
@@ -51,7 +55,7 @@ def test_line_7_needs_an_application():
 
 
 def test_outdated_help_lines_only_matter_for_derivatives_in_2026():
-    title = 'Optionen, Futures und CFDs nicht in Zeile 21 oder 24'
+    title = 'Optionen, Futures und CFDs nicht in Zeile 21, 24 oder 25'
     for label in ('Stillhalterprämien', 'Optionen', 'Futures', 'CFDs'):
         text = _notes(2026, categories=[label, 'Devisen'])[title]
         assert 'in Zeile 16 enthalten' in text and 'in Zeile 18' in text

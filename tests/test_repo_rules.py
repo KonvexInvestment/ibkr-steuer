@@ -77,7 +77,7 @@ KAP_LINE = re.compile(
     r'|\|\s*\**(?:1[89]|2[0-3]|3[78]|41)\b', re.IGNORECASE)
 
 # Der Hinweis erscheint nur im Steuerjahr 2026 und meint genau dessen Vordruck.
-ONLY_2026 = 'Optionen, Futures und CFDs nicht in Zeile 21 oder 24'
+ONLY_2026 = 'Optionen, Futures und CFDs nicht in Zeile 21, 24 oder 25'
 
 
 def _fixed_kap_lines(tree):
