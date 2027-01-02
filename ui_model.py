@@ -31,7 +31,7 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 44  # Dividenden, Zinsen und Quellensteuer einzeln.
+SCHEMA_VERSION = 45  # Exporte ohne Trades im Audit.
 # Bump when the view-model/export layout changes (part of the view key).
 VIEW_SCHEMA_VERSION = 21  # Zusammensetzung der Zeile 19 im Export.
 
@@ -1094,6 +1094,43 @@ def _funds_section_notice(gaps):
     }
 
 
+def _trades_section_notice(gaps):
+    """Prüffall: Exporte ohne Trades, mit dem Beleg, dass gehandelt wurde."""
+    date = calculate_tax_report.format_german_date
+    exports = []
+    for gap in gaps:
+        evidence = []
+        if gap['bookings']:
+            evidence.append(
+                f"{gap['bookings']} "
+                f"{'Handelsbuchung' if gap['bookings'] == 1 else 'Handelsbuchungen'} "
+                "im Statement of Funds")
+        if gap['instruments']:
+            evidence.append(
+                f"{gap['instruments']} "
+                f"{'Instrument' if gap['instruments'] == 1 else 'Instrumente'} "
+                "mit realisiertem Ergebnis in der Performance-Übersicht")
+        exports.append(
+            f"Konto {gap['account_id'] or '?'}, {date(gap['from_date'])} bis "
+            f"{date(gap['to_date'])}: {' und '.join(evidence)}")
+    body = (
+        "Der Export enthält keine ausgeführten Trades, obwohl im Zeitraum "
+        "gehandelt wurde. Stillhalterprämien und Ergebnisse aus Aktien, "
+        "Fonds, Anleihen, Optionen und anderen Derivaten können deshalb "
+        "fehlen. Was die App ersatzweise aus der Performance-Übersicht "
+        "nimmt, ist unvollständig und kann falsch sein. Die Anlagen KAP, "
+        "KAP-INV und SO sind nicht belastbar. Betroffen: "
+        f"{'; '.join(exports)}. Lösung: in der Flex Query die Sektion Trades "
+        "mit allen Feldern und bei Levels of Detail Executions und Closed "
+        "Lots aktivieren und neu exportieren.")
+    return {
+        **_notice('trades_section_missing', 'prueffall', 'kritisch',
+                  'Trades fehlen im Export', body,
+                  'kap', len(gaps), [dict(gap) for gap in gaps]),
+        'also_targets': ('kap_inv', 'anlage_so'),
+    }
+
+
 def notice_affects(notice, page_id):
     """Betrifft der Hinweis diesen Bereich (Hauptziel oder weiteres Ziel)?"""
     return page_id in (notice.get('target'), *notice.get('also_targets', ()))
@@ -1128,6 +1165,8 @@ def collect_notices(report, context=None):
     notices.extend(_fx_ledger_notices(audit.get('fx_ledger') or []))
     if audit.get('funds_gaps'):
         notices.append(_funds_section_notice(audit['funds_gaps']))
+    if audit.get('trades_gaps'):
+        notices.append(_trades_section_notice(audit['trades_gaps']))
 
     unmatched = audit.get('stillhalter_unmatched', []) or []
     cy_unmatched = [u for u in unmatched if u.get('type') != 'cross_year']

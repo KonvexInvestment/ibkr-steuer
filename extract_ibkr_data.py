@@ -120,6 +120,7 @@ CASH_REPORT_GROUPS = {
     'cfd_charges': ('cfdCharges',),
 }
 FUNDS_GAPS_CSV = 'funds_gaps.csv'
+TRADES_GAPS_CSV = 'trades_gaps.csv'
 PRIOR_TRANSACTION_TAXES_CSV = 'prior_transaction_taxes.csv'
 PRIOR_CLOSED_LOTS_CSV = 'prior_closed_lots.csv'
 
@@ -162,6 +163,81 @@ def funds_gap(stmt, base_currency):
         'accountId': stmt.get('accountId', ''),
         'fromDate': from_date, 'toDate': to_date, 'currency': base_currency,
         'cash_report': state, **{k: str(v) for k, v in totals.items()},
+    }
+
+
+# activityCodes that book a trade, an assignment or an exercise. FOREX, CORP
+# (maturities, mergers) and ADJ (daily result of open futures) are left out:
+# they occur without any trading.
+TRADE_ACTIVITY_CODES = ('BUY', 'SELL', 'ASSIGN', 'EXE')
+# A sale of these always moves cash and so has a SELL row in StmtFunds. An
+# option that expires worthless has none.
+CASH_BOOKED_CATEGORIES = ('STK', 'FUND', 'BOND', 'BILL')
+# Securities a maturity or merger can close; a warrant can also expire.
+REDEEMABLE_CATEGORIES = (*CASH_BOOKED_CATEGORIES, 'WAR')
+SPLIT_TYPES = ('FS', 'RS', 'FI')
+REALIZED_FIELDS = ('realizedSTProfit', 'realizedLTProfit', 'realizedSTLoss',
+                   'realizedLTLoss', 'totalRealizedPnl')
+
+
+def _has_amount(value):
+    """Whether a number field shows an amount; an unreadable one proves none."""
+    try:
+        return abs(float(value or 0)) >= 0.005
+    except ValueError:
+        return False
+
+
+def trades_gap(stmt):
+    """Row for trades_gaps.csv if the export lacks its trades, else None.
+
+    Without Trades, option premiums and the results of derivatives can be
+    missing. An account that did not trade has no trades either, so a gap needs
+    proof: trade bookings in StmtFunds, or realized results in the performance
+    summary. Currencies do not count there. Neither do maturities and mergers
+    of securities, which never appear in Trades: StmtFunds shows no sale, or
+    the corporate action itself carries the result (a split does not).
+    """
+    if next(executions(stmt), None) is not None:
+        return None
+    funds = rows_of(stmt, 'StmtFunds')
+    bookings = [row for row in funds
+                if row.get('activityCode') in TRADE_ACTIVITY_CODES]
+    # Each booking is listed once per level.
+    bookings = [row for row in bookings
+                if row.get('levelOfDetail') == 'BaseCurrency'] or bookings
+    # Without the field the rows do not prove that nothing was sold.
+    no_sale = not bookings and any(
+        row.get('activityCode') is not None for row in funds)
+    closed_by_action = {
+        row.get('conid') for row in rows_of(stmt, 'CorporateActions')
+        if row.get('conid') and (
+            _has_amount(row.get('fifoPnlRealized'))
+            or row.get('fifoPnlRealized') is None
+            and row.get('type') not in SPLIT_TYPES)}
+
+    def proves_trading(row):
+        category = row.get('assetCategory')
+        if not category or category == 'CASH':
+            return False
+        if category in CASH_BOOKED_CATEGORIES and no_sale:
+            return False
+        if (category in REDEEMABLE_CATEGORIES
+                and row.get('conid') in closed_by_action):
+            return False
+        return any(_has_amount(row.get(field)) for field in REALIZED_FIELDS)
+
+    instruments = {
+        row.get('conid') or row.get('symbol')
+        for row in rows_of(stmt, 'FIFOPerformanceSummaryInBase')
+        if proves_trading(row)}
+    if not bookings and not instruments:
+        return None
+    from_date, to_date = statement_period(stmt)
+    return {
+        'accountId': stmt.get('accountId', ''),
+        'fromDate': from_date, 'toDate': to_date,
+        'bookings': str(len(bookings)), 'instruments': str(len(instruments)),
     }
 
 
@@ -656,6 +732,7 @@ def extract(exports, output_dir, other_rates=(), other_put_assignments=()):
         'conversion_rates.csv': list(rates.values()),
         FUNDS_GAPS_CSV: [gap for e in current
                          if (gap := funds_gap(e['stmt'], base))],
+        TRADES_GAPS_CSV: [gap for e in current if (gap := trades_gap(e['stmt']))],
         PUT_ASSIGNMENTS_CSV: list(other_put_assignments),
         'account_info.csv': [{
             'accountId': exports[-1]['account_id'], 'currency': base,

@@ -212,6 +212,8 @@ A prior-year export may use the other base (EUR or USD, an account switched its 
 
 An export of the tax year without StmtFunds rows has no itemized dividends, interest, withholding tax or transaction taxes: `funds_gap` writes one row per such export to `funds_gaps.csv` (account, period and the base-currency totals of the CashReport `BASE_SUMMARY` row; its `transactionTax` minus the tax already booked in `Trade.taxes`), the core passes it on as `audit['funds_gaps']`, and the UI shows the critical review notice `funds_section_missing`. The totals are evidence only and never enter a form value; a CashReport that proves nothing was booked suppresses the notice. Regression: `tests/test_missing_funds_section.py`.
 
+An export of the tax year without trade executions can lack option premiums and the results of derivatives; securities come at best from the performance summary. `trades_gap` writes one row per such export to `trades_gaps.csv` (account, period, number of trade bookings in StmtFunds and of instruments with realized results in the performance summary), the core passes it on as `audit['trades_gaps']`, and the UI shows the critical review notice `trades_section_missing`. Without such proof there is no notice, so accounts that did not trade stay quiet: currencies do not count, nor do maturities and mergers of securities (StmtFunds shows no sale, or the corporate action carries the realized result). Regression: `tests/test_missing_trades_section.py`.
+
 CLOSED_LOT rows carry `closingTransactionID` (`closing_transaction_id`: transactionID of the directly preceding EXECUTION of the same conid and timestamp, empty otherwise).
 
 ### Fills without `tradeID`
