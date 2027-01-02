@@ -474,23 +474,22 @@ def test_zufluss_off_notice_names_put_basis_and_open_prior_shorts():
     assert '1 Short-Position(en) aus Vorjahren sind am Exportende noch offen' in body
 
 
-def test_zufluss_off_topf2_breakdown_cancels_core_loss_entry():
-    # Der Core bucht den Abzug als Verlust der Kategorie Stillhalterprämien
-    # (IBKR-Gewinn 525 enthält die Vorjahres-Prämie, -25 Korrektur, -100
-    # echte Verluste). Ausgeschaltet hebt die Zufluss-Anpassung in derselben
-    # Spalte genau diesen Eintrag auf; beide Spalten bleiben additiv.
+def test_zufluss_off_topf2_breakdown_cancels_core_entry():
+    # Der Core zieht die Vorjahres-Prämie (25) von den Gewinnen der Kategorie
+    # Stillhalterprämien ab. Ausgeschaltet hebt die Zufluss-Anpassung in
+    # derselben Spalte genau diesen Abzug auf.
     report = _prior_close_report()
     toggles = ui_model.effective_toggles(
         dict(ui_model.default_toggles(), zufluss=False),
         ui_model.toggle_availability(report))
     final = ui_model.build_final_values(report, toggles)
     breakdown = ui_model.calculate_tax_report.build_topf2_breakdown(
-        {'Stillhalterprämien': {'gain': 525.0, 'loss': -125.0}},
+        {'Stillhalterprämien': {'gain': 500.0, 'loss': -100.0}},
         final['dividends'], final['interest'],
         zufluss_adjustment=final['zufluss_shift'],
     )
     row = next(r for r in breakdown['rows'] if r['label'] == 'Zufluss-Anpassung')
-    assert row['gain'] == 0.0 and row['loss'] == 25.0
+    assert row['gain'] == 25.0 and row['loss'] == 0.0
     assert abs(breakdown['net'] - final['topf_2']) < 1e-9
     assert abs(breakdown['total_gain'] - final['dividends'] - final['interest']
                - 525.0) < 1e-9
@@ -685,6 +684,10 @@ def full_trigger_report():
             'prior_openings_from_lots': [
                 {'open_date': '2023-05-02', 'premium_eur': 1234.5,
                  'fx_source': 'substitute', 'fx_day': '2025-01-02'}],
+            'short_closings': [{
+                'symbol': 'IDX', 'date': '2024-06-21', 'kind': 'barausgleich',
+                'payment_eur': 80.0, 'payment_tageskurs_eur': 80.0,
+                'gross_eur': 0.0, 'gross_tageskurs_eur': 0.0}],
             'option_close_open_unresolved': [
                 {'symbol': 'RUTW 260227P02470000', 'date': '2025-12-26'}],
             'unrouted_asset_categories': [
@@ -719,6 +722,9 @@ def full_trigger_report():
                  'cash_report': 'complete', 'dividends': 1200.5,
                  'interest': 30.0, 'withholding_tax': -150.0,
                  'transaction_tax': 0.0, 'cfd_charges': 0.0}],
+            'trades_gaps': [
+                {'account_id': 'U2', 'from_date': '2025-01-01',
+                 'to_date': '2025-12-31', 'bookings': 3, 'instruments': 1}],
             'fx_rate_parse_failures': {'funds': 1, 'trades': 0},
             'occ_rename_matches': [{'sell_symbol': 'MMM', 'sell_date': 'x',
                                     'close_symbol': 'MMM1', 'close_date': 'y',
@@ -782,7 +788,7 @@ def full_trigger_context():
 NOTICE_REGISTRY = {
     'stillhalter_unmatched', 'stillhalter_prior_lot_unmatched',
     'zufluss_unmatched', 'prior_openings_from_lots', 'zufluss_off',
-    'option_close_open_unresolved',
+    'option_close_open_unresolved', 'cash_settlement_old_form',
     'unrouted_asset_categories',
     'unhandled_activity_codes', 'partnership_included_topf2',
     'no_invstg_manual_assignment',
@@ -801,7 +807,7 @@ NOTICE_REGISTRY = {
     'closing_execution_unlinked', 'corporate_actions_missing',
     'fx_ledger_computed', 'fx_ledger_opening_estimated', 'fx_ledger_gap',
     'fx_ledger_no_interest',
-    'funds_section_missing', 'tageskurs_kaufkurs_ersatz',
+    'funds_section_missing', 'trades_section_missing', 'tageskurs_kaufkurs_ersatz',
     'tageskurs_kaufkurs_ezb', 'prior_assignment_suspected', 'prior_year_withholding', 'withholding_refund_surplus',
     'withholding_year_unresolved', 'interest_withholding',
     'option_transfers', 'option_transfer_source_missing',
@@ -815,11 +821,14 @@ def test_collect_notices_registry_is_complete():
     ctx = full_trigger_context()
     ids = {n['id'] for n in ui_model.collect_notices(report, ctx)}
     # fx_from_csv und missing_fx_transactions schliessen sich aus
-    expected = NOTICE_REGISTRY - {'fx_from_csv'}
+    expected = NOTICE_REGISTRY - {'fx_from_csv', 'cash_settlement_old_form'}
     missing = expected - ids
     unexpected = ids - expected
     assert not missing, f"Notices fehlen (still verschwundene Warnpfade): {missing}"
     assert not unexpected, f"Unbekannte Notice-IDs (Registry ergaenzen): {unexpected}"
+    # Nur Vordrucke bis 2024 hatten die eigene Zeile für Termingeschäfte.
+    assert 'cash_settlement_old_form' in {
+        n['id'] for n in ui_model.collect_notices(dict(report, tax_year=2024), ctx)}
     # CSV-Variante
     report_csv = dict(report, fx_source='csv')
     ids_csv = {n['id'] for n in ui_model.collect_notices(report_csv, ctx)}

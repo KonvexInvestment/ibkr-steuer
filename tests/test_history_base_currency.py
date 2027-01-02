@@ -44,6 +44,8 @@ def _xml(tmp, name, base, from_date, to_date, body):
 
 def _option(trade_id, day, buy_sell, quantity, price, commission, pnl, fx,
             open_close):
+    # Wie IBKR: eröffnend der Nettobetrag, schließend dazu das Ergebnis.
+    cost = float(quantity) * float(price) * 100 - float(commission) + float(pnl)
     return f"""<Trade tradeID="{trade_id}" transactionID="{trade_id}"
         accountId="U1" levelOfDetail="EXECUTION" assetCategory="OPT"
         conid="555" symbol="RUTW 260130P02520000" underlyingSymbol="RUTW"
@@ -51,7 +53,7 @@ def _option(trade_id, day, buy_sell, quantity, price, commission, pnl, fx,
         currency="USD" dateTime="{day} 10:00:00" tradeDate="{day}"
         reportDate="{day}" buySell="{buy_sell}" openCloseIndicator="{open_close}"
         quantity="{quantity}" tradePrice="{price}" closePrice="{price}"
-        ibCommission="{commission}" fifoPnlRealized="{pnl}"
+        ibCommission="{commission}" fifoPnlRealized="{pnl}" cost="{cost}"
         fxRateToBase="{fx}" transactionType="ExchTrade"
         underlyingConid="5550" />"""
 
