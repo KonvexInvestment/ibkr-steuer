@@ -42,11 +42,13 @@ Die Entscheidungen sind:
   Anlagen. Eine Mindestquote für Kapitalbeteiligungen (§ 2 Abs. 8 InvStG)
   enthalten sie nicht
   ([Prospekt vom 24.08.2026](https://www.sec.gov/Archives/edgar/data/0001924868/000199937126018549/defiance-485bpos_082426.htm)).
-  Bei den eingestellten Fonds ASTN, BTFL, DKNX, MPL, OKLS, RCAX, RKLZ, RKTL und
-  STSM beruht die Zuordnung auf der gleichen Bauart. Reverse Splits ändern die
-  ISIN; frühere ISINs stammen aus den
+  Das gilt auch für die inzwischen geschlossenen Fonds; geprüft sind die
+  Kurzprospekte aller 61 Fonds. Die veröffentlichten Bestände der laufenden
+  Fonds enthielten Anfang Januar 2027 keine Aktien. BTFL heißt seit dem
+  27. April 2026 KEEX. Reverse Splits ändern die ISIN; frühere ISINs stammen
+  aus den
   [Mitteilungen](https://www.globenewswire.com/en/search/organization/Defiance%20ETFs)
-  des Jahres 2026.
+  und Prospektnachträgen seit Ende 2024.
 - Registered Closed-End Funds sind ebenfalls Investmentfonds. BXMX, ETB und
   EXG sind wegen ihrer verbindlichen 80-%-Stammaktienpolitik `aktienfonds`.
   Die übrigen geprüften CEFs sind `sonstiger_fonds`, weil ihre maßgeblichen

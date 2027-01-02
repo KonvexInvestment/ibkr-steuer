@@ -278,7 +278,7 @@ ETF_CLASSIFICATION = {
     # Staatsanleihen, Geldmarktfonds u. Ä.; keine Aktienquote.
     # https://www.sec.gov/Archives/edgar/data/0001924868/000199937126018549/defiance-485bpos_082426.htm
     # Reverse Splits ändern die ISIN. Frühere ISINs stehen mit in der Tabelle,
-    # soweit sie aus den Split-Mitteilungen des Jahres 2026 hervorgehen.
+    # soweit sie aus den Split-Mitteilungen seit Ende 2024 hervorgehen.
     # Stand Dezember 2026, https://www.defianceetfs.com/
     'US88636R5375': ('AMA',  'Defiance Daily Target 2X Long AMAT ETF',                      'sonstiger_fonds'),
     'US88636Y7711': ('AMKL', 'Defiance Daily Target 2X Long AMKR ETF',                      'sonstiger_fonds'),
@@ -292,7 +292,7 @@ ETF_CLASSIFICATION = {
     'US88636W1146': ('AVXX', 'Defiance Daily Target 2X Long AVAV ETF (frühere ISIN)',       'sonstiger_fonds'),
     'US88636W7911': ('AVXX', 'Defiance Daily Target 2X Long AVAV ETF (frühere ISIN)',       'sonstiger_fonds'),
     'US88636W5519': ('BMNZ', 'Defiance Daily Target 2X Short BMNR ETF',                     'sonstiger_fonds'),
-    'US88636Y7067': ('BTFL', 'Defiance Daily Target 2X Long BITF ETF',                      'sonstiger_fonds'),
+    'US88636Y7067': ('KEEX', 'Defiance Daily Target 2X Long KEEL ETF (früher BTFL)',        'sonstiger_fonds'),
     'US88636X7167': ('BTFL', 'Defiance Daily Target 2X Long BITF ETF (frühere ISIN)',       'sonstiger_fonds'),
     'US88636Y5814': ('DAMD', 'Defiance Daily Target 2X Short AMD ETF',                      'sonstiger_fonds'),
     'US88636W6194': ('DAMD', 'Defiance Daily Target 2X Short AMD ETF (frühere ISIN)',       'sonstiger_fonds'),
@@ -308,6 +308,7 @@ ETF_CLASSIFICATION = {
     'US88636R2307': ('IONX', 'Defiance Daily Target 2X Long IONQ ETF (frühere ISIN)',       'sonstiger_fonds'),
     'US88636Y4908': ('IONZ', 'Defiance Daily Target 2X Short IONQ ETF',                     'sonstiger_fonds'),
     'US88636W2474': ('IONZ', 'Defiance Daily Target 2X Short IONQ ETF (frühere ISIN)',      'sonstiger_fonds'),
+    'US88636V8431': ('IONZ', 'Defiance Daily Target 2X Short IONQ ETF (frühere ISIN)',      'sonstiger_fonds'),
     'US88636Y3181': ('IRE',  'Defiance Daily Target 2X Long IREN ETF',                      'sonstiger_fonds'),
     'US88636Y8883': ('IRE',  'Defiance Daily Target 2X Long IREN ETF (frühere ISIN)',       'sonstiger_fonds'),
     'US88636W6509': ('IRE',  'Defiance Daily Target 2X Long IREN ETF (frühere ISIN)',       'sonstiger_fonds'),
@@ -321,6 +322,7 @@ ETF_CLASSIFICATION = {
     'US88636J2539': ('MSTX', 'Defiance Daily Target 2X Long MSTR ETF (frühere ISIN)',       'sonstiger_fonds'),
     'US88636W4868': ('MUZ',  'Defiance Daily Target 2X Short MU ETF',                       'sonstiger_fonds'),
     'US88636W2888': ('NVOX', 'Defiance Daily Target 2X Long NVO ETF',                       'sonstiger_fonds'),
+    'US88636J2463': ('NVOX', 'Defiance Daily Target 2X Long NVO ETF (frühere ISIN)',        'sonstiger_fonds'),
     'US88636Y5244': ('OKLL', 'Defiance Daily Target 2X Long OKLO ETF',                      'sonstiger_fonds'),
     'US88636V6781': ('OKLL', 'Defiance Daily Target 2X Long OKLO ETF (frühere ISIN)',       'sonstiger_fonds'),
     'US88636W1559': ('OKLS', 'Defiance Daily Target 2X Short OKLO ETF',                     'sonstiger_fonds'),
@@ -333,6 +335,7 @@ ETF_CLASSIFICATION = {
     'US88636Y7224': ('OSSL', 'Defiance Daily Target 2X Long OSS ETF',                       'sonstiger_fonds'),
     'US88636Y6150': ('OUSL', 'Defiance Daily Target 2X Long OUST ETF',                      'sonstiger_fonds'),
     'US88636W2540': ('PLTZ', 'Defiance Daily Target 2X Short PLTR ETF',                     'sonstiger_fonds'),
+    'US88636V8357': ('PLTZ', 'Defiance Daily Target 2X Short PLTR ETF (frühere ISIN)',      'sonstiger_fonds'),
     'US88636X6250': ('PLU',  'Defiance Daily Target 2X Long PL ETF',                        'sonstiger_fonds'),
     'US88636X4768': ('POEL', 'Defiance Daily Target 2X Long POET ETF',                      'sonstiger_fonds'),
     'US88636Y6499': ('PUR',  'Defiance Daily Target 2X Long PURR ETF',                      'sonstiger_fonds'),
@@ -357,9 +360,13 @@ ETF_CLASSIFICATION = {
     'US88636X6417': ('RKTL', 'Defiance Daily Target 2X Long RKT ETF (frühere ISIN)',        'sonstiger_fonds'),
     'US88636W2391': ('SMCX', 'Defiance Daily Target 2X Long SMCI ETF',                      'sonstiger_fonds'),
     'US88636J2208': ('SMCX', 'Defiance Daily Target 2X Long SMCI ETF (frühere ISIN)',       'sonstiger_fonds'),
+    'US88636R1234': ('SMCX', 'Defiance Daily Target 2X Long SMCI ETF (frühere ISIN)',       'sonstiger_fonds'),
     'US88636Y4825': ('SMCZ', 'Defiance Daily Target 2X Short SMCI ETF',                     'sonstiger_fonds'),
     'US88636W2623': ('SMCZ', 'Defiance Daily Target 2X Short SMCI ETF (frühere ISIN)',      'sonstiger_fonds'),
+    'US88636V5049': ('SMCZ', 'Defiance Daily Target 2X Short SMCI ETF (frühere ISIN)',      'sonstiger_fonds'),
     'US88636V7698': ('SMST', 'Defiance Daily Target 2X Short MSTR ETF',                     'sonstiger_fonds'),
+    'US88636R1150': ('SMST', 'Defiance Daily Target 2X Short MSTR ETF (frühere ISIN)',      'sonstiger_fonds'),
+    'US88636J1887': ('SMST', 'Defiance Daily Target 2X Short MSTR ETF (frühere ISIN)',      'sonstiger_fonds'),
     'US88636R5458': ('SOFX', 'Defiance Daily Target 2X Long SOFI ETF',                      'sonstiger_fonds'),
     'US88636Y2019': ('SOUX', 'Defiance Daily Target 2X Long SOUN ETF',                      'sonstiger_fonds'),
     'US88636R1564': ('SOUX', 'Defiance Daily Target 2X Long SOUN ETF (frühere ISIN)',       'sonstiger_fonds'),
