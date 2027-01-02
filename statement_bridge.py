@@ -11,12 +11,11 @@ Quellensteuern. Es rechnet keine Steuerwerte, sondern liest nur, was
 from html import escape
 
 from calculate_tax_report import (
-    PARTNERSHIP_TOPF2_LABEL, TOPF2_CAT_LABELS, fmt_de, format_german_date,
-    kap_zeilen, safe_float)
+    fmt_de, format_german_date, kap_zeilen, safe_float)
 
 # Bis zu diesem Betrag ist ein Rest Rundung der angezeigten Cent-Beträge.
 ROUNDING_LIMIT = 0.05
-# Gemeinsam ausgewiesen: netto je Kategorie, Zeile 22 trennt Zahlung und Prämie.
+# Gemeinsam ausgewiesen: Die Kategorien trennen verkaufte und gekaufte Optionen nicht.
 OPTION_ITEM = 'Stillhalter- und Termingeschäfte'
 OPTION_CATEGORIES = ('Optionen', 'Stillhalterprämien', 'Futures', 'CFDs')
 REPAYMENT_NOTE = ' Die Tilgung von Fremdwährungsschulden ist nicht angesetzt.'
@@ -40,6 +39,7 @@ th { font-size:13px; color:#5d6b7a; }
 .num { text-align:right; white-space:nowrap; }
 .bookings th:nth-child(1) { width:85px; } .bookings th:nth-child(3) { width:130px; }
 .bookings th:nth-child(4) { width:90px; }
+.composition { margin-bottom:6px; } .composition .num { width:110px; }
 .sum td { font-weight:700; }
 h2, h3 { break-after:avoid; }
 tr { break-inside:avoid; }
@@ -181,48 +181,38 @@ def build_bridge(report, final, toggles):
     return {'start': start, 'steps': steps, 'rest': rest, 'end': end}
 
 
-def _daily_rates(report):
-    """Tageskurs-Korrekturen in Topf 2 je Kategorie der Aufschlüsselung."""
-    totals = {}
-    for row in report['fx_correction_details']:
-        if row['topf'] != 'Topf2':
-            continue
-        category = row['assetCategory']
-        if category != 'STK':
-            label = TOPF2_CAT_LABELS.get(category, category)
-        elif row['isin'] in report['partnership_tax_items']:
-            label = PARTNERSHIP_TOPF2_LABEL
-        else:
-            label = 'Crypto/Commodity ETPs'
-        totals[label] = totals.get(label, 0.0) + row['delta_eur']
-    return totals
-
-
 def build_details(report, final, toggles):
     """Woraus Zeile 19 eines Kontos besteht und die Buchungen dahinter.
 
     Parameter wie bei ``build_bridge``. Rückgabe: ``items`` (Bezeichnung,
-    Ergebnis), ``end`` und ``bookings`` (Überschrift, Buchungen, Betrag laut
-    App, Hinweis) für Dividenden, Zinsen und Quellensteuer.
+    Gewinn, Verlust; Verlust None bei laufenden Erträgen), ``total`` (Gewinn,
+    Verlust), ``end``, ``stocks`` (Name des Aktienpostens), ``lines`` (Zeile in
+    der Zählung von 2025 und Betrag) und ``bookings`` (Überschrift, Buchungen,
+    Betrag laut App, Hinweis) für Dividenden, Zinsen und Quellensteuer.
     """
     kap_zeile = kap_zeilen(report['tax_year'])
-    categories = {label: values['gain'] + values['loss']
+    categories = {label: [values['gain'], values['loss']]
                   for label, values in report['topf2_by_category'].items()}
     if toggles['tageskurs']:
-        for label, amount in _daily_rates(report).items():
-            categories[label] = categories.get(label, 0.0) + amount
-    options = final['zufluss_shift'] + sum(
-        categories.pop(label, 0.0) for label in OPTION_CATEGORIES)
-    currency = categories.pop('Devisen', 0.0)
-    has_funds_as_stocks = (not toggles['invstg']
-                           and report['kap_inv']['etf_by_isin'])
+        for label, values in report['fx_corr_topf2_by_category'].items():
+            gain, loss = categories.get(label, (0.0, 0.0))
+            categories[label] = [gain + values['gain'], loss + values['loss']]
+    options = [categories.pop(label, (0.0, 0.0)) for label in OPTION_CATEGORIES]
+    # Dieselben Bausteine wie in build_final_values: Prämien des Vorjahres und
+    # die von der Prämie getrennten Zahlungen.
+    options_gain = (sum(gain for gain, _ in options) + final['zufluss_shift']
+                    + final['short_close_gross'])
+    options_loss = sum(loss for _, loss in options) - final['short_close_gross']
+    currency = categories.pop('Devisen', (0.0, 0.0))
+    stocks = ('Aktien und Fonds' if not toggles['invstg']
+              and report['kap_inv']['etf_by_isin'] else 'Aktien')
     items = [
-        ('Aktien und Fonds' if has_funds_as_stocks else 'Aktien', final['topf_1']),
-        (OPTION_ITEM, options),
-        *sorted(categories.items()),
-        ('Fremdwährung', currency),
-        ('Dividenden und Ausschüttungen', final['dividends']),
-        ('Zinsen', final['interest'])]
+        (stocks, final['stocks_gain'], final['stocks_loss']),
+        (OPTION_ITEM, options_gain, options_loss),
+        *((label, *categories[label]) for label in sorted(categories)),
+        ('Fremdwährung', *currency),
+        ('Dividenden und Ausschüttungen', final['dividends'], None),
+        ('Zinsen', final['interest'], None)]
     # Dieselben Buchungen, die build_final_values bei diesen Schaltern zählt.
     dividends, taxes = ['dividend'], ['foreign_tax', 'fund_tax']
     if not toggles['invstg']:
@@ -240,9 +230,16 @@ def build_details(report, final, toggles):
                                   '(Anlage KAP, Zeile 7)'))
         if kind in booked and kind not in dividends)
     return {
-        'items': [(label, round(amount, 2)) for label, amount in items
-                  if abs(amount) >= 0.005],
+        'items': [(label, round(gain, 2), None if loss is None else round(loss, 2))
+                  for label, gain, loss in items
+                  if abs(gain) >= 0.005 or abs(loss or 0) >= 0.005],
+        'total': (
+            round(final['stocks_gain'] + final['options_gain']
+                  + final['dividends'] + final['interest'], 2),
+            round(final['stocks_loss'] + final['options_loss'], 2)),
         'end': round(final['zeile_19'], 2),
+        'stocks': stocks,
+        'lines': {line: round(final[f'zeile_{line}'], 2) for line in (20, 22, 23)},
         'bookings': [
             (title, [row for row in report['income_bookings']
                      if row['kind'] in kinds], round(amount, 2), note)
@@ -270,12 +267,12 @@ def _row(label, amount, note='', css=''):
             f'<td class="num">{fmt_de(amount or 0.0)}</td></tr>')
 
 
-def _table(rows, rest, end, kap_zeile, heading='EUR'):
+def _table(rows, rest, end, kap_zeile):
     """Tabelle, die mit Zeile 19 endet und einen Rest offen ausweist."""
     if rest:
         rows = rows + [_row('Rundung' if is_explained(rest)
                             else 'Übrige Unterschiede', rest)]
-    return (f'<table><thead><tr><th>Posten</th><th class="num">{heading}</th></tr>'
+    return ('<table><thead><tr><th>Posten</th><th class="num">EUR</th></tr>'
             '</thead><tbody>' + ''.join(rows)
             + _row(f'Anlage KAP, Zeile {kap_zeile[19]}', end, css=' class="total"')
             + '</tbody></table>')
@@ -329,24 +326,55 @@ def _bookings(title, rows, amount, note=''):
                            ' class="total"') + '</tbody></table>')
 
 
+def _composition(details, kap_zeile):
+    """Tabelle der Posten in Zeile 19 mit Gewinn, Verlust und Ergebnis."""
+    def row(label, amounts, css=''):
+        return (f'<tr{css}><td>{escape(label)}</td>' + ''.join(
+            '<td class="num">' + ('' if amount is None else fmt_de(amount or 0.0))
+            + '</td>' for amount in amounts) + '</tr>')
+
+    items = [(label, (gain, loss, round(gain + (loss or 0.0), 2)))
+             for label, gain, loss in details['items']]
+    total = (*details['total'], details['end'])
+    rest = [round(end - sum(amounts[column] or 0.0 for _, amounts in items), 2)
+            for column, end in enumerate(total)]
+    if any(rest):
+        items.append(('Rundung' if all(map(is_explained, rest))
+                      else 'Übrige Unterschiede', rest))
+    lines = details['lines']
+    return (
+        '<table class="composition"><thead><tr><th>Posten</th>' + ''.join(
+            f'<th class="num">{heading} EUR</th>'
+            for heading in ('Gewinn', 'Verlust', 'Ergebnis'))
+        + '</tr></thead><tbody>' + ''.join(row(*item) for item in items)
+        + row(f'Anlage KAP, Zeile {kap_zeile[19]}', total, ' class="total"')
+        + '</tbody></table><p class="muted">'
+        + ' '.join(f'{text} (Zeile {kap_zeile[line]}): {fmt_de(lines[line] or 0.0)} EUR.'
+                   for text, line in ((f"Gewinne aus {details['stocks']}", 20),
+                                      (f"Verluste ohne {details['stocks']}", 22),
+                                      (f"Verluste aus {details['stocks']}", 23)))
+        + (' Ein Minus in der Spalte Gewinn ist ein Abzug, zum Beispiel gezahlte '
+           'Stückzinsen oder eine Prämie, die schon im Vorjahr zu versteuern war. '
+           f'Es gehört nicht in Zeile {kap_zeile[22]}.'
+           if any(gain < 0 for _, gain, _ in details['items']) else '')
+        + '</p>')
+
+
 def _details(details, kap_zeile):
     """Zusammensetzung der Zeile 19 und die Buchungen eines Kontos."""
-    items = details['items']
-    rest = round(details['end'] - sum(amount for _, amount in items), 2)
     return (f'<h3>Woraus Zeile {kap_zeile[19]} besteht</h3>'
-            + _table([_row(*item) for item in items], rest, details['end'],
-                     kap_zeile, 'Ergebnis EUR')
+            + _composition(details, kap_zeile)
             + ''.join(_bookings(*group) for group in details['bookings']))
 
 
-def _review(titles, kap_zeile):
+def _review(titles):
     """Kasten mit den offenen Prüffällen, leer ohne solche."""
     if not titles:
         return ''
     count = ('Ein offener Prüffall' if len(titles) == 1
              else f'{len(titles)} offene Prüffälle')
-    return (f'<div class="review"><strong>{count}</strong>: Zeile {kap_zeile[19]} kann sich '
-            'noch ändern. Einzelheiten stehen in der App im Bereich Prüffälle.<ul>'
+    return (f'<div class="review"><strong>{count}</strong>: Die Beträge können sich noch '
+            'ändern. Einzelheiten stehen in der App im Bereich Prüffälle.<ul>'
             + ''.join(f'<li>{escape(title)}</li>' for title in titles)
             + '</ul></div>')
 
@@ -389,7 +417,7 @@ def build_page(accounts, zeile_19, tax_year, created_at, review_titles=(),
         f'<title>{title}</title><style>{STYLE}</style></head><body><h1>{title}</h1>'
         f'<p class="muted">Erstellt: {escape(created_at)}</p>'
         + ''.join(f'<p><strong>{escape(remark)}</strong></p>' for remark in remarks)
-        + _review(review_titles, kap_zeile)
+        + _review(review_titles)
         + '<p>Der Kontoauszug von Interactive Brokers weist ein anderes Ergebnis '
         'aus als die Steuererklärung, weil er nicht nach deutschem Steuerrecht '
         'gerechnet ist. Ausgangspunkt ist die Gesamtzeile der Übersicht zur '

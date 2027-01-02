@@ -202,6 +202,9 @@ def test_no_invstg_gain_flips_to_loss_in_topf2():
     _assert_close(report["fx_correction_by_topf"]["Topf2"], -10.0, "Topf2 TK netto")
     _assert_close(report["fx_corr_gain_adj"]["Topf2"], 0.0, "Topf2 Gewinnkorrektur")
     _assert_close(report["fx_corr_loss_adj"]["Topf2"], -10.0, "Topf2 Verlustkorrektur")
+    adjusted = report["fx_corr_topf2_by_category"]
+    assert list(adjusted) == ["Crypto/Commodity ETPs"]
+    _assert_close(adjusted["Crypto/Commodity ETPs"]["loss"], -10.0, "je Kategorie")
     final_gain = report["options_gain_eur"] + report["fx_corr_gain_adj"]["Topf2"]
     final_loss = report["options_loss_eur"] + report["fx_corr_loss_adj"]["Topf2"]
     _assert_close(final_gain, 10.0, "Topf2 Stillhalter genau einmal")

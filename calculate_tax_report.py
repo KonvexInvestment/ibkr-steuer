@@ -11179,6 +11179,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     fx_corr_loss_adj = {
         'Topf1': 0.0, 'Topf2': 0.0, 'KAP-INV': 0.0,
     }
+    # Dieselben Anpassungen in Topf 2, je Kategorie wie topf2_by_category.
+    fx_corr_topf2_by_category = {}  # {label: {'gain': float, 'loss': float}}
     option_close_tageskurs = {}  # Gruppenschlüssel → siehe _short_closings
     closed_lots_path = os.path.join(ib_tax_dir, 'closed_lots.csv')
     if os.path.exists(closed_lots_path) or tbill_maturity_lots:
@@ -11308,6 +11310,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         # Schlüssel -> [Topf, Ergebnis vor Tageskurs, Tageskurs-Delta].
         _tageskurs_gross_groups = {}
         _tageskurs_partnership_groups = {}
+        _tageskurs_topf2_labels = {}
         # Gruppen mit übernommener Stillhalter-/TTAX-Korrektur
         # (_tageskurs_unlinked_lots_at_risk).
         _tageskurs_adjusted_groups = set()
@@ -11657,6 +11660,11 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
                 option_close_tageskurs[group_key] = (fx_close, group[2], 0.0)
             if is_partnership_lot and isin:
                 _tageskurs_partnership_groups[group_key] = isin
+            if topf == 'Topf2':
+                _tageskurs_topf2_labels[group_key] = (
+                    TOPF2_CAT_LABELS.get(category, category) if category != 'STK'
+                    else PARTNERSHIP_TOPF2_LABEL if is_partnership_lot
+                    else 'Crypto/Commodity ETPs')
             if (abs(pnl_stillhalter_adjustment_raw) > 1e-9
                     or abs(transfer_lot_adjustment_raw) > 1e-9
                     or abs(transaction_tax_eur) > 1e-9):
@@ -11668,6 +11676,11 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             )
             fx_corr_gain_adj[topf] += gross_adjustment['gain_adjustment']
             fx_corr_loss_adj[topf] += gross_adjustment['loss_adjustment']
+            if group_key in _tageskurs_topf2_labels:
+                adjusted = fx_corr_topf2_by_category.setdefault(
+                    _tageskurs_topf2_labels[group_key], {'gain': 0.0, 'loss': 0.0})
+                adjusted['gain'] += gross_adjustment['gain_adjustment']
+                adjusted['loss'] += gross_adjustment['loss_adjustment']
             if group_key in option_close_tageskurs:
                 option_close_tageskurs[group_key] = (
                     option_close_tageskurs[group_key][0], group_delta,
@@ -12059,6 +12072,7 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
         "fx_correction_details": fx_correction_details,
         "fx_corr_gain_adj": fx_corr_gain_adj,
         "fx_corr_loss_adj": fx_corr_loss_adj,
+        "fx_corr_topf2_by_category": fx_corr_topf2_by_category,
         # InvStG / Anlage KAP-INV
         "kap_inv": {
             "etf_gain_raw_eur": etf_invstg_gain,

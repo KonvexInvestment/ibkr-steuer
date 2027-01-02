@@ -315,6 +315,33 @@ def test_limited_partnership_tageskurs_delta_enters_topf2():
     assert item["excluded_from_automatic_tax_calculation"] is False
 
 
+def test_tageskurs_adjustment_is_kept_by_category():
+    """Jede Korrektur steht unter demselben Namen wie das Ergebnis selbst."""
+    def sale(category, symbol, isin="", cost="1000"):
+        return {
+            "assetCategory": category, "symbol": symbol, "isin": isin,
+            "subCategory": "ETF" if category == "STK" else "",
+            "currency": "USD", "quantity": "-10", "cost": cost,
+            "fifoPnlRealized": "100", "openDateTime": "2025-01-15 10:00:00",
+            "dateTime": "2025-12-15 10:00:00", "reportDate": "2025-12-15"}
+
+    rd = calculate_fixture(
+        closed_lots=[
+            sale("STK", "USO", USO_ISIN), sale("BILL", "B 11/25", cost="2000"),
+            sale("BOND", "T 4 2030", cost="3000"), sale("WAR", "WXYZ", cost="4000"),
+            sale("FOP", "ESZ5 P5000", cost="5000")],
+        conversion_rates=[
+            {"fromCurrency": "USD", "toCurrency": "EUR",
+             "reportDate": day, "rate": rate}
+            for day, rate in (("2025-01-15", "0.9"), ("2025-12-15", "1.0"))])
+    # Kurs steigt um 0,10: je 1.000 USD Anschaffungskosten 100 EUR mehr Gewinn.
+    assert {label: (round(values["gain"], 2), round(values["loss"], 2))
+            for label, values in rd["fx_corr_topf2_by_category"].items()} == {
+        "US-Personengesellschaften (LP/PTP)": (100.0, 0.0),
+        "T-Bills": (200.0, 0.0), "Anleihen": (300.0, 0.0),
+        "Optionsscheine": (400.0, 0.0), "Optionen": (500.0, 0.0)}
+
+
 def test_limited_partnership_prior_year_only_carried_holding_and_buy_only():
     # Nur historische Trades (nicht im Steuerjahr-Summary / SecuritiesInfo):
     # kein K-1-Hinweis im Folgejahr.

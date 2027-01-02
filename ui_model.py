@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 48  # XS2L als Aktienfonds.
+SCHEMA_VERSION = 49  # Tageskurs-Korrektur in Topf 2 je Kategorie.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 25  # Hinweise zum Eintragen: Pauschbetrag bei Zeile 5.
+VIEW_SCHEMA_VERSION = 26  # Gewinn und Verlust je Posten der Zeile 19.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
