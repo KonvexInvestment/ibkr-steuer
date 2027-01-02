@@ -7565,6 +7565,21 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
     if funds_gaps:
         print(f"WARNUNG: {len(funds_gaps)} Export(e) ohne Statement of Funds: "
               "Dividenden, Zinsen und Quellensteuer fehlen im Ergebnis.")
+    # Exporte ohne Trades, obwohl gehandelt wurde (extract_ibkr_data.trades_gap).
+    # Nur Beleg für den Prüffall 'trades_section_missing', kein Steuerwert.
+    trades_gaps = [
+        {
+            'account_id': row.get('accountId', ''),
+            'from_date': row.get('fromDate', ''),
+            'to_date': row.get('toDate', ''),
+            'bookings': int(row['bookings']),
+            'instruments': int(row['instruments']),
+        }
+        for row in load_csv(os.path.join(ib_tax_dir, 'trades_gaps.csv'))
+    ]
+    if trades_gaps:
+        print(f"WARNUNG: {len(trades_gaps)} Export(e) ohne Trades: "
+              "Ergebnisse und Stillhalterprämien können fehlen.")
     
     # 2. Build Exchange Rates (USD -> EUR) — only needed for USD-based accounts
     usd_to_eur_rates = {}
@@ -12113,6 +12128,8 @@ def calculate_tax(ib_tax_dir, tax_year=None, fx_csv_path=None, anlage_so_overrid
             "corporate_actions_coverage": corporate_actions_coverage,
             # Exporte ohne Statement of Funds (Notice funds_section_missing).
             "funds_gaps": funds_gaps,
+            # Exporte ohne Trades (Notice trades_section_missing).
+            "trades_gaps": trades_gaps,
             "fx_ledger": fx_ledger_audit,
             "unhandled_activity_codes": sorted(
                 unhandled_activity_codes.values(), key=lambda e: e['code']

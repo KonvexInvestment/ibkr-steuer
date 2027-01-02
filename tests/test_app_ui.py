@@ -91,8 +91,8 @@ def make_compact_xml():
     return make_xml(body=body, from_date="20250101", to_date="20251231")
 
 
-def make_csv_entry():
-    data = b"Dividenden,Data,Gesamt Dividenden in EUR,,,100.00\n"
+def make_csv_entry(more=""):
+    data = ("Dividenden,Data,Gesamt Dividenden in EUR,,,100.00\n" + more).encode()
     return {
         'name': 'ibkr_report.csv',
         'digest': ui_model.file_digest(data),
@@ -550,6 +550,24 @@ def test_csv_from_the_start_screen_can_be_removed():
     assert "Berechnung nicht möglich" in all_markdown(at)
     assert "ibkr_report.csv" in all_markdown(at)
     assert [b for b in at.button if b.key == "_ui_remove_csv"]
+
+
+def test_csv_is_compared_only_with_a_single_account():
+    """Der CSV-Bericht gehört zu einem Konto; gegen die Summe mehrerer Konten
+    wäre jeder Abgleich falsch."""
+    disabled = "nur bei genau einem Konto aktiv"
+    section = "Übersicht  zur realisierten und unrealisierten Performance,Data,"
+    stocks = (f"{section}Aktien,ABC,,70,0,0,0,70\n"
+              f"{section}Gesamt,,,70,0,0,0,70\n")
+    for accounts, compared in ((("U111",), True), (("U111", "U222"), False)):
+        at = run_app(make_dataset(
+            [(f"{a}.xml", make_xml(account=a)) for a in accounts],
+            csv=make_csv_entry(stocks)), nav='rechenwege')
+        assert_no_exception(at, f"CSV mit {len(accounts)} Konto/Konten")
+        totals = at.session_state['snapshot']['payload']['merged'][
+            'csv_category_totals']
+        assert bool(totals) == compared, (accounts, totals)
+        assert (disabled in all_markdown(at)) == (not compared)
 
 
 def test_failed_compute_commits_no_snapshot():

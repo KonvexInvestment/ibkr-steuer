@@ -722,6 +722,9 @@ def full_trigger_report():
                  'cash_report': 'complete', 'dividends': 1200.5,
                  'interest': 30.0, 'withholding_tax': -150.0,
                  'transaction_tax': 0.0, 'cfd_charges': 0.0}],
+            'trades_gaps': [
+                {'account_id': 'U2', 'from_date': '2025-01-01',
+                 'to_date': '2025-12-31', 'bookings': 3, 'instruments': 1}],
             'fx_rate_parse_failures': {'funds': 1, 'trades': 0},
             'occ_rename_matches': [{'sell_symbol': 'MMM', 'sell_date': 'x',
                                     'close_symbol': 'MMM1', 'close_date': 'y',
@@ -804,7 +807,7 @@ NOTICE_REGISTRY = {
     'closing_execution_unlinked', 'corporate_actions_missing',
     'fx_ledger_computed', 'fx_ledger_opening_estimated', 'fx_ledger_gap',
     'fx_ledger_no_interest',
-    'funds_section_missing', 'tageskurs_kaufkurs_ersatz',
+    'funds_section_missing', 'trades_section_missing', 'tageskurs_kaufkurs_ersatz',
     'tageskurs_kaufkurs_ezb', 'prior_assignment_suspected', 'prior_year_withholding', 'withholding_refund_surplus',
     'withholding_year_unresolved', 'interest_withholding',
     'option_transfers', 'option_transfer_source_missing',
