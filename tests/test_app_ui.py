@@ -469,6 +469,89 @@ def test_dataset_switch_resets_domain_state_and_nav():
         "Domain-State darf nicht auf den neuen Datensatz durchsickern"
 
 
+def test_added_xml_keeps_the_inputs():
+    """Eine nachgereichte XML darf Schalter und Zuordnungen nicht still auf
+    Standard setzen."""
+    isin = 'XX0000000001'
+    dataset = make_dataset([("2025.xml", make_xml())])
+    at = run_app(dataset, nav='kap_inv')
+    old = dataset['dataset_id'][:12]
+    at.selectbox(key=f"_ui_etf_cls_{old}_{isin}").select("Mischfonds (15% TFS)")
+    at.checkbox(key=f"_ui_etf_conf_{old}_{isin}").check()
+    at.checkbox(key=f"_ui_tg_dba_beta_{old}").check()
+    at.run()
+    before = at.session_state['domain'][dataset['dataset_id']]
+    assert before['etf_overrides'] == {isin: 0.15}
+    assert before['toggles']['dba_beta'] is True
+    # Auswahl per Position und eingetippter Betrag der Steuervorschau
+    before['preview'] = {'groups': [0], 'legs': [1], 'allowance': 500.0}
+
+    # Zwei XMLs und eine CSV, bevor die Seite neu aufgebaut wird: So kommen
+    # sie an, wenn der Nutzer sie während einer Berechnung auswählt.
+    added = at.session_state['dataset']
+    for year in (2024, 2023):
+        prior = make_dataset([(f"{year}.xml", make_xml(
+            body="", from_date=f"{year}-01-01", to_date=f"{year}-12-31"))])
+        added = ui_model.append_xml_uploads(added, prior['files'])
+    csv_entry = make_csv_entry()
+    at.session_state['dataset'] = ui_model.update_upload_dataset(
+        added, csv_entry=csv_entry)
+    at.run()
+    assert_no_exception(at, "XML hinzugefügt")
+    new_id = at.session_state['dataset']['dataset_id']
+    assert new_id != dataset['dataset_id']
+    after = at.session_state['domain'][new_id]
+    assert after['toggles'] == before['toggles']
+    assert after['etf_overrides'] == before['etf_overrides']
+    assert after['preview'] == {'allowance': 500.0}, \
+        "Positionen können nach dem Hinzufügen andere Optionen meinen"
+    # Anzeige und Rechnung folgen den übernommenen Eingaben.
+    assert at.selectbox(key=f"_ui_etf_cls_{new_id[:12]}_{isin}").value == "Mischfonds (15% TFS)"
+    assert at.checkbox(key=f"_ui_etf_conf_{new_id[:12]}_{isin}").value is True
+    assert at.checkbox(key=f"_ui_tg_dba_beta_{new_id[:12]}").value is True
+    assert at.session_state['snapshot']['input_key'] == ui_model.build_input_key(
+        new_id, csv_entry['digest'], True, True, [])
+
+    # Eine Änderung danach gehört nur zum neuen Datensatz.
+    at.checkbox(key=f"_ui_etf_conf_{new_id[:12]}_{isin}").uncheck()
+    at.run()
+    assert at.session_state['domain'][new_id]['etf_overrides'] == {}
+    assert before['etf_overrides'] == {isin: 0.15}
+
+    # Alle Daten entfernen bleibt ein vollständiger Neustart.
+    at.button(key="_ui_reset_all").click()
+    at.run()
+    at.session_state['dataset'] = dataset
+    at.run()
+    fresh = at.session_state['domain'][dataset['dataset_id']]
+    assert fresh['toggles'] == ui_model.default_toggles()
+    assert fresh['etf_overrides'] == {}
+
+
+def test_csv_from_the_start_screen_can_be_removed():
+    dataset = make_dataset([("2025.xml", make_xml())], csv=make_csv_entry())
+    at = run_app(dataset)
+    dba_key = f"_ui_tg_dba_beta_{dataset['dataset_id'][:12]}"
+    at.checkbox(key=dba_key).check()
+    at.run()
+    assert "2025.xml, ibkr_report.csv" in all_markdown(at)
+    at.button(key="_ui_remove_csv").click()
+    at.run()
+    assert_no_exception(at, "CSV entfernt")
+    assert at.session_state['dataset']['csv'] is None
+    assert at.session_state['dataset']['files'] == dataset['files']
+    assert at.checkbox(key=dba_key).value is True
+    assert "ibkr_report.csv" not in all_markdown(at)
+    assert not [b for b in at.button if b.key == "_ui_remove_csv"]
+
+    # Ohne Bericht gibt es keine Datenkarte; der Name steht trotzdem da.
+    at = run_app(make_dataset(
+        [("kaputt.xml", "<FlexQueryResponse><Flex")], csv=make_csv_entry()))
+    assert "Berechnung nicht möglich" in all_markdown(at)
+    assert "ibkr_report.csv" in all_markdown(at)
+    assert [b for b in at.button if b.key == "_ui_remove_csv"]
+
+
 def test_failed_compute_commits_no_snapshot():
     dataset = make_dataset([("kaputt.xml", "<FlexQueryResponse><Flex")])
     at = run_app(dataset)

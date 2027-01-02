@@ -212,6 +212,7 @@ def test_append_xml_uploads_preserves_existing_dataset_and_csv():
         'steuerjahr.xml', 'vorjahr.xml']
     assert appended['csv'] == csv_entry
     assert appended['dataset_id'] != existing['dataset_id']
+    assert appended['extends_dataset_ids'] == [existing['dataset_id']]
     assert existing == before, "Der vorhandene Upload-Snapshot wurde mutiert"
 
     # Ein noch gemounteter Sidebar-Eintrag darf weder dupliziert noch als
@@ -220,6 +221,24 @@ def test_append_xml_uploads_preserves_existing_dataset_and_csv():
     assert repeated['files'] == appended['files']
     assert repeated['dataset_id'] == appended['dataset_id']
     assert repeated['dropped_duplicates'] == []
+    assert repeated['extends_dataset_ids'] == [existing['dataset_id']]
+
+
+def test_carry_over_inputs_drops_only_positions():
+    domain = {
+        'toggles': dict(ui_model.default_toggles(), tageskurs=False),
+        'etf_overrides': {'XX0000000001': 0.3},
+        'anlage_so_overrides': ['XX0000000002'],
+        'no_invstg_overrides': ['XX0000000003'],
+        'preview': {'groups': [0], 'legs': [1], 'allowance': 500.0,
+                    'stock_loss': 20.0, 'other_loss': 30.0},
+    }
+    before = copy.deepcopy(domain)
+    carried = ui_model.carry_over_inputs(domain)
+    assert carried == dict(before, preview={
+        'allowance': 500.0, 'stock_loss': 20.0, 'other_loss': 30.0})
+    carried['no_invstg_overrides'].clear()
+    assert domain == before, "Die Eingaben des alten Datensatzes bleiben stehen"
 
 
 # ── Cache-Protokoll ──────────────────────────────────────────────────────────
