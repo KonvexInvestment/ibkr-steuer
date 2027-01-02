@@ -26,7 +26,7 @@ python calculate_tax_report.py /tmp/ibkr_extract
 
 ## Rules
 
-- **One arithmetic for displayed values.** Changes to toggles or final values belong in `ui_model.build_final_values`; the GUI, the exports and `run_tests.py` read its result, including Zeile 41 and all fund values. It adjusts six components and derives every form line from them. A second calculation in `app.py` drifts as soon as a toggle is switched, and the raw report ignores the InvStG toggle (`etf_wht_eur` still contains the part that cannot be credited).
+- **One arithmetic for displayed values.** Changes to toggles or final values belong in `ui_model.build_final_values`; the GUI, the exports and `run_tests.py` read its result, including Zeile 41 (numbering of 2025) and all fund values. It adjusts six components and derives every form line from them. A second calculation in `app.py` drifts as soon as a toggle is switched, and the raw report ignores the InvStG toggle (`etf_wht_eur` still contains the part that cannot be credited).
 - **A new adjustment to `zeile_19` needs its own item in `statement_bridge.build_bridge`** and a case in `SCENARIOS` of `tests/test_statement_bridge.py`. Otherwise the bridge shows it as „Übrige Unterschiede“ and the app warns the user.
 - **Tests of the view model start from a complete report** (`make_report` in `tests/test_ui_model.py`, built by `calculate_tax`). `ui_model.py` reads fields directly; a default for a missing field would hide the gap from the user.
 - **Doubt becomes a review item.** A category, booking code or assignment that cannot be proven is shown to the user (`stillhalter_corrections_dropped`, `register_unhandled_activity_code`, `register_unrouted_category`, notices in `ui_model.collect_notices`), never dropped or booked into the nearest pool. Users cannot check what they do not see.
@@ -37,6 +37,7 @@ python calculate_tax_report.py /tmp/ibkr_extract
 - **Stay compatible with Pyodide:** modules mounted in `index.html` use pure Python plus numpy, pandas and openpyxl, and a new production module must be added to that mount list (`tests/test_repo_rules.py` checks it). Local Python is 3.9.
 - **IBKR fields:** read numbers with `safe_float`, because non-execution rows carry empty strings. Pass IBKR text through `html.escape` before it reaches a block with `unsafe_allow_html=True`.
 - **Identical rows are not duplicates.** Fills without a `tradeID` can match in time, quantity and price and still be separate fills.
+- **Line numbers of Anlage KAP depend on the tax year.** The 2026 form is renumbered (19 became 16, and 19 is now the line for stock losses). Texts take the number from `kap_zeilen(tax_year)` in `calculate_tax_report.py`; fields such as `zeile_19`, the code comments and the docs keep the numbering of 2025 (`tests/test_kap_lines.py`, `tests/test_repo_rules.py`).
 - **UI and report texts** are German, precise for option traders, without code internals and without em dashes. Cite a legal source only if it covers the case; mark interpretations as such.
 
 ## Tests

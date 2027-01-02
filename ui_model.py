@@ -33,7 +33,7 @@ import tax_preview
 # then recomputed instead of rendered.
 SCHEMA_VERSION = 44  # Dividenden, Zinsen und Quellensteuer einzeln.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 21  # Zusammensetzung der Zeile 19 im Export.
+VIEW_SCHEMA_VERSION = 22  # Zeilennummern der Anlage KAP je Steuerjahr.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -664,7 +664,7 @@ def _zufluss_off_notice(report, ctx):
     )
 
 
-def _prior_openings_notice(openings, ctx):
+def _prior_openings_notice(openings, ctx, kap_zeile):
     """Prüffall: Vorjahres-Shorts nur über die Closed Lots belegt.
 
     Zuordnung und Prämie in Handelswährung sind belegt. Offen bleibt, ob die
@@ -711,9 +711,9 @@ def _prior_openings_notice(openings, ctx):
             + (date(days[0]) if len(days) == 1
                else f"{date(days[0])} bis {date(days[-1])}")
             + "), der EUR-Betrag ihrer Prämien ist also geschätzt. "
-            + ("Das wirkt auf Zeile 19." if any(map(affects_line_19, guessed)) else
-               "Auf Zeile 19 wirkt dieser Kurs bei den gewählten Einstellungen "
-               "nicht" + (", auf Zeile 22 kann er sich leicht auswirken."
+            + (f"Das wirkt auf Zeile {kap_zeile[19]}." if any(map(affects_line_19, guessed)) else
+               f"Auf Zeile {kap_zeile[19]} wirkt dieser Kurs bei den gewählten Einstellungen "
+               "nicht" + (f", auf Zeile {kap_zeile[22]} kann er sich leicht auswirken."
                           if zufluss_on else ".")))
     elif any(o['fx_source'] == 'ecb' for o in openings):
         body += (" USD-Prämien sind zum EZB-Referenzkurs des Verkaufstags "
@@ -850,7 +850,7 @@ def _option_transfer_notices(report, audit):
     return notices
 
 
-def _transferred_assignment_notice(audit):
+def _transferred_assignment_notice(audit, kap_zeile):
     """Prüffall: verkaufte Aktien aus der Put-Andienung eines anderen Kontos.
 
     Nur gemeldet, nicht korrigiert (calculate_tax_report.
@@ -891,7 +891,8 @@ def _transferred_assignment_notice(audit):
         "die Andienung mit dem Verkauf abgleichen und das Ergebnis "
         "gegebenenfalls um die Prämie in EUR mindern: mit Tageskurs-Methode zum "
         "Kurs des Andienungstags, sonst zum Kurs des Verkaufs. Bei Aktien "
-        "betrifft das Zeile 19 und Zeile 20 oder 23, bei Fonds die "
+        f"betrifft das Zeile {kap_zeile[19]} und Zeile {kap_zeile[20]} oder "
+        f"{kap_zeile[23]}, bei Fonds die "
         "Veräußerungswerte der Anlage KAP-INV vor Teilfreistellung.",
         'prueffaelle', len(sales), sales,
     )
@@ -902,10 +903,12 @@ def fx_review_note(report):
     issues = report.get('fx_unresolved') or []
     if not issues:
         return ''
+    kap_zeile = calculate_tax_report.kap_zeilen(report.get('tax_year'))
     parts = [
         "Vorläufige Teilberechnung – FX ungeklärt. Die übrigen Bereiche wurden "
         "berechnet. Die gesamte FX-Sektion der unten genannten Konten ist "
-        "nicht in den Summen enthalten. Topf 2, Zeile 19 und Zeile 22 sind "
+        f"nicht in den Summen enthalten. Topf 2, Zeile {kap_zeile[19]} und "
+        f"Zeile {kap_zeile[22]} sind "
         "deshalb vorläufig: Vor Übernahme in die Steuererklärung muss das "
         "fehlende FX-Ergebnis gesondert ermittelt und berücksichtigt werden. "
         "Nicht ermittelt bedeutet nicht null. Es kann ein Gewinn oder Verlust "
@@ -1055,7 +1058,7 @@ _FUNDS_GAP_LABELS = (
 )
 
 
-def _funds_section_notice(gaps):
+def _funds_section_notice(gaps, kap_zeile):
     """Prüffall: Exporte ohne Statement of Funds, mit den Summen als Beleg."""
     date = calculate_tax_report.format_german_date
     exports = []
@@ -1077,9 +1080,12 @@ def _funds_section_notice(gaps):
         "Dem Export fehlen die Kontobewegungen (Sektion Statement of Funds). "
         "Nur dort stehen Dividenden, Zinsen, Quellensteuer und "
         "Transaktionssteuern einzeln, deshalb sind sie im Ergebnis nicht "
-        "enthalten. Unvollständig sind die Zeilen 19 und 41, bei Fonds die "
-        "Anlage KAP-INV und bei deutschen Dividenden die Zeilen 7, 37 und 38"
-        + (", durch fehlende Transaktionssteuern auch die Zeilen 20, 22 und 23"
+        f"enthalten. Unvollständig sind die Zeilen {kap_zeile[19]} und "
+        f"{kap_zeile[41]}, bei Fonds die "
+        "Anlage KAP-INV und bei deutschen Dividenden die Zeilen 7, "
+        f"{kap_zeile[37]} und {kap_zeile[38]}"
+        + (", durch fehlende Transaktionssteuern auch die Zeilen "
+           f"{kap_zeile[20]}, {kap_zeile[22]} und {kap_zeile[23]}"
            if trade_lines else "")
         + f". Betroffen: {'; '.join(exports)}. Diese Angaben dienen nur als "
         "Beleg und sind nicht verrechnet. Lösung: in der Flex Query die "
@@ -1117,6 +1123,7 @@ def collect_notices(report, context=None):
     """
     ctx = context or {}
     audit = report.get('audit', {}) or {}
+    kap_zeile = calculate_tax_report.kap_zeilen(report.get('tax_year'))
     notices = []
     fx_note = fx_review_note(report)
     if fx_note:
@@ -1127,7 +1134,7 @@ def collect_notices(report, context=None):
         ))
     notices.extend(_fx_ledger_notices(audit.get('fx_ledger') or []))
     if audit.get('funds_gaps'):
-        notices.append(_funds_section_notice(audit['funds_gaps']))
+        notices.append(_funds_section_notice(audit['funds_gaps'], kap_zeile))
 
     unmatched = audit.get('stillhalter_unmatched', []) or []
     cy_unmatched = [u for u in unmatched if u.get('type') != 'cross_year']
@@ -1182,7 +1189,7 @@ def collect_notices(report, context=None):
 
     if audit.get('prior_openings_from_lots'):
         notices.append(_prior_openings_notice(
-            audit['prior_openings_from_lots'], ctx))
+            audit['prior_openings_from_lots'], ctx, kap_zeile))
 
     zufluss_off = _zufluss_off_notice(report, ctx)
     if zufluss_off:
@@ -1190,7 +1197,7 @@ def collect_notices(report, context=None):
 
     notices.extend(_option_transfer_notices(report, audit))
 
-    transferred_assignments = _transferred_assignment_notice(audit)
+    transferred_assignments = _transferred_assignment_notice(audit, kap_zeile)
     if transferred_assignments:
         notices.append(transferred_assignments)
 
@@ -1209,8 +1216,10 @@ def collect_notices(report, context=None):
             "Closed Lots noch aus den Beträgen der Ausführung belegen; das "
             "Tool behandelt den Verkauf als reine Schließung. War der Short "
             "zum Jahresende noch offen, fehlt seine Prämie deshalb im Zufluss "
-            "des Verkaufsjahres (Zeile 19). Bitte die Ausführung in der IBKR-Abrechnung prüfen "
-            "und die Prämie gegebenenfalls nachtragen.",
+            # Ohne Nummer: Das Verkaufsjahr kann vor dem Steuerjahr liegen.
+            "des Verkaufsjahres (ausländische Kapitalerträge der Anlage KAP). "
+            "Bitte die Ausführung in der IBKR-Abrechnung prüfen und die Prämie "
+            "gegebenenfalls nachtragen.",
             'prueffaelle', len(close_open), close_open,
         ))
 
@@ -1265,7 +1274,7 @@ def collect_notices(report, context=None):
                 "Fondsverkäufen zuordnen: Die Prämie bleibt im "
                 "Veräußerungsergebnis enthalten und wird zusätzlich als "
                 "Stillhalterprämie versteuert. Betroffen sind bis zu "
-                f"{fmt_de(put_nosell)} EUR Prämie; Zeilen 19 bis 23 "
+                f"{fmt_de(put_nosell)} EUR Prämie; Zeilen {kap_zeile[19]} bis {kap_zeile[23]} "
                 "und KAP-INV sind nicht belastbar."
             )
         body += (
@@ -1294,7 +1303,8 @@ def collect_notices(report, context=None):
             "Ausführung zuordnen: Der Export enthält keine Transaction ID, "
             "und mehrere Ausführungen derselben Sekunde schließen dasselbe "
             "Wertpapier. Die Tageskurs-Korrektur stimmt im Saldo, ihre "
-            "Aufteilung auf Gewinne und Verluste (Zeilen 20, 22 und 23) "
+            f"Aufteilung auf Gewinne und Verluste (Zeilen {kap_zeile[20]}, "
+            f"{kap_zeile[22]} und {kap_zeile[23]}) "
             "kann abweichen. Lösung: in der Flex Query unter Trades das Feld "
             "Transaction ID auswählen und neu exportieren.",
             'prueffaelle', unlinked_lots, [dict(lot_coverage)],
@@ -1450,7 +1460,7 @@ def collect_notices(report, context=None):
             f"Wertpapier und Ausschüttungsjahr: {listed}). Angerechnet wird "
             "die Quellensteuer je Kapitalertrag; die Korrekturen gehören "
             "deshalb zur Anrechnung im Jahr der Ausschüttung und sind nicht "
-            "in Zeile 41 dieses Jahres enthalten. Eine Erstattung mindert "
+            f"in Zeile {kap_zeile[41]} dieses Jahres enthalten. Eine Erstattung mindert "
             "die dort angerechnete Quellensteuer, bei Fonds nach "
             "Teilfreistellung. Die Beträge sind zum Kurs am Buchungstag "
             "umgerechnet. Ob der Bescheid jenes Jahres geändert werden muss, "
@@ -1475,7 +1485,7 @@ def collect_notices(report, context=None):
             f"IBKR hat auf Guthabenzinsen {fmt_de(withheld)} EUR Quellensteuer "
             f"einbehalten{cancelled_text}. IBKR Ireland behält 20 % ein, nach Art. 11 "
             "DBA-Irland darf aber nur Deutschland diese Zinsen besteuern. "
-            "Die Steuer ist deshalb nicht in Zeile 41 enthalten (§ 32d Abs. 5 "
+            f"Die Steuer ist deshalb nicht in Zeile {kap_zeile[41]} enthalten (§ 32d Abs. 5 "
             "EStG). Sie lässt sich nur in Irland erstatten oder dort vorab "
             "vermeiden (Befreiungsantrag für Gebietsfremde).",
             'prueffaelle', len(interest_wht), interest_wht,
@@ -1528,22 +1538,22 @@ def collect_notices(report, context=None):
             )
             credit_sentence = (
                 f"{len(credited_items)} Buchung(en) (netto {fmt_de(credited_net, signed=True)} EUR) "
-                "sind in Zeile 41 dieses Jahres verrechnet, bei Fonds im "
+                f"sind in Zeile {kap_zeile[41]} dieses Jahres verrechnet, bei Fonds im "
                 "Standardmodus nach Teilfreistellung. "
                 f"{len(uncredited_lp_items)} Buchung(en) auf "
                 f"US-Personengesellschaften (netto {fmt_de(uncredited_net, signed=True)} EUR) "
-                "wurden wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile 41 "
+                f"wurden wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile {kap_zeile[41]} "
                 "angerechnet."
             )
         elif uncredited_lp_items:
             credit_sentence = (
                 "Die Buchungen betreffen US-Personengesellschaften und wurden "
-                "wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile 41 "
+                f"wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile {kap_zeile[41]} "
                 "angerechnet."
             )
         else:
             credit_sentence = (
-                "Die Buchungen sind in Zeile 41 dieses Jahres verrechnet, bei "
+                f"Die Buchungen sind in Zeile {kap_zeile[41]} dieses Jahres verrechnet, bei "
                 "Fonds im Standardmodus nach Teilfreistellung."
             )
         notices.append(_notice(
@@ -1585,7 +1595,7 @@ def collect_notices(report, context=None):
             "Im Steuerjahr wurde mehr ausländische Quellensteuer erstattet "
             f"als einbehalten ({'; '.join(parts)}). Der Überhang mindert "
             "die Anrechnung anderer Erträge"
-            + (f"; Zeile 41 wäre mit {fmt_de(line_41)} EUR negativ und so "
+            + (f"; Zeile {kap_zeile[41]} wäre mit {fmt_de(line_41)} EUR negativ und so "
                "nicht eintragbar" if line_41 < -0.005 else '')
             + ". Vermutlich gehört die Erstattung zu einer Ausschüttung, "
             "die nicht in diesem Export enthalten ist: aus einem früheren "
@@ -1699,7 +1709,7 @@ def collect_notices(report, context=None):
         )
         wht_hint = (
             " Beobachtete US-Quellensteuer wurde wegen § 32d Abs. 5 EStG / "
-            "US-PTP-Einbehalt nicht automatisch auf Zeile 41 angerechnet "
+            f"US-PTP-Einbehalt nicht automatisch auf Zeile {kap_zeile[41]} angerechnet "
             "(bitte manuell prüfen)."
             if has_wht else ""
         )
@@ -1712,7 +1722,7 @@ def collect_notices(report, context=None):
             "rechnet die realisierten IBKR-Werte vollständig ein. Streng nach "
             "deutschem Recht kann eine Jahresallokation (Schedule K-1/K-3, "
             "z. B. über taxpackagesupport.com) erforderlich sein. "
-            "Einzelbeträge inkl. Verlustanteil (Z. 22) stehen im Bereich "
+            f"Einzelbeträge inkl. Verlustanteil (Z. {kap_zeile[22]}) stehen im Bereich "
             f"Prüffälle sowie im Export.{wht_hint}",
             'prueffaelle', len(partnership), sorted(partnership.items()),
         ))
@@ -1739,7 +1749,8 @@ def collect_notices(report, context=None):
             "Produktkatalog. Sie passt für ETCs und ETNs, die als "
             "Schuldverschreibung ausgegeben sind und nicht physisch gedeckt "
             "sind oder keinen Lieferanspruch verbriefen: Ergebnis in Zeile "
-            "19, darin enthaltene Verluste zusätzlich in Zeile 22, keine "
+            f"{kap_zeile[19]}, darin enthaltene Verluste zusätzlich in Zeile "
+            f"{kap_zeile[22]}, keine "
             "Teilfreistellung. Bitte anhand der Emissionsbedingungen prüfen. "
             "Nicht gedacht für Fonds (Anlage KAP-INV), für US-"
             "Personengesellschaften (LP) und für ETCs, deren Emittent das "
@@ -1851,7 +1862,8 @@ def collect_notices(report, context=None):
         # Die Näherung rechnet aus den Kontobewegungen; ohne sie gibt es
         # kein Währungsergebnis.
         fx_effect = (
-            "FX-Gewinne/-Verluste fehlen ganz in den Zeilen 19 und 22, weil "
+            f"FX-Gewinne/-Verluste fehlen ganz in den Zeilen {kap_zeile[19]} "
+            f"und {kap_zeile[22]}, weil "
             "auch die Kontobewegungen für eine Näherung fehlen."
             if fx_source == 'none' and audit.get('funds_gaps')
             else "FX-Gewinne/-Verluste werden nur approximiert.")

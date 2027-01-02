@@ -20,7 +20,7 @@ Automatische Berechnung von Anlage KAP, KAP-INV und SO aus Interactive Brokers F
 - **Plausibilitätscheck** gegen IBKRs eigene Summen, optional zusätzlich gegen den IBKR-Standardbericht als CSV. Dieser Abgleich ist nur bei einem einzelnen Konto verfügbar
 - Optionen, Futures, T-Bills, Anleihen, Optionsscheine, CFDs, Dividenden, Zinsen, Stückzinsen, PIL
 - Export als Textreport und als Excel-Steuerreport mit allen Detailpositionen
-- Überleitung als HTML-Seite: vom realisierten Ergebnis des IBKR-Kontoauszugs Posten für Posten zu Zeile 19 (Basiswährung EUR), dazu ihre Zusammensetzung und die einzelnen Dividenden, Zinsen und Quellensteuern
+- Überleitung als HTML-Seite: vom realisierten Ergebnis des IBKR-Kontoauszugs Posten für Posten zu Zeile 19 der Anlage KAP (2026: Zeile 16; Basiswährung EUR), dazu ihre Zusammensetzung und die einzelnen Dividenden, Zinsen und Quellensteuern
 - Berechnungsschritte und steuerliche Regeln direkt in der App dokumentiert
 
 ## So funktioniert es
@@ -113,7 +113,7 @@ python run_tests.py test_cross_year_series test_asset_category_routing
 - §23 Abs. 1 Nr. 2 EStG: private Veräußerungsgeschäfte (Anlage SO)
 - BMF-Schreiben vom 14.05.2025: Einzelfragen zur Abgeltungsteuer (Rn. 25-35 Stillhalter, Rn. 118-123 Verlustverrechnung, Rn. 131 Fremdwährungsguthaben, Rn. 148 anrechenbare ausländische Steuer)
 - Jahressteuergesetz 2024: Abschaffung des 20.000 Euro Caps für Verluste aus Termingeschäften
-- Zeilennummern beziehen sich auf Anlage KAP und KAP-INV 2025
+- Die Zeilennummern der Anlage KAP folgen dem Vordruck des Steuerjahres (2026 neu nummeriert), für Jahre vor 2025 stehen die Nummern von 2025. Die Anlage KAP-INV hat 2025 und 2026 dieselben Zeilen
 
 ## Haftungsausschluss
 

@@ -4,7 +4,9 @@ Reference for contributors and coding agents: how the individual areas work, why
 
 ## User interface (`app.py`)
 
-`app.py` is the Streamlit UI: upload snapshot → per-account compute snapshot → view model → exactly one active page renderer (sidebar navigation with areas for overview, Anlage KAP, KAP-INV, SO, review items, methodology, and export). Duplicate file uploads are dropped, and overlapping report periods for the same account are rejected before any computation runs. Every selected XML must contain exactly one `FlexStatement`; foreign XMLs and bundled multi-account statements fail closed. Sidebar uploads add files to the existing dataset instead of replacing it.
+`app.py` is the Streamlit UI: upload snapshot → per-account compute snapshot → view model → exactly one active page renderer (sidebar navigation with areas for overview, Anlage KAP, KAP-INV, SO, review items, methodology, and export). Duplicate file uploads are dropped, and overlapping report periods for the same account are rejected before any computation runs. Every selected XML must contain exactly one `FlexStatement`; foreign XMLs and bundled multi-account statements fail closed. Sidebar uploads add files to the existing dataset instead of replacing it; the entries of the user stay, except for the groups and legs chosen in the preview.
+
+The form lines in this document follow the numbering of 2025. The app shows the numbers of the tax year: every text takes them from `kap_zeilen(tax_year)`, because the 2026 form of Anlage KAP is renumbered. Regression: `tests/test_kap_lines.py` (every page and export for 2025 and 2026), `tests/test_repo_rules.py` (no fixed number in a text).
 
 A round sun/moon button in the top right switches between the dark default and a light colour scheme for the session; its label, icon and tooltip stay constant (stlite's Streamlit 1.45 derives the widget ID from them, so changing them would drop keyboard focus) and the visible sun/moon glyph comes from CSS (`_design_toggle_glyph_css`).
 
