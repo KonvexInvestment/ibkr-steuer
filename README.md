@@ -36,6 +36,8 @@ Video-Anleitung (3:44) zu den Schritten 1 bis 3 im IBKR-Kundenportal: [XML-Datei
 
 Das Steuerjahr wird aus dem Berichtszeitraum der XML automatisch erkannt. Für genauere Ergebnisse können zusätzlich Vorjahres-XMLs hochgeladen werden: sie liefern das Stillhalter-Matching über den Jahreswechsel und eine vollständigere Lot-Historie für die FX-Berechnung. Fehlen sie, ordnet der Rechner die Prämie eines Vorjahres-Shorts, der im Steuerjahr zurückgekauft wurde, verfallen ist oder angedient wurde, über die Closed Lots dem Verkaufsjahr zu und meldet das als Prüffall. Aktien und Fondsanteile aus Andienungen früherer Jahre brauchen weiterhin die Vorjahres-XMLs, sonst steckt die Optionsprämie noch im Ergebnis; einen Verdacht meldet der Rechner als Prüffall. Fehlt der Kurs des Kauftags, nimmt er für USD den EZB-Referenzkurs (enthalten für 2024 und 2025), sonst einen Ersatzkurs mit Prüffall.
 
+Schalter und selbst zugeordnete Fondsarten gelten, bis die Seite geschlossen wird. Für das nächste Mal lassen sie sich in der Seitenleiste unter **Einstellungen** als Textdatei herunterladen und wieder laden. Die Datei enthält nur die Schalter und die zugeordneten Wertpapiere mit ISIN und Fondsart, keine Kontodaten und keine Beträge.
+
 Die technischen XML-Felder sind grundsätzlich unabhängig von der Portalsprache. Am besten getestet ist derzeit eine englische Flex Query; einzelne von IBKR gelieferte Beschreibungstexte können sprachabhängig sein.
 
 ## Steuervorschau und Jahreswechsel

@@ -33,6 +33,7 @@ from streamlit import config as _st_config
 
 import extract_ibkr_data
 import calculate_tax_report
+import settings_file
 import statement_bridge
 import tax_preview
 import ui_model
@@ -1626,6 +1627,7 @@ def _domain(dataset):
             'etf_overrides': {},
             'anlage_so_overrides': [],
             'no_invstg_overrides': [],
+            'other_products': {},
         }
     return domains[dataset_id]
 
@@ -1738,6 +1740,50 @@ if not _dataset_files:
 
 _dataset_id = _dataset.get('dataset_id', '')
 _dom = _domain(_dataset)
+# Nach dem Laden einer Einstellungsdatei bauen sich die Eingaben neu auf.
+_input_scope = _dataset_id[:12] + (
+    f"_{_dom['settings_epoch']}" if _dom.get('settings_epoch') else '')
+
+# ── Einstellungen als Datei ──────────────────────────────────────────────────
+
+def _load_settings(widget_key):
+    upload = st.session_state.get(widget_key)
+    if upload is not None:
+        settings_file.load_into(_dom, upload)
+
+
+def _settings_lines_html(title, lines):
+    return ('<div class="data-card-files" style="margin-bottom:.5rem;">'
+            + '<br>'.join([f'<b>{esc(title)}</b>', *(esc(line) for line in lines)])
+            + '</div>')
+
+
+def _render_settings_file():
+    """Steht vor der Berechnung: Scheitert sie, lassen sich die Einstellungen
+    trotzdem noch sichern."""
+    message = _dom.get('settings_message') or {}
+    if message.get('error'):
+        st.markdown(notice_html({
+            'class': 'fehler', 'title': 'Einstellungen nicht geladen',
+            'body': message['error'], 'target': None,
+        }), unsafe_allow_html=True)
+    elif message:
+        st.markdown(_settings_lines_html('Geladen', [message['loaded']]),
+                    unsafe_allow_html=True)
+    st.download_button(
+        "Einstellungen herunterladen",
+        data=settings_file.text(_dom['toggles'], settings_file.products(_dom)),
+        file_name=settings_file.FILE_NAME, mime="text/plain",
+        key="_ui_settings_download", use_container_width=True,
+        help="Schalter und zugeordnete Wertpapiere als Textdatei, ohne "
+             "Kontodaten und Beträge. Die App speichert nichts.",
+    )
+    with st.expander("Einstellungen laden", expanded=False):
+        key = f"_ui_settings_upload_{_input_scope}"
+        st.file_uploader(
+            "Ersetzt Schalter und zugeordnete Wertpapiere", type="ini",
+            key=key, on_change=_load_settings, args=(key,))
+
 
 # ── Sidebar-Skelett ──────────────────────────────────────────────────────────
 # Reihenfolge: Marke, Datengrundlage, Navigation, Berechnungsoptionen.
@@ -1777,6 +1823,10 @@ with st.sidebar:
     st.markdown('<div class="eyebrow" style="margin-top:1.1rem;">Berechnung</div>',
                 unsafe_allow_html=True)
     _toggle_slot = st.container()
+    st.markdown('<div class="eyebrow" style="margin-top:1.1rem;">Einstellungen</div>',
+                unsafe_allow_html=True)
+    _settings_slot = st.container()
+    _render_settings_file()
     st.markdown(_legal_links_html("legal-links-sidebar"), unsafe_allow_html=True)
 
 # ── Compute-Snapshot ─────────────────────────────────────────────────────────
@@ -1973,6 +2023,8 @@ if not _cache_hit:
 _payload = _snapshot['payload']
 d = _payload['merged']
 reports = _payload['reports']
+if settings_file.apply_to_report(_dom, d):
+    st.rerun()
 if _dom['etf_overrides']:
     reports = [ui_model.confirm_funds(r, _dom['etf_overrides']) for r in reports]
     d = calculate_tax_report.merge_report_data(reports)
@@ -2242,7 +2294,7 @@ with _toggle_slot:
     )
     if _avail.get('zufluss'):
         _bind_toggle(
-            _dom, 'zufluss', f"_ui_tg_zufluss_{_dataset_id[:12]}",
+            _dom, 'zufluss', f"_ui_tg_zufluss_{_input_scope}",
             "Zuflussprinzip (BMF Rn. 25, 33)",
             "Ordnet Prämien aus Optionsverkäufen früherer Jahre dem "
             "Verkaufsjahr zu (BMF Rn. 25, 33): Bei einer Andienung im "
@@ -2263,7 +2315,7 @@ with _toggle_slot:
         )
     if _avail.get('invstg'):
         _bind_toggle(
-            _dom, 'invstg', f"_ui_tg_invstg_{_dataset_id[:12]}",
+            _dom, 'invstg', f"_ui_tg_invstg_{_input_scope}",
             "InvStG-Klassifizierung (KAP-INV)",
             "ETFs als Investmentfonds nach InvStG: separate Meldung auf "
             "Anlage KAP-INV mit Teilfreistellung je Fondsart. Deaktivieren "
@@ -2279,7 +2331,7 @@ with _toggle_slot:
     if _avail.get('tageskurs'):
         _fx_corr_total = d.get('fx_correction_total', 0)
         _bind_toggle(
-            _dom, 'tageskurs', f"_ui_tg_tageskurs_{_dataset_id[:12]}",
+            _dom, 'tageskurs', f"_ui_tg_tageskurs_{_input_scope}",
             "Tageskurs-Methode "
             f"({'+' if _fx_corr_total >= 0 else ''}{fmt_de(_fx_corr_total)} EUR)",
             "Rechnet Erlöse und Anschaffungskosten jeweils zum FX-Kurs ihres "
@@ -2294,7 +2346,7 @@ with _toggle_slot:
         )
     if _avail.get('fx_margin'):
         _bind_toggle(
-            _dom, 'fx_margin', f"_ui_tg_fx_margin_{_dataset_id[:12]}",
+            _dom, 'fx_margin', f"_ui_tg_fx_margin_{_input_scope}",
             "FX-Saldo-Korrektur",
             "Negative Fremdwährungssalden werden als Margin-Schuld behandelt: "
             "die Tilgung einer Schuld veräußert kein Fremdwährungsguthaben "
@@ -2316,7 +2368,7 @@ with _toggle_slot:
             "Prüffälle."
         )
         _bind_toggle(
-            _dom, 'dba_beta', f"_ui_tg_dba_beta_{_dataset_id[:12]}",
+            _dom, 'dba_beta', f"_ui_tg_dba_beta_{_input_scope}",
             "Beta aktivieren",
             "Ändert die Berechnung und löst einen Neulauf aus. Werte vor "
             "Übernahme in die Steuererklärung manuell prüfen.",
@@ -2328,6 +2380,18 @@ with _toggle_slot:
                 "Beta aktiv: unbekannte oder zeitversetzte Vorgänge bleiben "
                 "Prüffälle im Bereich Anlage KAP-INV."
             )
+
+
+with _settings_slot:
+    for _title, _lines in (
+            ('Anders als Standard',
+             settings_file.toggle_lines(_dom['toggles'], _avail)),
+            ('Zugeordnete Wertpapiere', settings_file.assigned_lines(_dom)),
+            ('In der Datei, hier ohne Wirkung', settings_file.idle_lines(_dom, d)),
+            ('Ohne gültige ISIN, deshalb nicht in der Datei',
+             settings_file.unsavable(_dom))):
+        if _lines:
+            st.markdown(_settings_lines_html(_title, _lines), unsafe_allow_html=True)
 
 
 # ── Gemeinsame Ableitungen fuer die Renderer (nur Lesezugriff auf vm/d) ──────
@@ -3379,7 +3443,7 @@ def _render_kap_variante_b():
         'target': None,
     }, show_target=False), unsafe_allow_html=True)
     _bind_toggle(
-        _dom, 'variante_b', f"_ui_tg_variante_b_{_dataset_id[:12]}",
+        _dom, 'variante_b', f"_ui_tg_variante_b_{_input_scope}",
         f"Variante B: DE-KESt nach Zeile {kap_zeile[19]}/{kap_zeile[41]} verschieben",
         f"Nur aktivieren, falls das Steuerprogramm Zeile 7/{kap_zeile[37]}/{kap_zeile[38]} mangels "
         "Steuerbescheinigung nicht freischaltet.",
@@ -3478,8 +3542,8 @@ def _render_etf_confirmation_widgets():
         if info.get('review_reason'):
             st.caption(f"Prüfgrund: {info['review_reason']}")
 
-        sel_key = f"_ui_etf_cls_{_dataset_id[:12]}_{isin}"
-        conf_key = f"_ui_etf_conf_{_dataset_id[:12]}_{isin}"
+        sel_key = f"_ui_etf_cls_{_input_scope}_{isin}"
+        conf_key = f"_ui_etf_conf_{_input_scope}_{isin}"
         stored_tfs = _dom['etf_overrides'].get(isin)
         default_label = tfs_to_label.get(stored_tfs, option_labels[0])
 
@@ -3951,7 +4015,7 @@ def _render_no_invstg_override_picker():
         "unten). Die Auswahl ändert die Berechnung und löst einen Neulauf "
         "aus."
     )
-    nv_key = f"_ui_nv_overrides_{_dataset_id[:12]}"
+    nv_key = f"_ui_nv_overrides_{_input_scope}"
 
     def _sync_nv():
         _dom['no_invstg_overrides'] = list(st.session_state[nv_key])
@@ -4006,7 +4070,7 @@ def _render_so_override_picker():
         "gehören nicht hierher, sondern zu Kein Investmentfonds (oben). "
         "Die Auswahl ändert die Berechnung und löst einen Neulauf aus."
     )
-    so_key = f"_ui_so_overrides_{_dataset_id[:12]}"
+    so_key = f"_ui_so_overrides_{_input_scope}"
 
     def _sync_so():
         _dom['anlage_so_overrides'] = list(st.session_state[so_key])

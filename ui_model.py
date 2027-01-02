@@ -266,19 +266,26 @@ def snapshot_is_current(snapshot, requested_key):
 # ── Toggle inventory ─────────────────────────────────────────────────────────
 # All six tax-relevant options. 'compute' toggles are part of the input_key
 # (they change calculate_tax()); 'view' toggles only change the view key.
+# 'setting' is the name in the settings file; renaming it breaks files of users.
 TOGGLE_INVENTORY = (
-    {'key': 'zufluss', 'label': 'Zuflussprinzip', 'scope': 'view',
+    {'key': 'zufluss', 'setting': 'zuflussprinzip',
+     'label': 'Zuflussprinzip', 'scope': 'view',
      'default': True,
      'visible_when': 'cross_year_details or prior_zufluss_details'},
-    {'key': 'invstg', 'label': 'InvStG/KAP-INV', 'scope': 'view',
+    {'key': 'invstg', 'setting': 'invstg_klassifizierung',
+     'label': 'InvStG/KAP-INV', 'scope': 'view',
      'default': True, 'visible_when': 'etf_data'},
-    {'key': 'tageskurs', 'label': 'Tageskurs-Methode', 'scope': 'view',
+    {'key': 'tageskurs', 'setting': 'tageskurs_methode',
+     'label': 'Tageskurs-Methode', 'scope': 'view',
      'default': True, 'visible_when': 'abs(fx_correction_total) > 0.01'},
-    {'key': 'fx_margin', 'label': 'FX-Saldo-Korrektur', 'scope': 'compute',
+    {'key': 'fx_margin', 'setting': 'fx_saldo_korrektur',
+     'label': 'FX-Saldo-Korrektur', 'scope': 'compute',
      'default': True, 'visible_when': 'fx_results'},
-    {'key': 'dba_beta', 'label': 'DBA-QSt-Beta', 'scope': 'compute',
+    {'key': 'dba_beta', 'setting': 'dba_quellensteuer_beta',
+     'label': 'DBA-QSt-Beta', 'scope': 'compute',
      'default': False, 'visible_when': 'always (Expander)'},
-    {'key': 'variante_b', 'label': 'DE-KESt Variante B', 'scope': 'view',
+    {'key': 'variante_b', 'setting': 'de_kest_variante_b',
+     'label': 'DE-KESt Variante B', 'scope': 'view',
      'default': False, 'visible_when': 'abs(zeile_7_pre_override) > 0.01'},
 )
 
