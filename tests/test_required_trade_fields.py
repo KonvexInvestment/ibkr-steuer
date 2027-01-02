@@ -27,7 +27,7 @@ OPTION = ('<Trade levelOfDetail="EXECUTION" assetCategory="OPT" '
           'currency="USD" fxRateToBase="0.9" symbol="SYN 240315P00010000" '
           'conid="2" underlyingSymbol="SYN" underlyingConid="1" '
           'putCall="P" strike="10" transactionID="12" tradePrice="0.5" '
-          'openCloseIndicator="O" '
+          'openCloseIndicator="O" cost="-50" '
           'dateTime="2024-03-01 10:00:00" tradeDate="2024-03-01" '
           'buySell="SELL" quantity="-1" />')
 

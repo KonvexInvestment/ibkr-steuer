@@ -25,7 +25,7 @@ def _run_fifo_on(trades, tax_year=2025):
     prior, current = [], []
     renames = _run_zufluss_fifo(
         events, tax_year,
-        on_prior_close=lambda key, sell, qty: prior.append((key, sell, qty)),
+        on_prior_close=lambda key, sell, qty, *_: prior.append((key, sell, qty)),
         on_current_open=lambda key, sell, qty: current.append((key, sell, qty)),
     )
     return prior, current, renames

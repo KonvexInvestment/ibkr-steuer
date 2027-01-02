@@ -193,7 +193,8 @@ REQUIRED_TRADE_FIELDS = {'symbol': 'Symbol', 'conid': 'Conid',
                          'tradePrice': 'Trade Price'}
 REQUIRED_OPTION_FIELDS = {'underlyingSymbol': 'Underlying Symbol',
                           'underlyingConid': 'Underlying Conid',
-                          'openCloseIndicator': 'Open/Close Indicator'}
+                          'openCloseIndicator': 'Open/Close Indicator',
+                          'cost': 'Cost Basis'}
 
 
 def validate_trade_fields(stmt, source_name=''):
