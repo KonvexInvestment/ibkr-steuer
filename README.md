@@ -20,7 +20,7 @@ Automatische Berechnung von Anlage KAP, KAP-INV und SO aus Interactive Brokers F
 - **Plausibilitätscheck** gegen IBKRs eigene Summen, optional zusätzlich gegen den IBKR-Standardbericht als CSV. Dieser Abgleich ist nur bei einem einzelnen Konto verfügbar
 - Optionen, Futures, T-Bills, Anleihen, Optionsscheine, CFDs, Dividenden, Zinsen, Stückzinsen, PIL
 - Export als Textreport und als Excel-Steuerreport mit allen Detailpositionen
-- Überleitung als HTML-Seite: vom realisierten Ergebnis des IBKR-Kontoauszugs Posten für Posten zu Zeile 19 (Basiswährung EUR), dazu ihre Zusammensetzung und die einzelnen Dividenden, Zinsen und Quellensteuern
+- Überleitung als HTML-Seite: vom realisierten Ergebnis des IBKR-Kontoauszugs Posten für Posten zu Zeile 19 der Anlage KAP (2026: Zeile 16; Basiswährung EUR), dazu ihre Zusammensetzung und die einzelnen Dividenden, Zinsen und Quellensteuern
 - Berechnungsschritte und steuerliche Regeln direkt in der App dokumentiert
 
 ## So funktioniert es
@@ -30,7 +30,7 @@ Automatische Berechnung von Anlage KAP, KAP-INV und SO aus Interactive Brokers F
 Video-Anleitung (3:44) zu den Schritten 1 bis 3 im IBKR-Kundenportal: [XML-Datei in IBKR erstellen](https://konvexinvestment.de/ibkr-steuerrechner/#xml-export)
 
 1. In IBKR einloggen: Performance & Berichte → Flex-Abfragen
-2. Neue Flex Query anlegen: alle Sektionen aktivieren und in jeder Sektion alle Felder auswählen, Format XML, Zeitraum auf das gewünschte Steuerjahr. Fehlen bei den Trades die Felder Symbol, Conid, Transaction ID, Trade Price oder (bei Optionen) Underlying Symbol, Underlying Conid und Open/Close Indicator, bricht das Tool mit einer Fehlermeldung ab, weil sich Prämien sonst nicht berechnen und Andienungen nicht der Aktie zuordnen lassen. Fehlt die Sektion Statement of Funds, fehlen Dividenden, Zinsen und Quellensteuer im Ergebnis; das Tool meldet das als Prüffall. Fehlen die Trades, obwohl gehandelt wurde, können Stillhalterprämien und Handelsergebnisse fehlen; auch das meldet das Tool als Prüffall. Im Abschnitt Trades unter Levels of Detail sowohl Executions als auch Closed Lots auswählen: Ohne Closed Lots entfallen Tageskurs-Korrektur, Kaufsteuer-Zuordnung (TTAX) und die Haltefrist-Prüfung für Anlage SO, und Prämien aus Andienungen können zusätzlich zur Stillhalterprämie im Veräußerungsergebnis stecken bleiben. Bei Open Positions Summary und Lot auswählen. Unter General Configuration **Include Currency Rates?** auf Yes stellen (das ist keine eigene Sektion): Die Tageskurs-Methode nutzt diese Tageskurse, bei USD-Basiskonten sind sie ab dem Steuerjahr 2026 für die Umrechnung in Euro nötig
+2. Neue Flex Query anlegen: alle Sektionen aktivieren und in jeder Sektion alle Felder auswählen, Format XML, Zeitraum auf das gewünschte Steuerjahr. Fehlen bei den Trades die Felder Symbol, Conid, Transaction ID, Trade Price oder (bei Optionen) Underlying Symbol, Underlying Conid, Open/Close Indicator und Cost Basis, bricht das Tool mit einer Fehlermeldung ab, weil sich Prämien sonst nicht berechnen und Andienungen nicht der Aktie zuordnen lassen. Fehlt die Sektion Statement of Funds, fehlen Dividenden, Zinsen und Quellensteuer im Ergebnis; das Tool meldet das als Prüffall. Fehlen die Trades, obwohl gehandelt wurde, können Stillhalterprämien und Handelsergebnisse fehlen; auch das meldet das Tool als Prüffall. Im Abschnitt Trades unter Levels of Detail sowohl Executions als auch Closed Lots auswählen: Ohne Closed Lots entfallen Tageskurs-Korrektur, Kaufsteuer-Zuordnung (TTAX) und die Haltefrist-Prüfung für Anlage SO, und Prämien aus Andienungen können zusätzlich zur Stillhalterprämie im Veräußerungsergebnis stecken bleiben. Bei Open Positions Summary und Lot auswählen. Unter General Configuration **Include Currency Rates?** auf Yes stellen (das ist keine eigene Sektion): Die Tageskurs-Methode nutzt diese Tageskurse, bei USD-Basiskonten sind sie ab dem Steuerjahr 2026 für die Umrechnung in Euro nötig
 3. XML-Datei herunterladen
 4. Auf der [Webseite](https://konvexinvestment.github.io/ibkr-steuer/) hochladen, fertig
 
@@ -113,7 +113,7 @@ python run_tests.py test_cross_year_series test_asset_category_routing
 - §23 Abs. 1 Nr. 2 EStG: private Veräußerungsgeschäfte (Anlage SO)
 - BMF-Schreiben vom 14.05.2025: Einzelfragen zur Abgeltungsteuer (Rn. 25-35 Stillhalter, Rn. 118-123 Verlustverrechnung, Rn. 131 Fremdwährungsguthaben, Rn. 148 anrechenbare ausländische Steuer)
 - Jahressteuergesetz 2024: Abschaffung des 20.000 Euro Caps für Verluste aus Termingeschäften
-- Zeilennummern beziehen sich auf Anlage KAP und KAP-INV 2025
+- Die Zeilennummern der Anlage KAP folgen dem Vordruck des Steuerjahres (2026 neu nummeriert), für Jahre vor 2025 stehen die Nummern von 2025. Die Anlage KAP-INV hat 2025 und 2026 dieselben Zeilen
 
 ## Haftungsausschluss
 

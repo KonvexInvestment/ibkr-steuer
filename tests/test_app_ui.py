@@ -189,7 +189,7 @@ def test_preview_comparison_navigation_and_provisional_exports():
     assert 'nicht zur Abgabe' in wb['Zusammenfassung']['A1'].value
     assert '30.11.2026' in wb['Trade-Details 2026']['A2'].value
     z19 = next(row for row in wb['Zusammenfassung'].values
-               if row[1] == 'Zeile 19 - ausländische Kapitalerträge netto')
+               if row[1] == 'Zeile 16 - ausländische Kapitalerträge netto')
     assert z19[2] == 11500
     at.session_state['nav'] = 'preview'
     at.run()

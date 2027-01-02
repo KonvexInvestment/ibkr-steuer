@@ -4,7 +4,9 @@ Reference for contributors and coding agents: how the individual areas work, why
 
 ## User interface (`app.py`)
 
-`app.py` is the Streamlit UI: upload snapshot → per-account compute snapshot → view model → exactly one active page renderer (sidebar navigation with areas for overview, Anlage KAP, KAP-INV, SO, review items, methodology, and export). Duplicate file uploads are dropped, and overlapping report periods for the same account are rejected before any computation runs. Every selected XML must contain exactly one `FlexStatement`; foreign XMLs and bundled multi-account statements fail closed. Sidebar uploads add files to the existing dataset instead of replacing it.
+`app.py` is the Streamlit UI: upload snapshot → per-account compute snapshot → view model → exactly one active page renderer (sidebar navigation with areas for overview, Anlage KAP, KAP-INV, SO, review items, methodology, and export). Duplicate file uploads are dropped, and overlapping report periods for the same account are rejected before any computation runs. Every selected XML must contain exactly one `FlexStatement`; foreign XMLs and bundled multi-account statements fail closed. Sidebar uploads add files to the existing dataset instead of replacing it; the entries of the user stay, except for the groups and legs chosen in the preview.
+
+The form lines in this document follow the numbering of 2025. The app shows the numbers of the tax year: every text takes them from `kap_zeilen(tax_year)`, because the 2026 form of Anlage KAP is renumbered. Regression: `tests/test_kap_lines.py` (every page and export for 2025 and 2026), `tests/test_repo_rules.py` (no fixed number in a text).
 
 A round sun/moon button in the top right switches between the dark default and a light colour scheme for the session; its label, icon and tooltip stay constant (stlite's Streamlit 1.45 derives the widget ID from them, so changing them would drop keyboard focus) and the visible sun/moon glyph comes from CSS (`_design_toggle_glyph_css`).
 
@@ -22,7 +24,7 @@ Both schemes meet WCAG 2.2 AA contrast (checked by `test_palettes_meet_wcag_aa_c
 
 The currency item is the whole difference to IBKR's currency result. `currency_note` names a cause only if the report proves it (`fx_source`, `fx_option_a_meta`, and `days_negative` in `fx_results` when the app computed the result from the cash bookings), and says so if a part stays unexplained.
 
-`statement_bridge.build_details` adds what line 19 consists of and the single bookings behind dividends, interest and withholding tax (`income_bookings`: every booking `calculate_tax` counted, with the amount in the currency of the statement). The lists contain exactly the kinds that `build_final_values` counts with the current toggles and end at its values. Written options and other derivatives share one item until #114 settles the split. A new category of `topf2_by_category` appears under its own name.
+`statement_bridge.build_details` adds what line 19 consists of and the single bookings behind dividends, interest and withholding tax (`income_bookings`: every booking `calculate_tax` counted, with the amount in the currency of the statement). The lists contain exactly the kinds that `build_final_values` counts with the current toggles and end at its values. Written options and other derivatives share one item. A new category of `topf2_by_category` appears under its own name.
 
 There is no bridge for a base currency other than EUR or if an export of the tax year lacks the total (`statement_total` in `account_info.csv`), because the total of a part of the year is not the total of the statement. Regression: `tests/test_statement_bridge.py`.
 
@@ -81,6 +83,20 @@ Opening and closing rows of a series are linked by account and IBKR's option `co
 Used by the Zufluss FIFO, the missing-history warning and the assignment matching (`_collect_assignment_fifo_matches`). The matching takes the sale named by the CLOSED_LOT of the closing (`_documented_openers`) and falls back to chronological order; covered by `tests/test_assignment_opening_sale.py`; BookTrade buys still separate expiry (result = premium) from assignment (result 0) by the result, because both carry `C`.
 
 The Tageskurs correction skips option lots with result 0 only when the closing execution is not an exchange trade, so a break-even buyback keeps its rate difference. Covered by `tests/test_option_open_close_indicator.py`.
+
+### Buybacks and cash settlements of written options
+
+IBKR reports one result per closing execution: premium minus payment. The form asks for the losses contained in line 19 (Zeile 22 in the numbering of 2025), and the payment belongs there in full. The pools (`options_gain_eur`, `options_loss_eur`) keep IBKR's netting, because the Tageskurs correction moves the result of each execution between gains and losses. `_short_closings` lists every buyback and cash settlement in `audit['short_closings']` with the amount by which gains and losses both grow (`gross_eur`, with the Tageskurs correction `gross_tageskurs_eur`), and `build_final_values` adds it. Line 19 and the stock lines never change.
+
+The payment is `cost` minus `fifoPnlRealized` of the execution, so `cost` is a required field of option rows. That holds for buybacks, for the closing part of `C;O` and for cash settlements, and it is zero for a worthless expiry. Assignments (result 0) are not a payment. Bought options stay net.
+
+| Case | Payment in full from tax year |
+|---|---|
+| Premium received in an earlier year | always |
+| Buyback, premium of the same year | 2024 (`§ 20 Abs. 1 Nr. 11 EStG` as amended by the JStG 2024; interpretation) |
+| Cash settlement, premium of the same year | 2025 (from 2021 to 2024 the form had its own line for losses from derivatives, which the app does not fill; review notice `cash_settlement_old_form`) |
+
+The years are in `SHORT_CLOSE_GROSS_FROM`. Covered by `tests/test_short_closings.py`.
 
 ### Assigned futures options
 
@@ -208,7 +224,7 @@ The tax year always comes from the FlexStatement period; a period spanning two c
 
 A prior-year export may use the other base (EUR or USD, an account switched its base): its trade rows carry `__base_currency__` and are converted with that base (`_source_base_currency` in `calculate_tax_report.py`), so a prior-year premium is removed at the rate of its selling year; its rows stay out of `fx_transactions.csv`, and any other prior-year base raises `FlexExportError`. Regression: `tests/test_history_base_currency.py`.
 
-`validate_trade_fields` checks every export, also of prior years: a Flex Query whose trade rows lack `symbol`, `conid`, `transactionID` or `tradePrice` (on option rows also `underlyingSymbol`, `underlyingConid` or `openCloseIndicator`) is rejected, because premiums could not be computed or assignments not linked to the delivered stock, and premiums would be taxed twice. The tax engine relies on these fields and has no fallback for them. A missing CLOSED_LOT section stays a review notice, critical once put assignments exist.
+`validate_trade_fields` checks every export, also of prior years: a Flex Query whose trade rows lack `symbol`, `conid`, `transactionID` or `tradePrice` (on option rows also `underlyingSymbol`, `underlyingConid`, `openCloseIndicator` or `cost`) is rejected, because premiums could not be computed or assignments not linked to the delivered stock, and premiums would be taxed twice. The tax engine relies on these fields and has no fallback for them. A missing CLOSED_LOT section stays a review notice, critical once put assignments exist.
 
 An export of the tax year without StmtFunds rows has no itemized dividends, interest, withholding tax or transaction taxes: `funds_gap` writes one row per such export to `funds_gaps.csv` (account, period and the base-currency totals of the CashReport `BASE_SUMMARY` row; its `transactionTax` minus the tax already booked in `Trade.taxes`), the core passes it on as `audit['funds_gaps']`, and the UI shows the critical review notice `funds_section_missing`. The totals are evidence only and never enter a form value; a CashReport that proves nothing was booked suppresses the notice. Regression: `tests/test_missing_funds_section.py`.
 

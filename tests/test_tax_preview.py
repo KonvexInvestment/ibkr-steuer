@@ -72,7 +72,7 @@ def sample_xml(rows, account='DEMO', start='2026-01-01', end=END, trades=True):
             tradeID=row['conid'], transactionID=row['conid'],
             underlyingConid=row['underlyingConid'], openCloseIndicator='O', transactionType='ExchTrade',
             quantity=str(qty), buySell='BUY' if qty > 0 else 'SELL',
-            tradePrice=str(float(row['costBasisMoney']) / qty / 100),
+            tradePrice=str(float(row['costBasisMoney']) / qty / 100), cost=row['costBasisMoney'],
             fifoPnlRealized='0', ibCommission='0', tradeDate=start, reportDate=start,
             dateTime=start + ' 12:00:00',
         )
