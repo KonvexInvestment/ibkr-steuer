@@ -453,7 +453,8 @@ def test_page_shows_what_line_19_consists_of():
         ('Fremdwährung', '5,00', '-2,00', '3,00'),
         ('Dividenden und Ausschüttungen', '142,00', '', '142,00'),
         ('Zinsen', '7,00', '', '7,00'),
-        ('Anlage KAP, Zeile 19', '434,00', '-2,00', '432,00')]
+        ('Summe', '434,00', '-2,00', '432,00'),
+        ('Anlage KAP, Zeile 19', '', '', '432,00')]
     for heading in ('Gewinn EUR', 'Verlust EUR', 'Ergebnis EUR'):
         assert f'<th class="num">{heading}</th>' in page
     assert ('Gewinne aus Aktien (Zeile 20): 280,00 EUR. Verluste ohne Aktien '
@@ -530,7 +531,7 @@ def test_rest_of_the_composition_is_shown_in_every_column():
             ((105.0, -45.0), 60.0, ('Übrige Unterschiede', '5,00', '-5,00', '0,00'))):
         rows = _table(_composition_page([('Anleihen', 100.0, -40.0)], total, end),
                       'Woraus Zeile 19 besteht')
-        assert rows[1:-1] == ([expected] if expected else []), rows
+        assert rows[1:-2] == ([expected] if expected else []), rows
 
 
 def test_negative_gains_are_explained():

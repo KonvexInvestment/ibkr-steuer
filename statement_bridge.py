@@ -347,7 +347,9 @@ def _composition(details, kap_zeile):
             f'<th class="num">{heading} EUR</th>'
             for heading in ('Gewinn', 'Verlust', 'Ergebnis'))
         + '</tr></thead><tbody>' + ''.join(row(*item) for item in items)
-        + row(f'Anlage KAP, Zeile {kap_zeile[19]}', total, ' class="total"')
+        + row('Summe', total)
+        + row(f'Anlage KAP, Zeile {kap_zeile[19]}', (None, None, details['end']),
+              ' class="total"')
         + '</tbody></table><p class="muted">'
         + ' '.join(f'{text} (Zeile {kap_zeile[line]}): {fmt_de(lines[line] or 0.0)} EUR.'
                    for text, line in ((f"Gewinne aus {details['stocks']}", 20),
