@@ -33,7 +33,7 @@ import tax_preview
 # then recomputed instead of rendered.
 SCHEMA_VERSION = 46  # Exporte ohne Trades im Audit.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 24  # Hinweise zum Eintragen in Übersicht und Textbericht.
+VIEW_SCHEMA_VERSION = 25  # Hinweise zum Eintragen: Pauschbetrag bei Zeile 5.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -2135,8 +2135,8 @@ def build_entry_notes(report, final):
     """Was beim Übertragen in ELSTER zu beachten ist, als (Titel, Text).
 
     Belege: Vordruck 2025 (Felder mit und ohne Cent), ELSTER-Hilfe 2025 und
-    2026 zur Anlage KAP (Sparer-Pauschbetrag, Zeilen 4 bis 6, Zeilen 21 und 24
-    im Jahr 2026), ELSTER-Forum (Fehlermeldung ohne Antrag zu Zeile 7).
+    2026 zur Anlage KAP (Sparer-Pauschbetrag, Zeilen 4 bis 6, Zeilen 21, 24 und
+    25 im Jahr 2026), ELSTER-Forum (Fehlermeldung ohne Antrag zu Zeile 7).
     """
     year = report.get('tax_year')
     z = calculate_tax_report.kap_zeilen(year)
@@ -2156,21 +2156,25 @@ def build_entry_notes(report, final):
             "Kirchensteuerpflichtige haken Zeile 6 an, weil keine "
             "Kirchensteuer einbehalten wurde. Sonst kommen Zeile 5 "
             "(Überprüfung des Steuereinbehalts) oder Zeile 4 "
-            "(Günstigerprüfung für sämtliche Kapitalerträge) in Frage."
+            "(Günstigerprüfung für sämtliche Kapitalerträge, bei "
+            "Zusammenveranlagung für beide) in Frage. Mit Zeile 5 sind "
+            f"Zeile {z[16]} und {z[17]} beide auszufüllen, notfalls mit 0."
         )))
     notes.append(('Sparer-Pauschbetrag angeben, auch wenn er 0 ist', (
         "Gemeint ist der Teil, den andere Banken über Freistellungsaufträge "
         f"schon genutzt haben. Er gehört in Zeile {z[17]}, wenn deren Erträge "
         f"nicht in dieser Anlage KAP stehen, sonst in Zeile {z[16]}. Ohne "
         f"Freistellungsauftrag steht in Zeile {z[17]} eine 0. Mit "
-        f"Günstigerprüfung (Zeile 4) bleibt Zeile {z[17]} leer, dann gehört "
-        f"der Betrag oder die 0 in Zeile {z[16]}."
+        "Günstigerprüfung (Zeile 4) müssen auch die Erträge der anderen Banken "
+        f"in die Anlage KAP. Zeile {z[17]} bleibt dann leer, und der Betrag "
+        f"oder die 0 gehört in Zeile {z[16]}."
     )))
     if year == 2026 and DERIVATIVE_LABELS & set(report['topf2_by_category']):
-        notes.append(('Optionen, Futures und CFDs nicht in Zeile 21 oder 24', (
-            "Die ELSTER-Hilfe 2026 nennt diese beiden Zeilen noch für "
-            "Stillhalterprämien und Termingeschäfte. Im Formular 2026 stehen "
-            "dort Prozess- und Verzugszinsen sowie Darlehen an nahestehende "
+        notes.append(('Optionen, Futures und CFDs nicht in Zeile 21, 24 oder 25', (
+            "Die ELSTER-Hilfe 2026 nennt diese Zeilen noch für "
+            "Stillhalterprämien, Termingeschäfte und wertlos ausgebuchte "
+            "Wertpapiere. Im Formular 2026 stehen dort Prozess- und "
+            "Verzugszinsen sowie Erträge aus Darlehen an nahestehende "
             f"Personen. Prämien, Gewinne und Verluste sind in Zeile {z[19]} "
             f"enthalten, die Verluste zusätzlich in Zeile {z[22]}."
         )))
