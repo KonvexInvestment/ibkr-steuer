@@ -49,6 +49,7 @@ EXPECTED_TRUST_OTHER = {
 EXPECTED_PARTNERSHIPS = {"US91232N2071", "US9123184098"}
 EXPECTED_COVERED_CALL_EQUITY = {"US46641Q3323", "US46654Q2030"}
 EXPECTED_HISTORY_ONLY_PRODUCTS = {"US25459Y2072", "LU0290358497"}
+EXPECTED_SWAP_EQUITY = {"LU0411078552"}
 # Swapbasierte Rohstoff-ETCs ohne Lieferanspruch (BMF 14.05.2025 Rn. 57)
 EXPECTED_NO_INVSTG_ETCS = {"JE00B78CGV99", "GB00B15KYG56", "GB00B15KYH63"}
 
@@ -70,7 +71,7 @@ def test_every_resolved_legal_case_has_consistent_primary_evidence():
         EXPECTED_CEF_EQUITY | EXPECTED_CEF_OTHER | EXPECTED_TRUST_OTHER
         | EXPECTED_PARTNERSHIPS | EXPECTED_COVERED_CALL_EQUITY
         | EXPECTED_HISTORY_ONLY_PRODUCTS | EXPECTED_NO_INVSTG_ETCS
-        | EXPECTED_DERIVATIVE_FUNDS
+        | EXPECTED_DERIVATIVE_FUNDS | EXPECTED_SWAP_EQUITY
     )
     assert set(PRODUCT_CLASSIFICATION_EVIDENCE) == expected
     for isin, evidence in PRODUCT_CLASSIFICATION_EVIDENCE.items():
@@ -127,6 +128,13 @@ def test_history_only_upload_products_are_final_and_evidenced():
     assert catalog["LU0290358497"]["product_sources"][0][0] == "DWS-Produktdokument"
 
 
+def test_swap_fund_with_an_equity_quota_is_an_equity_fund():
+    # Der Hebel läuft über Swaps, der Prospekt verlangt trotzdem eine Aktienquote.
+    for isin in EXPECTED_SWAP_EQUITY:
+        assert get_classification(isin) == "aktienfonds"
+        assert "51 %" in PRODUCT_CLASSIFICATION_EVIDENCE[isin]["quota_basis"]
+
+
 def test_transparency_catalog_covers_every_active_classification_once():
     catalog = get_classification_catalog()
     assert len(catalog) == len(ETF_CLASSIFICATION) == 365
@@ -166,7 +174,7 @@ def test_transparency_catalog_distinguishes_product_evidence_from_rules():
         if row["evidence_status"] == "standard_classification"
     }
     assert product_verified == set(PRODUCT_CLASSIFICATION_EVIDENCE)
-    assert len(product_verified) == 56
+    assert len(product_verified) == 57
     assert standard == set(ETF_CLASSIFICATION) - product_verified
     assert all(catalog_by_isin[isin]["product_sources"] for isin in product_verified)
     assert all(not catalog_by_isin[isin]["product_sources"] for isin in standard)

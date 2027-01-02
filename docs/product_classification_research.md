@@ -49,6 +49,16 @@ Die Entscheidungen sind:
   aus den
   [Mitteilungen](https://www.globenewswire.com/en/search/organization/Defiance%20ETFs)
   und Prospektnachträgen seit Ende 2024.
+- XS2L (Xtrackers S&P 500 2x Leveraged Daily Swap, korrigiert am 2. Januar
+  2027) ist `aktienfonds`, vorher stand der Fonds mit 0 % im Katalog. Die
+  Swaps für den Hebel zählen nicht als Kapitalbeteiligung. Der Prospekt sieht
+  daneben aber mindestens 51 % des Aktivvermögens in Aktien vor und nennt als
+  Klassifizierung „Aktienfonds, Ziel-Mindestquote von 65 %“
+  ([Juli 2024](https://tradersplace.de/fonds/dokumente/VPDE20240725-0002292054.pdf),
+  [Mai 2025](https://www.investmentfonds.de/PDF/LU0274211480-prospekt.pdf),
+  [Juli 2026](https://barmenia.documents.tools.factsheetslive.com/LU0274211480/vkp/de_DE/)).
+  Für die Zeit vor Juli 2024 liegt kein Beleg vor, die Einstufung gilt dort
+  unverändert.
 - Registered Closed-End Funds sind ebenfalls Investmentfonds. BXMX, ETB und
   EXG sind wegen ihrer verbindlichen 80-%-Stammaktienpolitik `aktienfonds`.
   Die übrigen geprüften CEFs sind `sonstiger_fonds`, weil ihre maßgeblichen
