@@ -140,6 +140,8 @@ ETF_CLASSIFICATION = {
     # --- Europaeische UCITS-ETFs (physische Aktienholdings, IE/LU-domiziliert) ---
     'IE00BYVQ9F29': ('NQSE', 'iShares Nasdaq 100 UCITS ETF EUR Hedged Acc',    'aktienfonds'),
     'IE00BYYW2V44': ('SPPE', 'SPDR S&P 500 UCITS ETF EUR Hedged Acc',          'aktienfonds'),
+    # Hebel über Swaps, laut Prospekt trotzdem Aktienfonds (Beleg unten).
+    'LU0411078552': ('XS2L', 'Xtrackers S&P 500 2x Leveraged Daily Swap UCITS ETF', 'aktienfonds'),
 
     # --- Gold/Silber/Rohstoff-Miner (physische Aktienholdings) ---
     'US92189F1066': ('GDX',  'VanEck Gold Miners ETF',                          'aktienfonds'),   # cbonds /etf/785/
@@ -221,7 +223,6 @@ ETF_CLASSIFICATION = {
     'US25460G7815': ('NUGT', 'Direxion Daily Gold Miners Index Bull 2X Shares',  'sonstiger_fonds'),  # 2x leveraged, Swaps/Futures
     'US25461A4783': ('DUST', 'Direxion Daily Gold Miners Index Bear 2X Shares',  'sonstiger_fonds'),  # 2x inverse, Swaps/Futures
     'US25460G8318': ('JNUG', 'Direxion Daily Junior Gold Miners Index Bull 2X',  'sonstiger_fonds'),  # 2x leveraged, Swaps/Futures
-    'LU0411078552': ('XS2L', 'Xtrackers S&P 500 2x Leveraged Daily Swap UCITS ETF', 'sonstiger_fonds'),  # 2x leveraged, Swap-basiert
     'LU0290358497': ('XEON', 'Xtrackers II EUR Overnight Rate Swap UCITS ETF 1C', 'sonstiger_fonds'),  # OGAW-Swapfonds auf €STR, keine Aktienquote
 
     # ═══════════════════════════════════════════════════════════════════════════
@@ -802,6 +803,27 @@ PRODUCT_CLASSIFICATION_EVIDENCE['LU0290358497'] = _evidence(
     'Swap-basierter €STR-Overnight-Index; keine >50-%-Kapitalbeteiligungsquote',
     'https://etf.dws.com/download/asset/21148431-c688-4992-b674-a8c122ec6de2',
 )
+# Swaps zählen nicht als Kapitalbeteiligung. Der Prospekt sieht daneben aber
+# mindestens 51 % des Aktivvermögens in Aktien vor, Zielwert 65 %.
+PRODUCT_CLASSIFICATION_EVIDENCE['LU0411078552'] = {
+    'status': 'verified',
+    'as_of': '2027-01-02',
+    'classification': 'aktienfonds',
+    'legal_form': 'Luxemburger OGAW-SICAV-Teilfonds',
+    'invstg_basis': '§ 1 Abs. 2, 3 InvStG i.V.m. § 1 Abs. 1 KAGB',
+    'quota_basis': (
+        'laut Prospekten von Juli 2024 bis Juli 2026 Aktienfonds mit mindestens '
+        '51 % des Aktivvermögens in Aktien, Ziel-Mindestquote 65 %; für die Zeit '
+        'vor Juli 2024 liegt kein Beleg vor, die Einstufung gilt dort unverändert'
+    ),
+    'sources': (
+        LEGAL_PRIMARY_SOURCES['invstg'],
+        LEGAL_PRIMARY_SOURCES['kagb_1'],
+        'https://barmenia.documents.tools.factsheetslive.com/LU0274211480/vkp/de_DE/',
+        'https://www.investmentfonds.de/PDF/LU0274211480-prospekt.pdf',
+        'https://tradersplace.de/fonds/dokumente/VPDE20240725-0002292054.pdf',
+    ),
+}
 
 _DERIVATIVE_FUNDS = {
     'US92864M3016': (
