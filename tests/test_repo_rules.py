@@ -76,6 +76,9 @@ KAP_LINE = re.compile(
     # Erste Spalte einer Tabelle
     r'|\|\s*\**(?:1[89]|2[0-3]|3[78]|41)\b', re.IGNORECASE)
 
+# Der Hinweis erscheint nur im Steuerjahr 2026 und meint genau dessen Vordruck.
+ONLY_2026 = 'Optionen, Futures und CFDs nicht in Zeile 21 oder 24'
+
 
 def _fixed_kap_lines(tree):
     skip = _docstring_ids(tree)
@@ -89,7 +92,8 @@ def _fixed_kap_lines(tree):
         elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
               and id(node) not in skip):
             texts.append((node.lineno, node.value))
-    return sorted({line for line, text in texts if KAP_LINE.search(text)})
+    return sorted({line for line, text in texts
+                   if text != ONLY_2026 and KAP_LINE.search(text)})
 
 
 def test_no_fixed_line_number_of_anlage_kap():

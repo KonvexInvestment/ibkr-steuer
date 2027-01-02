@@ -20,9 +20,12 @@ from tests.test_statement_bridge import _income_xml  # noqa: E402
 
 PAGES = ('overview', 'preview', 'kap', 'kap_inv', 'prueffaelle', 'rechenwege',
          'export')
-# Inländische Erträge ohne Steuerabzug, Saldo, Aktiengewinne, sonstige Verluste, Aktienverluste, Kapitalertragsteuer,
-# Solidaritätszuschlag, ausländische Quellensteuer laut ELSTER-Hilfe 2026.
-LINES_2026 = {18: 15, 19: 16, 20: 17, 22: 18, 23: 19, 37: 39, 38: 40, 41: 43}
+# Sparer-Pauschbetrag (erklärte und nicht erklärte Erträge), inländische
+# Erträge ohne Steuerabzug, Saldo, Aktiengewinne, sonstige Verluste,
+# Aktienverluste, Kapitalertragsteuer, Solidaritätszuschlag, ausländische
+# Quellensteuer laut ELSTER-Hilfe 2026.
+LINES_2026 = {16: 13, 17: 14, 18: 15, 19: 16, 20: 17, 22: 18, 23: 19,
+              37: 39, 38: 40, 41: 43}
 # Die Anlage KAP-INV ist gleich geblieben, auch ihre Zeilen 20 und 23.
 FUND_LINES = 'Z. 4–8 und 14/17/20/23/26'
 # Eigene Zeilen für Termingeschäfte hat der Vordruck 2026 nicht mehr.
@@ -69,7 +72,8 @@ def test_every_text_names_the_lines_of_its_year():
     assert FUND_LINES in before['rechenwege']
     assert FUTURES_LINES in before['rechenwege']
     assert FUTURES_LINES not in after['rechenwege']
-    # Der Export enthält auch eine deutsche Dividende und einen Fonds.
+    # Der Export enthält auch eine deutsche Dividende und einen Fonds, aber
+    # keine Optionen: Deren Hinweis gibt es nur 2026 (test_entry_notes).
     assert 'Steuervorschau 2026' in after['preview']
     assert {4, 7, 18, 19, 20, 22, 23, 37, 38, 41} <= set(
         sum(map(_references, before.values()), []))
