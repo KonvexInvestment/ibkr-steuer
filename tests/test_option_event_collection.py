@@ -25,7 +25,7 @@ def _run_fifo_on(trades, tax_year=2025):
     prior, current = [], []
     renames = _run_zufluss_fifo(
         events, tax_year,
-        on_prior_close=lambda key, sell, qty: prior.append((key, sell, qty)),
+        on_prior_close=lambda key, sell, qty, *_: prior.append((key, sell, qty)),
         on_current_open=lambda key, sell, qty: current.append((key, sell, qty)),
     )
     return prior, current, renames
@@ -265,10 +265,9 @@ def test_assignment_fifo_reuses_split_allocation():
         'fifoPnlRealized': '0',
     })
 
-    matches_by_assignment, adjusted_identities = \
+    matches_by_assignment = \
         _collect_assignment_fifo_matches([sell, assignment], 2025)
 
-    assert len(adjusted_identities) == 1
     matches = matches_by_assignment.get(id(assignment), [])
     assert len(matches) == 1
     assert matches[0]['sell'] is sell
@@ -292,10 +291,9 @@ def test_assignment_fifo_partial_assignments_share_original_lot():
     second = dict(first)
     second['reportDate'] = '2025-12-30'
 
-    matches_by_assignment, adjusted_identities = \
+    matches_by_assignment = \
         _collect_assignment_fifo_matches([sell, first, second], 2025)
 
-    assert len(adjusted_identities) == 1
     first_matches = matches_by_assignment.get(id(first), [])
     second_matches = matches_by_assignment.get(id(second), [])
     assert len(first_matches) == 1

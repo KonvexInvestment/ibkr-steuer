@@ -20,17 +20,22 @@ import contextlib
 import copy
 import html
 import io
+import json
 import os
 import tempfile
+import textwrap
 import time
 from collections import defaultdict
 from datetime import datetime as _dt
 
 import streamlit as st
+import streamlit.components.v1 as components
 from streamlit import config as _st_config
 
 import extract_ibkr_data
 import calculate_tax_report
+import settings_file
+import statement_bridge
 import tax_preview
 import ui_model
 from etf_classification import (
@@ -1110,11 +1115,13 @@ def build_tax_result_summary_html(
         kap_inv_status_tone: str = "ok",
         review_items=None,
         so_rows=None,
-        is_preview=False) -> str:
+        is_preview=False,
+        entry_notes=None) -> str:
     """Formularzentrierte Eintragungsuebersicht — keine Zeile faellt weg."""
     kap_inv_lines = list(kap_inv_lines or [])
     review_items = list(review_items or [])
     so_rows = list(so_rows or [])
+    kap_zeile = calculate_tax_report.kap_zeilen(steuerjahr)
     fx_incomplete = final.get('fx_incomplete', False)
     fx_status = 'vorläufig · FX fehlt' if fx_incomplete else ''
     if is_preview:
@@ -1138,19 +1145,19 @@ def build_tax_result_summary_html(
         rows_html += (
             kap_row("Z. 7", "Kapitalerträge mit inländischem Steuerabzug",
                     final['zeile_7'], highlight=True)
-            + kap_row("Z. 37", "Kapitalertragsteuer", final['zeile_37'])
-            + kap_row("Z. 38", "Solidaritätszuschlag", final['zeile_38'])
+            + kap_row(f"Z. {kap_zeile[37]}", "Kapitalertragsteuer", final['zeile_37'])
+            + kap_row(f"Z. {kap_zeile[38]}", "Solidaritätszuschlag", final['zeile_38'])
         )
     rows_html += (
-        kap_row("Z. 19", "Ausländische Kapitalerträge (Netto)",
+        kap_row(f"Z. {kap_zeile[19]}", "Ausländische Kapitalerträge (Netto)",
                 final['zeile_19'], highlight=True,
                 status=fx_status, status_tone='warning')
-        + kap_row("Z. 20", "Davon: Aktiengewinne", final['zeile_20'])
-        + kap_row("Z. 22", "Verluste ohne Aktien", final['zeile_22'],
+        + kap_row(f"Z. {kap_zeile[20]}", "Davon: Aktiengewinne", final['zeile_20'])
+        + kap_row(f"Z. {kap_zeile[22]}", "Verluste ohne Aktien", final['zeile_22'],
                   force_positive=True, status=fx_status, status_tone='warning')
-        + kap_row("Z. 23", "Aktienverluste", final['zeile_23'],
+        + kap_row(f"Z. {kap_zeile[23]}", "Aktienverluste", final['zeile_23'],
                   force_positive=True)
-        + kap_row("Z. 41", "Anrechenbare ausländische Quellensteuer",
+        + kap_row(f"Z. {kap_zeile[41]}", "Anrechenbare ausländische Quellensteuer",
                   final['quellensteuer'])
     )
 
@@ -1199,8 +1206,18 @@ def build_tax_result_summary_html(
             '<div class="notice-title">Noch zu prüfen</div>'
             f'<ul style="margin:0.3rem 0 0 1.1rem;padding:0;">{items}</ul></div>'
         )
+    if entry_notes:
+        items = "".join(
+            f"<li><strong>{html.escape(title)}:</strong> {html.escape(body)}</li>"
+            for title, body in entry_notes
+        )
+        review_html += (
+            '<div class="notice transparenz" style="margin-top:0.9rem;">'
+            '<div class="notice-title">Beim Eintragen in ELSTER</div>'
+            f'<ul style="margin:0.3rem 0 0 1.1rem;padding:0;">{items}</ul></div>'
+        )
 
-    subtitle = ('Vorläufige Teilwerte: Zeile 19 und 22 erst nach Klärung der fehlenden FX-Sektion übernehmen.'
+    subtitle = (f'Vorläufige Teilwerte: Zeile {kap_zeile[19]} und {kap_zeile[22]} erst nach Klärung der fehlenden FX-Sektion übernehmen.'
                 if fx_incomplete else 'Die Formularwerte zum Übertragen; Rechenwege und Nachweise stehen in den Bereichen links.')
     if is_preview:
         subtitle = 'Nur gebuchte Werte. Für die Abgabe bitte das vollständige Steuerjahr laden.'
@@ -1466,6 +1483,16 @@ def _capture_csv_upload(widget_key):
     )
 
 
+def _remove_csv():
+    """Entfernt auch eine CSV vom Start-Screen, dessen Upload-Feld nicht mehr
+    da ist. Der neue Widget-Key leert die Felder der Seitenleiste; die XMLs
+    bleiben im Datensatz."""
+    st.session_state['dataset'] = ui_model.update_upload_dataset(
+        st.session_state.get('dataset'), csv_entry=None,
+    )
+    st.session_state['upload_epoch'] = st.session_state.get('upload_epoch', 0) + 1
+
+
 def _reset_all_data():
     """Expliziter Reset: neuer Widget-Key (upload_epoch), Domain-State und
     Snapshot verwerfen."""
@@ -1599,14 +1626,22 @@ def _render_uploaders(scope):
 
 # ── Domain-State (fachliche Eingaben, per dataset_id genamespaced) ───────────
 
-def _domain(dataset_id):
+def _domain(dataset):
+    """Eingaben zum Datensatz. Kam nur eine XML dazu, gelten sie weiter."""
     domains = st.session_state.setdefault('domain', {})
-    return domains.setdefault(dataset_id, {
-        'toggles': ui_model.default_toggles(),
-        'etf_overrides': {},
-        'anlage_so_overrides': [],
-        'no_invstg_overrides': [],
-    })
+    dataset_id = dataset.get('dataset_id', '')
+    if dataset_id not in domains:
+        previous = next(
+            (domains[i] for i in reversed(dataset.get('extends_dataset_ids', []))
+             if i in domains), None)
+        domains[dataset_id] = ui_model.carry_over_inputs(previous) if previous else {
+            'toggles': ui_model.default_toggles(),
+            'etf_overrides': {},
+            'anlage_so_overrides': [],
+            'no_invstg_overrides': [],
+            'other_products': {},
+        }
+    return domains[dataset_id]
 
 
 def _bind_toggle(dom, toggle_key, widget_key, label, help_text=None,
@@ -1669,15 +1704,15 @@ if not _dataset_files:
             # Station 3: Mini-Formular mit Zeilen-Badges und Fuehrungslinien
             '<rect class="sv-card" x="358" y="18" width="148" height="112" rx="10"/>'
             '<rect class="sv-badge fill" x="370" y="32" width="26" height="16" rx="5"/>'
-            '<text class="sv-badge-text fill" x="383" y="44" text-anchor="middle">19</text>'
+            '<text class="sv-badge-text fill" x="383" y="44" text-anchor="middle">16</text>'
             '<line class="sv-leader" x1="402" y1="40" x2="450" y2="40"/>'
             '<text class="sv-value" x="494" y="44" text-anchor="end">1.234,56</text>'
             '<rect class="sv-badge" x="370" y="62" width="26" height="16" rx="5"/>'
-            '<text class="sv-badge-text" x="383" y="74" text-anchor="middle">20</text>'
+            '<text class="sv-badge-text" x="383" y="74" text-anchor="middle">17</text>'
             '<line class="sv-leader" x1="402" y1="70" x2="458" y2="70"/>'
             '<text class="sv-value" x="494" y="74" text-anchor="end">876,00</text>'
             '<rect class="sv-badge" x="370" y="92" width="26" height="16" rx="5"/>'
-            '<text class="sv-badge-text" x="383" y="104" text-anchor="middle">41</text>'
+            '<text class="sv-badge-text" x="383" y="104" text-anchor="middle">43</text>'
             '<line class="sv-leader" x1="402" y1="100" x2="458" y2="100"/>'
             '<text class="sv-value" x="494" y="104" text-anchor="end">312,40</text>'
             # Beschriftungen
@@ -1716,7 +1751,51 @@ if not _dataset_files:
     _stop()
 
 _dataset_id = _dataset.get('dataset_id', '')
-_dom = _domain(_dataset_id)
+_dom = _domain(_dataset)
+# Nach dem Laden einer Einstellungsdatei bauen sich die Eingaben neu auf.
+_input_scope = _dataset_id[:12] + (
+    f"_{_dom['settings_epoch']}" if _dom.get('settings_epoch') else '')
+
+# ── Einstellungen als Datei ──────────────────────────────────────────────────
+
+def _load_settings(widget_key):
+    upload = st.session_state.get(widget_key)
+    if upload is not None:
+        settings_file.load_into(_dom, upload)
+
+
+def _settings_lines_html(title, lines):
+    return ('<div class="data-card-files" style="margin-bottom:.5rem;">'
+            + '<br>'.join([f'<b>{esc(title)}</b>', *(esc(line) for line in lines)])
+            + '</div>')
+
+
+def _render_settings_file():
+    """Steht vor der Berechnung: Scheitert sie, lassen sich die Einstellungen
+    trotzdem noch sichern."""
+    message = _dom.get('settings_message') or {}
+    if message.get('error'):
+        st.markdown(notice_html({
+            'class': 'fehler', 'title': 'Einstellungen nicht geladen',
+            'body': message['error'], 'target': None,
+        }), unsafe_allow_html=True)
+    elif message:
+        st.markdown(_settings_lines_html('Geladen', [message['loaded']]),
+                    unsafe_allow_html=True)
+    st.download_button(
+        "Einstellungen herunterladen",
+        data=settings_file.text(_dom['toggles'], settings_file.products(_dom)),
+        file_name=settings_file.FILE_NAME, mime="text/plain",
+        key="_ui_settings_download", use_container_width=True,
+        help="Schalter und zugeordnete Wertpapiere als Textdatei, ohne "
+             "Kontodaten und Beträge. Die App speichert nichts.",
+    )
+    with st.expander("Einstellungen laden", expanded=False):
+        key = f"_ui_settings_upload_{_input_scope}"
+        st.file_uploader(
+            "Ersetzt Schalter und zugeordnete Wertpapiere", type="ini",
+            key=key, on_change=_load_settings, args=(key,))
+
 
 # ── Sidebar-Skelett ──────────────────────────────────────────────────────────
 # Reihenfolge: Marke, Datengrundlage, Navigation, Berechnungsoptionen.
@@ -1733,6 +1812,19 @@ with st.sidebar:
     _data_card_slot = st.container()
     with st.expander("Daten ändern", expanded=False):
         _render_uploaders('sidebar')
+        if _dataset.get('csv'):
+            # Auch hier, weil die Datenkarte fehlt, wenn die Berechnung an der
+            # CSV scheitert.
+            st.markdown(
+                f'<div class="data-card-files">{esc(_dataset["csv"]["name"])}</div>',
+                unsafe_allow_html=True,
+            )
+            st.button(
+                "CSV entfernen",
+                key="_ui_remove_csv",
+                on_click=_remove_csv,
+                use_container_width=True,
+            )
         st.button(
             "Alle Daten entfernen",
             key="_ui_reset_all",
@@ -1743,6 +1835,10 @@ with st.sidebar:
     st.markdown('<div class="eyebrow" style="margin-top:1.1rem;">Berechnung</div>',
                 unsafe_allow_html=True)
     _toggle_slot = st.container()
+    st.markdown('<div class="eyebrow" style="margin-top:1.1rem;">Einstellungen</div>',
+                unsafe_allow_html=True)
+    _settings_slot = st.container()
+    _render_settings_file()
     st.markdown(_legal_links_html("legal-links-sidebar"), unsafe_allow_html=True)
 
 # ── Compute-Snapshot ─────────────────────────────────────────────────────────
@@ -1939,12 +2035,15 @@ if not _cache_hit:
 _payload = _snapshot['payload']
 d = _payload['merged']
 reports = _payload['reports']
+if settings_file.apply_to_report(_dom, d):
+    st.rerun()
 if _dom['etf_overrides']:
     reports = [ui_model.confirm_funds(r, _dom['etf_overrides']) for r in reports]
     d = calculate_tax_report.merge_report_data(reports)
 account_names = _payload['account_names']
 n_accounts = _payload['n_accounts']
 steuerjahr = d.get('tax_year', 2025)
+kap_zeile = calculate_tax_report.kap_zeilen(steuerjahr)
 created_at = _snapshot['computed_at']
 
 # ── View-Model ───────────────────────────────────────────────────────────────
@@ -2028,6 +2127,10 @@ def build_plausibility(d, toggles):
             continue
         our_wht += calculate_tax_report.get_withholding_tax_for_reporting(
             item.get('amount_eur', 0))
+    # Quellensteuer auf Guthabenzinsen: nicht anrechenbar, bei IBKR enthalten.
+    for item in audit.get('interest_withholding', []):
+        our_wht += calculate_tax_report.get_withholding_tax_for_reporting(
+            item['amount_eur'])
     # US-Personengesellschaften: beobachtete QSt wird wegen §32d Abs. 5 EStG /
     # US-PTP-Einbehalt bewusst nicht auf Zeile 41 angerechnet, steht aber in
     # IBKRs QSt-Jahressumme — fuer den Plausibilitaetsabgleich zurueckrechnen.
@@ -2131,7 +2234,8 @@ audit = d.get('audit', {}) or {}
 # ── Sidebar fuellen: Datengrundlage, Navigation, Berechnungsoptionen ─────────
 
 with _data_card_slot:
-    file_names = ", ".join(esc(f['name']) for f in _dataset_files)
+    file_names = ", ".join(
+        esc(f['name']) for f in _dataset_files + [_csv_entry] if f)
     acct_line = esc(", ".join(account_names)) if account_names else "-"
     st.markdown(
         f'<div class="data-card">'
@@ -2202,7 +2306,7 @@ with _toggle_slot:
     )
     if _avail.get('zufluss'):
         _bind_toggle(
-            _dom, 'zufluss', f"_ui_tg_zufluss_{_dataset_id[:12]}",
+            _dom, 'zufluss', f"_ui_tg_zufluss_{_input_scope}",
             "Zuflussprinzip (BMF Rn. 25, 33)",
             "Ordnet Prämien aus Optionsverkäufen früherer Jahre dem "
             "Verkaufsjahr zu (BMF Rn. 25, 33): Bei einer Andienung im "
@@ -2223,7 +2327,7 @@ with _toggle_slot:
         )
     if _avail.get('invstg'):
         _bind_toggle(
-            _dom, 'invstg', f"_ui_tg_invstg_{_dataset_id[:12]}",
+            _dom, 'invstg', f"_ui_tg_invstg_{_input_scope}",
             "InvStG-Klassifizierung (KAP-INV)",
             "ETFs als Investmentfonds nach InvStG: separate Meldung auf "
             "Anlage KAP-INV mit Teilfreistellung je Fondsart. Deaktivieren "
@@ -2239,7 +2343,7 @@ with _toggle_slot:
     if _avail.get('tageskurs'):
         _fx_corr_total = d.get('fx_correction_total', 0)
         _bind_toggle(
-            _dom, 'tageskurs', f"_ui_tg_tageskurs_{_dataset_id[:12]}",
+            _dom, 'tageskurs', f"_ui_tg_tageskurs_{_input_scope}",
             "Tageskurs-Methode "
             f"({'+' if _fx_corr_total >= 0 else ''}{fmt_de(_fx_corr_total)} EUR)",
             "Rechnet Erlöse und Anschaffungskosten jeweils zum FX-Kurs ihres "
@@ -2254,14 +2358,14 @@ with _toggle_slot:
         )
     if _avail.get('fx_margin'):
         _bind_toggle(
-            _dom, 'fx_margin', f"_ui_tg_fx_margin_{_dataset_id[:12]}",
+            _dom, 'fx_margin', f"_ui_tg_fx_margin_{_input_scope}",
             "FX-Saldo-Korrektur",
             "Negative Fremdwährungssalden werden als Margin-Schuld behandelt: "
             "die Tilgung einer Schuld veräußert kein Fremdwährungsguthaben "
             "(BMF Rn. 131). Deaktivieren übernimmt die Rohwerte ohne diese Prüfung. "
             "Ändert die Berechnung und löst einen Neulauf aus.",
             "entfernt Tilgungen von Fremdwährungsschulden aus dem "
-            "steuerpflichtigen FX-Ergebnis; insbesondere Zeile 19 kann sich "
+            f"steuerpflichtigen FX-Ergebnis; insbesondere Zeile {kap_zeile[19]} kann sich "
             "ändern.",
         )
     with st.expander("DBA-Prüfung Fonds-Quellensteuer", expanded=False):
@@ -2272,15 +2376,15 @@ with _toggle_slot:
             "jedes Ereignis einzeln: Ausschüttung, Einbehalt und Erstattung "
             "werden gematcht, hinterlegte DBA-Höchstsätze (z. B. 15 % nach "
             "Art. 10 Abs. 2 DBA-USA) und der deutsche 25%-Höchstbetrag "
-            "(BMF Rn. 148) begrenzen Zeile 41; Auffälligkeiten werden "
+            f"(BMF Rn. 148) begrenzen Zeile {kap_zeile[41]}; Auffälligkeiten werden "
             "Prüffälle."
         )
         _bind_toggle(
-            _dom, 'dba_beta', f"_ui_tg_dba_beta_{_dataset_id[:12]}",
+            _dom, 'dba_beta', f"_ui_tg_dba_beta_{_input_scope}",
             "Beta aktivieren",
             "Ändert die Berechnung und löst einen Neulauf aus. Werte vor "
             "Übernahme in die Steuererklärung manuell prüfen.",
-            "kann Zeile 41 und die zugehörigen Prüffälle verändern; andere "
+            f"kann Zeile {kap_zeile[41]} und die zugehörigen Prüffälle verändern; andere "
             "Formularzeilen bleiben unverändert.",
         )
         if _dom['toggles'].get('dba_beta'):
@@ -2288,6 +2392,18 @@ with _toggle_slot:
                 "Beta aktiv: unbekannte oder zeitversetzte Vorgänge bleiben "
                 "Prüffälle im Bereich Anlage KAP-INV."
             )
+
+
+with _settings_slot:
+    for _title, _lines in (
+            ('Anders als Standard',
+             settings_file.toggle_lines(_dom['toggles'], _avail)),
+            ('Zugeordnete Wertpapiere', settings_file.assigned_lines(_dom)),
+            ('In der Datei, hier ohne Wirkung', settings_file.idle_lines(_dom, d)),
+            ('Ohne gültige ISIN, deshalb nicht in der Datei',
+             settings_file.unsavable(_dom))):
+        if _lines:
+            st.markdown(_settings_lines_html(_title, _lines), unsafe_allow_html=True)
 
 
 # ── Gemeinsame Ableitungen fuer die Renderer (nur Lesezugriff auf vm/d) ──────
@@ -2372,6 +2488,7 @@ if topf2_cats:
         # An: Vorjahres-Prämien aus Andienungen heraus. Aus: die vom Core
         # abgezogene Prämie glattgestellter Vorjahres-Shorts zurück.
         zufluss_adjustment=final['zufluss_shift'],
+        short_close_gross=final['short_close_gross'],
     )
 
 prueffall_notices = [
@@ -2623,7 +2740,7 @@ def _preview_assumptions():
             kap_row("QSt", "Geschätzte Anrechnung", base['credit'])
             + kap_row("ESt", "Einkommensteuer nach Anrechnung", base['tax'])
             + kap_row("Soli", "Solidaritätszuschlag", base['soli'])
-            + kap_row("Z. 37/38", "Bereits einbehalten", base['withheld']),
+            + kap_row(f"Z. {kap_zeile[37]}/{kap_zeile[38]}", "Bereits einbehalten", base['withheld']),
             unsafe_allow_html=True,
         )
 
@@ -2857,6 +2974,7 @@ def render_overview():
             review_items=review_items,
             so_rows=summary_so_rows,
             is_preview=bool(preview),
+            entry_notes=vm['entry_notes'],
         ),
         unsafe_allow_html=True,
     )
@@ -2868,8 +2986,8 @@ def render_overview():
                   + d.get('zeile_38_solidaritaetszuschlag_eur', 0))
         st.caption(
             f"Variante B aktiv: {fmt_de(z7_raw)} EUR Bruttodividende auf "
-            f"DE-ISINs zu Zeile 19 addiert, {fmt_de(z_kest)} EUR DE-KESt+Soli "
-            "zu Zeile 41. Umschalten im Bereich Anlage KAP."
+            f"DE-ISINs zu Zeile {kap_zeile[19]} addiert, {fmt_de(z_kest)} EUR DE-KESt+Soli "
+            f"zu Zeile {kap_zeile[41]}. Umschalten im Bereich Anlage KAP."
         )
 
     # Status-Streifen
@@ -2915,7 +3033,7 @@ def render_overview():
         ))
     st.markdown(metric_grid(*secondary), unsafe_allow_html=True)
     st.caption(
-        "Zeile 19 = Topf 1 + Topf 2. Herleitung und Zwischenwerte stehen im "
+        f"Zeile {kap_zeile[19]} = Topf 1 + Topf 2. Herleitung und Zwischenwerte stehen im "
         "Bereich Anlage KAP."
     )
 
@@ -2925,7 +3043,7 @@ def render_overview():
 def render_kap():
     st.markdown('<p class="page-title">Anlage KAP</p>', unsafe_allow_html=True)
     st.markdown(
-        f'<div class="meta-row"><span>Zeile 19 ergibt sich aus '
+        f'<div class="meta-row"><span>Zeile {kap_zeile[19]} ergibt sich aus '
         f'Topf 1 (<strong>{fmt(final["topf_1"])}</strong>) und '
         f'Topf 2 (<strong>{fmt(final["topf_2"])}</strong>).</span></div>',
         unsafe_allow_html=True,
@@ -3027,6 +3145,14 @@ def render_kap():
                 "mit Vorzeichen; beide Spalten sind bis zur Summenzeile "
                 "addierbar."
             )
+        if final['short_close_gross'] > 0.005:
+            st.caption(
+                f"{calculate_tax_report.SHORT_CLOSE_LABEL}: Bei verkauften "
+                "Optionen steht die Zahlung für Rückkauf oder Barausgleich "
+                "voll bei den Verlusten und die Prämie voll bei den Gewinnen. "
+                "Die Zeilen darüber enthalten je Schließung nur die Differenz. "
+                "Das Netto bleibt gleich."
+            )
         if abs(topf2_breakdown['net'] - final['topf_2']) > 0.01:
             st.error(
                 "Interner Abstimmungsfehler: Die Topf-2-Detailzeilen "
@@ -3118,7 +3244,7 @@ def _render_kap_fx_section():
                 f"Der Netto-FX-Wert bleibt gleich, die Bruttowerte nicht: "
                 f"{fmt_de(abs(diff_gain))} EUR Gewinne und "
                 f"{fmt_de(abs(diff_loss))} EUR Verluste fallen weg. Das "
-                "wirkt auf Zeile 22, nicht auf Zeile 19."
+                f"wirkt auf Zeile {kap_zeile[22]}, nicht auf Zeile {kap_zeile[19]}."
             )
         else:
             correction_text = (
@@ -3312,7 +3438,7 @@ def _render_kap_variante_b():
         return
     z37_raw = d.get('zeile_37_kapitalertragsteuer_eur', 0)
     z38_raw = d.get('zeile_38_solidaritaetszuschlag_eur', 0)
-    section_title("Deutsche Dividenden (Zeilen 7/37/38)")
+    section_title(f"Deutsche Dividenden (Zeilen 7/{kap_zeile[37]}/{kap_zeile[38]})")
     st.markdown(notice_html({
         'class': 'transparenz', 'severity': 'normal',
         'title': 'Deutsche Dividenden erkannt',
@@ -3321,18 +3447,18 @@ def _render_kap_variante_b():
             f"{fmt_de(z37_raw + z38_raw)} EUR DE-KESt/Soli auf DE-ISINs. Die "
             "deutsche Verwahrstelle hat 26,375 % an der Quelle einbehalten "
             "(§43 EStG), auch wenn IBKR keine Steuerbescheinigung ausstellt. "
-            "Variante A (Default, präzise): Eintragung in Z. 7/37/38. "
+            f"Variante A (Default, präzise): Eintragung in Z. 7/{kap_zeile[37]}/{kap_zeile[38]}. "
             "Variante B (technische Ersatzdarstellung): Bruttodividende nach "
-            "Z. 19, KESt+Soli nach Z. 41, falls das Steuerprogramm Z. 7/37/38 "
+            f"Z. {kap_zeile[19]}, KESt+Soli nach Z. {kap_zeile[41]}, falls das Steuerprogramm Z. 7/{kap_zeile[37]}/{kap_zeile[38]} "
             "ohne Bescheinigung nach §45a EStG sperrt. Variante B ist kein "
             "amtlich belegter Ersatz; vor Abgabe fachlich abstimmen."
         ),
         'target': None,
     }, show_target=False), unsafe_allow_html=True)
     _bind_toggle(
-        _dom, 'variante_b', f"_ui_tg_variante_b_{_dataset_id[:12]}",
-        "Variante B: DE-KESt nach Zeile 19/41 verschieben",
-        "Nur aktivieren, falls das Steuerprogramm Zeile 7/37/38 mangels "
+        _dom, 'variante_b', f"_ui_tg_variante_b_{_input_scope}",
+        f"Variante B: DE-KESt nach Zeile {kap_zeile[19]}/{kap_zeile[41]} verschieben",
+        f"Nur aktivieren, falls das Steuerprogramm Zeile 7/{kap_zeile[37]}/{kap_zeile[38]} mangels "
         "Steuerbescheinigung nicht freischaltet.",
     )
 
@@ -3343,8 +3469,8 @@ def _render_kap_multi_account():
     section_title(f"Aufschlüsselung nach Konten ({n_accounts})")
     with st.expander("Konten im Detail", expanded=False):
         acct_table = (
-            "| Konto | Topf 1 | Topf 2 | Z. 7 | Z. 19 | Z. 37 | Z. 38 | "
-            "Z. 41 |\n"
+            f"| Konto | Topf 1 | Topf 2 | Z. 7 | Z. {kap_zeile[19]} | Z. {kap_zeile[37]} | Z. {kap_zeile[38]} | "
+            f"Z. {kap_zeile[41]} |\n"
             "|-------|-------:|-------:|-----:|------:|------:|------:|"
             "------:|\n")
         for idx, (name, acct_final) in enumerate(
@@ -3429,8 +3555,8 @@ def _render_etf_confirmation_widgets():
         if info.get('review_reason'):
             st.caption(f"Prüfgrund: {info['review_reason']}")
 
-        sel_key = f"_ui_etf_cls_{_dataset_id[:12]}_{isin}"
-        conf_key = f"_ui_etf_conf_{_dataset_id[:12]}_{isin}"
+        sel_key = f"_ui_etf_cls_{_input_scope}_{isin}"
+        conf_key = f"_ui_etf_conf_{_input_scope}_{isin}"
         stored_tfs = _dom['etf_overrides'].get(isin)
         default_label = tfs_to_label.get(stored_tfs, option_labels[0])
 
@@ -3493,7 +3619,7 @@ def render_kap_inv():
         f"{len(kap_inv_lines)} KAP-INV-Formularzeilen werden aus den "
         "Fondsbuchungen abgeleitet; die Eintragungswerte stehen in der "
         "Übersicht. Ausländische Steuer steht ausschließlich in Anlage KAP "
-        "Zeile 41."
+        f"Zeile {kap_zeile[41]}."
     )
 
     general_warnings = [
@@ -3572,14 +3698,14 @@ def render_kap_inv():
         st.warning(
             f"DBA-Beta aktiv: anrechenbare Fonds-Quellensteuer "
             f"{fmt_de(etf_wht)} EUR. Ereignis-Matching und DBA-Caps sind "
-            "experimentell; der Betrag ist bereits in Anlage KAP Zeile 41 "
+            f"experimentell; der Betrag ist bereits in Anlage KAP Zeile {kap_zeile[41]} "
             "enthalten."
         )
     else:
         st.info(
             f"Standardberechnung Fonds-Quellensteuer: {fmt_de(etf_wht)} EUR "
             "(Rohsteuer × (1 − Teilfreistellung)); bereits in Anlage KAP "
-            "Zeile 41 enthalten. Die optionale DBA-Beta ist deaktiviert."
+            f"Zeile {kap_zeile[41]} enthalten. Die optionale DBA-Beta ist deaktiviert."
         )
 
     # Modus-Vergleich Standard vs. Beta — KONTOWEISE auf Kopien (die Beta ist
@@ -3593,7 +3719,7 @@ def render_kap_inv():
             [r['kap_inv']['etf_by_isin'] for r in reports])
         wht_mode_diff = mode_compare['difference_eur']
         compare_table = (
-            "| Fonds-QSt in Zeile 41 | Betrag |\n"
+            f"| Fonds-QSt in Zeile {kap_zeile[41]} | Betrag |\n"
             "|-----------------------|-------:|\n"
             f"| Standardberechnung | {fmt_de(mode_compare['standard_eur'])} |\n"
             f"| DBA-Beta | {fmt_de(mode_compare['beta_eur'])} |\n"
@@ -3614,7 +3740,7 @@ def render_kap_inv():
             )
 
     wht_metric_html = metric_card(
-        "Fonds-Quellensteuer → KAP Z. 41", etf_wht, "info")
+        f"Fonds-Quellensteuer → KAP Z. {kap_zeile[41]}", etf_wht, "info")
     if abs(etf_wht_raw - etf_wht) > 0.01:
         wht_metric_html = (
             metric_card("Fonds-Quellensteuer roh", etf_wht_raw, "info")
@@ -3654,7 +3780,7 @@ def render_kap_inv():
             if e.get('status') == 'dba_unverified')
         if abs(unverified_sum) > 0.01:
             st.warning(
-                f"Zeile 41 enthält {fmt_de(unverified_sum)} EUR "
+                f"Zeile {kap_zeile[41]} enthält {fmt_de(unverified_sum)} EUR "
                 "Fonds-Quellensteuer ohne hinterlegten DBA-Höchstsatz. Der "
                 "Betrag ist nur auf den deutschen 25%-Höchstbetrag begrenzt; "
                 "besteht im Quellenstaat ein Erstattungsanspruch, ist er "
@@ -3893,8 +4019,8 @@ def _render_no_invstg_override_picker():
         "ausgegeben sind und nicht physisch gedeckt sind oder keinen "
         "Lieferanspruch verbriefen, etwa swapbasierte Rohstoff-ETCs. "
         "Ausgewählte Produkte werden aus KAP-INV entfernt und in Anlage "
-        "KAP, Topf 2 berechnet (Ergebnis in Zeile 19, darin enthaltene "
-        "Verluste zusätzlich in Zeile 22, keine Teilfreistellung). Nicht "
+        f"KAP, Topf 2 berechnet (Ergebnis in Zeile {kap_zeile[19]}, darin enthaltene "
+        f"Verluste zusätzlich in Zeile {kap_zeile[22]}, keine Teilfreistellung). Nicht "
         "für US-Personengesellschaften (LP) verwenden. ETCs, deren "
         "Emittent das Kapital nahezu vollständig in den hinterlegten "
         "Rohstoff anlegt und nur Lieferung oder Auszahlung des "
@@ -3902,7 +4028,7 @@ def _render_no_invstg_override_picker():
         "unten). Die Auswahl ändert die Berechnung und löst einen Neulauf "
         "aus."
     )
-    nv_key = f"_ui_nv_overrides_{_dataset_id[:12]}"
+    nv_key = f"_ui_nv_overrides_{_input_scope}"
 
     def _sync_nv():
         _dom['no_invstg_overrides'] = list(st.session_state[nv_key])
@@ -3957,7 +4083,7 @@ def _render_so_override_picker():
         "gehören nicht hierher, sondern zu Kein Investmentfonds (oben). "
         "Die Auswahl ändert die Berechnung und löst einen Neulauf aus."
     )
-    so_key = f"_ui_so_overrides_{_dataset_id[:12]}"
+    so_key = f"_ui_so_overrides_{_input_scope}"
 
     def _sync_so():
         _dom['anlage_so_overrides'] = list(st.session_state[so_key])
@@ -3987,20 +4113,20 @@ def _render_partnership_details():
             "Tool rechnet die realisierten IBKR-Werte pragmatisch in Anlage "
             "KAP (Topf 2) ein, damit der Steuerbericht vollständig bleibt. "
             "Beobachtete US-Quellensteuer wird wegen § 32d Abs. 5 EStG / "
-            "US-PTP-Einbehalt (§ 1446 IRC) nicht automatisch auf Zeile 41 "
+            f"US-PTP-Einbehalt (§ 1446 IRC) nicht automatisch auf Zeile {kap_zeile[41]} "
             "angerechnet und muss separat geprüft werden. Streng nach "
             "deutschem Recht kann eine jährliche Zurechnung über Schedule "
             "K-1/K-3 (beim Fondsanbieter, z. B. taxpackagesupport.com – nicht "
             "im IBKR-Bericht; bei offenen Beständen ggf. auch ohne Verkauf) "
             "mit Überleitungsrechnung erforderlich sein. Die Tabelle nennt "
-            "den exakt in Zeile 19 und Zeile 22 enthaltenen Betrag je ISIN "
+            f"den exakt in Zeile {kap_zeile[19]} und Zeile {kap_zeile[22]} enthaltenen Betrag je ISIN "
             "(für ein Begleitschreiben ans Finanzamt oder zum Herausrechnen "
             "beim Steuerberater)."
         )
         rows = (
             "| Wertpapier | ISIN | Handelsergebnis (bereinigt) | Tageskurs "
-            "| Ausschüttungen | Sonstiges | Summe Topf 2 (Z. 19) "
-            "| Verlust (Z. 22) | QSt beobachtet (n. Z. 41) |\n"
+            f"| Ausschüttungen | Sonstiges | Summe Topf 2 (Z. {kap_zeile[19]}) "
+            f"| Verlust (Z. {kap_zeile[22]}) | QSt beobachtet (n. Z. {kap_zeile[41]}) |\n"
             "|------------|------|----------------------------:|----------:"
             "|---------------:|----------:|---------------------:"
             "|----------------:|--------------------------:|\n"
@@ -4234,21 +4360,23 @@ def _render_transparency_details():
                 "Verkäufe). Der Betrag wird nach Transaktionswert auf die "
                 "Kauf-Fills verteilt: Verkaufssteuer mindert den Schluss-Trade "
                 "sofort, Kaufsteuer wird über die CLOSED_LOTs bis zum Verkauf "
-                "getragen. Ohne CLOSED_LOT-Zeilen im Export (Flex Query: "
+                "getragen, auch aus einem Vorjahr, dessen XML mit hochgeladen "
+                "ist: Dann zählt nur der Anteil der im Steuerjahr verkauften "
+                "Stücke. Ohne CLOSED_LOT-Zeilen im Export (Flex Query: "
                 "Trades, Levels of Detail, Closed Lots) ist die Kaufsteuer "
                 "nicht zuordenbar. Nicht belegbare Buchungen bleiben Prüffall "
                 "und sind in keiner Zeile enthalten."
             )
             ttax_table = (
-                "| Datum | Symbol | Betrag (EUR) | Status | berücksichtigt | "
-                "offen | Fills | Grund |\n"
+                "| Datum | Symbol | Betrag | Status | berücksichtigt (EUR) | "
+                "offen (EUR) | Fills | Grund |\n"
                 "|-------|--------|-------------:|--------|---------------:|"
                 "------:|------:|-------|\n")
             for item in ttax_details:
                 ttax_table += (
                     f"| {esc(str(item.get('date', ''))[:10])} | "
                     f"{esc(str(item.get('symbol', '')))} | "
-                    f"{fmt_de(float(item.get('amount_eur') or 0))} | "
+                    f"{esc(calculate_tax_report.transaction_tax_amount_text(item))} | "
                     f"{esc(calculate_tax_report.get_transaction_tax_status_label(item.get('status')))} | "
                     f"{fmt_de(float(item.get('applied_eur') or 0))} | "
                     f"{fmt_de(float(item.get('deferred_eur') or 0))} | "
@@ -4389,7 +4517,7 @@ def _render_stillhalter_zufluss():
                     "dort bereits enthalten |\n")
             st.markdown(year_table)
             st.info(
-                f"Zeile 19 enthält im aktuellen Jahr {fmt_de(prior_removed)} EUR "
+                f"Zeile {kap_zeile[19]} enthält im aktuellen Jahr {fmt_de(prior_removed)} EUR "
                 "Vorjahres-Prämien weniger.")
 
     if transfer_zufluss_details:
@@ -4771,6 +4899,12 @@ def _render_tax_rules():
     sh_count = audit.get("stillhalter_count", 0)
     sh_eur = audit.get("stillhalter_premium_eur", 0)
     base_curr = d.get("base_currency", "USD")
+    # Im Vordruck 2026 gibt es diese Zeilen nicht mehr, bis 2024 standen
+    # Termingeschäfte auch im Teil ohne Steuerabzug.
+    futures_lines = (
+        "- **Anlage KAP** - Zeilen 9/14 (Termingeschäfte) existieren nur in der "
+        "Sektion mit inländischem Steuerabzug und sind für IBKR nicht relevant"
+        if steuerjahr == 2025 else "")
     with st.container():
         st.markdown(f"""
 ### Zwei-Töpfe-Struktur (§20 Abs. 6 EStG)
@@ -4782,7 +4916,7 @@ Das deutsche Steuerrecht unterscheidet zwei getrennte Verrechnungstöpfe:
 | **Topf 1 - Aktien** | Gewinne und Verluste aus Aktienveräußerungen (STK) | Aktienverluste dürfen **nur** mit Aktiengewinnen verrechnet werden. Überschüsse werden als Verlustvortrag ins nächste Jahr übertragen. |
 | **Topf 2 - Sonstiges** | Optionen, Futures, Anleihen, T-Bills, Dividenden, Zinsen, Stillhalterprämien | Alle Verluste frei mit allen Gewinnen in Topf 2 verrechenbar. |
 
-Das Finanzamt wendet die Verlustverrechnungsbeschränkung anhand der Zeilen 20 und 23 an - der Steuerpflichtige meldet die Bruttowerte.
+Das Finanzamt wendet die Verlustverrechnungsbeschränkung anhand der Zeilen {kap_zeile[20]} und {kap_zeile[23]} an - der Steuerpflichtige meldet die Bruttowerte.
 
 ---
 
@@ -4817,7 +4951,7 @@ Beim Halten von Fremdwährungsguthaben (z.B. USD) auf einem verzinslichen Konto 
 - **FIFO-Methode**: die zuerst erworbenen Beträge werden zuerst veräußert
 - **Rechtsgrundlage**: §20 Abs. 2 S. 1 Nr. 7 EStG, Anlage KAP, Topf 2
 
-**Datenquellen:** Bei EUR-Basiskonten gilt: Enthält die Flex Query `<FxTransactions>`, verwendet das Tool IBKRs FIFO-Ergebnis pro Buchung und kann Schuldtilgungen einzeln prüfen. Bei EUR-Basiskonten dient andernfalls ein hochgeladener IBKR-Standardbericht als aggregierter FIFO-Rohwert (CSV-Upload beim Start oder über "Daten ändern" in der Sidebar; nur bei einem einzelnen Konto aktiv); einzelne Schuldtilgungen sind darin nicht erkennbar. Fehlen beide Quellen, rechnet das Tool bei EUR-Basiskonten selbst eine FIFO-Näherung aus den Kontobewegungen. Vorjahres-XMLs vervollständigen dabei die Lot-Historie, beseitigen aber nicht die Kursnäherung. Ohne Vorjahres-XMLs wird zusätzlich der Jahresanfangsbestand vereinfachend zum 01.01.-Kurs angesetzt. Bei USD-Basiskonten, und bei manchen EUR-Konten nach einem Wechsel der Kontowährung, misst IBKR Währungsergebnisse in US-Dollar; als Fremdwährung gilt dort zum Beispiel der Euro. Das passt nicht zur deutschen Sicht, die das Guthaben in Euro bewertet. Die App übernimmt diese Werte nicht, sondern rechnet selbst eine FIFO in Euro über alle Kontobewegungen je Währung (Statement of Funds) mit denselben Tageskursen wie bei den Wertpapieren (Kurs des Handelstags); bei einem Umtausch gegen Euro zählt der Ausführungskurs. Guthaben, dessen Anschaffung in keinem geladenen Export steht, wird mit dem Kurs am Beginn des ersten lückenlosen Zeitraums angesetzt und als Prüffall gemeldet. Fehlen die Kontobewegungen, gilt der FX-Teil des Kontos als nicht ermittelt; Topf 2, Zeile 19 und Zeile 22 sind dann vorläufig.
+**Datenquellen:** Bei EUR-Basiskonten gilt: Enthält die Flex Query `<FxTransactions>`, verwendet das Tool IBKRs FIFO-Ergebnis pro Buchung und kann Schuldtilgungen einzeln prüfen. Bei EUR-Basiskonten dient andernfalls ein hochgeladener IBKR-Standardbericht als aggregierter FIFO-Rohwert (CSV-Upload beim Start oder über "Daten ändern" in der Sidebar; nur bei einem einzelnen Konto aktiv); einzelne Schuldtilgungen sind darin nicht erkennbar. Fehlen beide Quellen, rechnet das Tool bei EUR-Basiskonten selbst eine FIFO-Näherung aus den Kontobewegungen. Vorjahres-XMLs vervollständigen dabei die Lot-Historie, beseitigen aber nicht die Kursnäherung. Ohne Vorjahres-XMLs wird zusätzlich der Jahresanfangsbestand vereinfachend zum 01.01.-Kurs angesetzt. Bei USD-Basiskonten, und bei manchen EUR-Konten nach einem Wechsel der Kontowährung, misst IBKR Währungsergebnisse in US-Dollar; als Fremdwährung gilt dort zum Beispiel der Euro. Das passt nicht zur deutschen Sicht, die das Guthaben in Euro bewertet. Die App übernimmt diese Werte nicht, sondern rechnet selbst eine FIFO in Euro über alle Kontobewegungen je Währung (Statement of Funds) mit denselben Tageskursen wie bei den Wertpapieren (Kurs des Handelstags); bei einem Umtausch gegen Euro zählt der Ausführungskurs. Guthaben, dessen Anschaffung in keinem geladenen Export steht, wird mit dem Kurs am Beginn des ersten lückenlosen Zeitraums angesetzt und als Prüffall gemeldet. Fehlen die Kontobewegungen, gilt der FX-Teil des Kontos als nicht ermittelt; Topf 2, Zeile {kap_zeile[19]} und Zeile {kap_zeile[22]} sind dann vorläufig.
 
 **Zur Einordnung:** Dass auch der Kauf von Wertpapieren mit Fremdwährung die Fremdwährung veräußert, entspricht dem BFH-Urteil vom 21.01.2014, IX R 11/13 (zu § 23 EStG a.F.). Die Zuordnung zu §20 EStG folgt BMF Rn. 131 und setzt ein verzinsliches Guthaben voraus; bei einem unverzinslichen wäre es § 23 EStG (Anlage SO). Ob die bloße Rückzahlung eines Fremdwährungsguthabens ohne Umtausch steuerbar ist, ist umstritten: Fachveröffentlichungen berichten von einem Beschluss des FG Rheinland-Pfalz im Eilverfahren (08.10.2025, 4 V 1436/25), der bei US-Dollar-Festgeld ernstliche Zweifel sieht.
 
@@ -4840,7 +4974,7 @@ Bei **beiden** Assignment-Typen gilt laut BMF: „Die vereinnahmte Optionsprämi
 ### Dividenden & Payment in Lieu (PIL)
 
 - **Dividenden** (DIV): Laufende Erträge in Topf 2
-- **Deutsche Dividenden mit `- DE Steuer`**: werden separat als Kapitalerträge mit inländischem Steuerabzug behandelt (Zeile 7), nicht als ausländische Kapitalerträge in Zeile 19. Liegt die Buchung auf einem deutschen Investmentfonds, wird die einbehaltene Steuer als Prüffall gemeldet statt automatisch zugeordnet (siehe Quellensteuer-Abschnitt)
+- **Deutsche Dividenden mit `- DE Steuer`**: werden separat als Kapitalerträge mit inländischem Steuerabzug behandelt (Zeile 7), nicht als ausländische Kapitalerträge in Zeile {kap_zeile[19]}. Liegt die Buchung auf einem deutschen Investmentfonds, wird die einbehaltene Steuer als Prüffall gemeldet statt automatisch zugeordnet (siehe Quellensteuer-Abschnitt)
 - **Payment in Lieu** (PIL): Ersatzzahlung wenn Aktien verliehen sind, wird steuerlich wie eine Dividende behandelt und mit diesen zusammen verrechnet
 
 ---
@@ -4853,31 +4987,33 @@ Bei **beiden** Assignment-Typen gilt laut BMF: „Die vereinnahmte Optionsprämi
 
 ---
 
-### Quellensteuer (Zeile 41)
+### Quellensteuer (Zeile {kap_zeile[41]})
 
-Ausländische Quellensteuern auf Dividenden und Zinsen (z.B. 15% US-Quellensteuer) werden in Zeile 41 als **anrechenbare ausländische Steuern** gemeldet. Zeile 41 setzt sich aus zwei Teilen zusammen: der Quellensteuer außerhalb der Fonds und der anrechenbaren Fonds-Quellensteuer aus KAP-INV. Damit steht die Fonds-Quellensteuer genau einmal im Formular; KAP-INV hat keine eigene Quellensteuer-Zeile.
+Ausländische Quellensteuern (z.B. 15% US-Quellensteuer auf Dividenden) werden in Zeile {kap_zeile[41]} als **anrechenbare ausländische Steuern** gemeldet. Zeile {kap_zeile[41]} setzt sich aus zwei Teilen zusammen: der Quellensteuer außerhalb der Fonds und der anrechenbaren Fonds-Quellensteuer aus KAP-INV. Damit steht die Fonds-Quellensteuer genau einmal im Formular; KAP-INV hat keine eigene Quellensteuer-Zeile.
 
-Deutsche Dividendensteuer aus Buchungen mit `- DE Steuer` wird dagegen in Kapitalertragsteuer (Zeile 37) und Solidaritätszuschlag (Zeile 38) aufgeteilt. Wenn das Steuerprogramm diese Zeilen ohne Steuerbescheinigung nach §45a EStG sperrt, bietet "Variante B" eine technische Ersatzdarstellung über Zeile 19 bzw. 41 (Checkbox im Bereich Anlage KAP). Sie ist kein amtlich belegter Ersatz für die Steuerbescheinigung und sollte vor der Abgabe mit Finanzamt oder Steuerberatung abgestimmt werden.
+Quellensteuer auf Guthabenzinsen: IBKR Ireland behält auf Guthabenzinsen 20 % irische Steuer ein. Der anrechenbare Satz für irische Zinsen beträgt laut BZSt-Übersicht 0 %, weil in Irland Anspruch auf volle Entlastung besteht (§32d Abs. 5 EStG). Der Einbehalt fließt deshalb nicht in Zeile {kap_zeile[41]}, sondern erscheint als Prüffall. Die Zinsen selbst bleiben in voller Höhe in Zeile {kap_zeile[19]}.
 
-Korrekturen früherer Ausschüttungen: Erstattet oder belastet IBKR Quellensteuer nachträglich für eine Ausschüttung eines früheren Jahres (typisch sind die Reklassifizierungen von US-Fonds im Februar), gehört die Korrektur zur Anrechnung im Jahr der Ausschüttung. Sie fließt nicht in Zeile 41 dieses Jahres, sondern erscheint als Prüffall mit Wertpapier, Ausschüttungsjahr und Betrag. Die Zuordnung erfolgt über IBKRs `actionID`, die Ausschüttung, Einbehalt und Erstattung verbindet. Eine Erstattung, zu der der Export weder die Ausschüttung noch ein Datum aus einem früheren Jahr enthält, gehört ebenfalls zu einer früheren Ausschüttung. Beides gilt nur, wenn die hochgeladenen Exporte das Steuerjahr lückenlos ab dem 1. Januar abdecken. Beginnen sie später, kann die Ausschüttung auch im Steuerjahr vor Exportbeginn gebucht sein, etwa eine Dividende vom 31. Dezember mit Buchung im Januar: Dann bleibt die Korrektur in Zeile 41 dieses Jahres und erscheint als eigener Prüffall.
+Deutsche Dividendensteuer aus Buchungen mit `- DE Steuer` wird dagegen in Kapitalertragsteuer (Zeile {kap_zeile[37]}) und Solidaritätszuschlag (Zeile {kap_zeile[38]}) aufgeteilt. Wenn das Steuerprogramm diese Zeilen ohne Steuerbescheinigung nach §45a EStG sperrt, bietet "Variante B" eine technische Ersatzdarstellung über Zeile {kap_zeile[19]} bzw. {kap_zeile[41]} (Checkbox im Bereich Anlage KAP). Sie ist kein amtlich belegter Ersatz für die Steuerbescheinigung und sollte vor der Abgabe mit Finanzamt oder Steuerberatung abgestimmt werden.
 
-Sonderfall deutscher Investmentfonds: Behält IBKR deutsche Kapitalertragsteuer auf einem DE-Fonds ein, wird sie weder in Zeile 41 angerechnet noch automatisch in Zeile 37/38 eingetragen. §32d Abs. 5 EStG erfasst nur ausländische Steuern, und die auszahlende Stelle berücksichtigt die Teilfreistellung bereits beim Steuerabzug (§43a Abs. 2 EStG). Der Betrag erscheint als Prüffall ("DE-Steuer auf Fonds") und muss anhand der IBKR-Abrechnung manuell zugeordnet werden.
+Korrekturen früherer Ausschüttungen: Erstattet oder belastet IBKR Quellensteuer nachträglich für eine Ausschüttung eines früheren Jahres (typisch sind die Reklassifizierungen von US-Fonds im Februar), gehört die Korrektur zur Anrechnung im Jahr der Ausschüttung. Sie fließt nicht in Zeile {kap_zeile[41]} dieses Jahres, sondern erscheint als Prüffall mit Wertpapier, Ausschüttungsjahr und Betrag. Die Zuordnung erfolgt über IBKRs `actionID`, die Ausschüttung, Einbehalt und Erstattung verbindet. Eine Erstattung, zu der der Export weder die Ausschüttung noch ein Datum aus einem früheren Jahr enthält, gehört ebenfalls zu einer früheren Ausschüttung. Beides gilt nur, wenn die hochgeladenen Exporte das Steuerjahr lückenlos ab dem 1. Januar abdecken. Beginnen sie später, kann die Ausschüttung auch im Steuerjahr vor Exportbeginn gebucht sein, etwa eine Dividende vom 31. Dezember mit Buchung im Januar: Dann bleibt die Korrektur in Zeile {kap_zeile[41]} dieses Jahres und erscheint als eigener Prüffall.
+
+Sonderfall deutscher Investmentfonds: Behält IBKR deutsche Kapitalertragsteuer auf einem DE-Fonds ein, wird sie weder in Zeile {kap_zeile[41]} angerechnet noch automatisch in Zeile {kap_zeile[37]}/{kap_zeile[38]} eingetragen. §32d Abs. 5 EStG erfasst nur ausländische Steuern, und die auszahlende Stelle berücksichtigt die Teilfreistellung bereits beim Steuerabzug (§43a Abs. 2 EStG). Der Betrag erscheint als Prüffall ("DE-Steuer auf Fonds") und muss anhand der IBKR-Abrechnung manuell zugeordnet werden.
 
 ---
 
 ### Zeilen-Zuordnung Anlage KAP
 
-Da Interactive Brokers ein **ausländischer Broker ohne inländischen Steuerabzug** ist, werden die meisten Einkünfte in der Sektion "Kapitalerträge, die **nicht** dem inländischen Steuerabzug unterlegen haben" (Zeilen 18-23) eingetragen. Ausnahme: deutsche Dividenden mit separat gebuchter `- DE Steuer`.
+Da Interactive Brokers ein **ausländischer Broker ohne inländischen Steuerabzug** ist, werden die meisten Einkünfte in der Sektion "Kapitalerträge, die **nicht** dem inländischen Steuerabzug unterlegen haben" (Zeilen {kap_zeile[18]}-{kap_zeile[23]}) eingetragen. Ausnahme: deutsche Dividenden mit separat gebuchter `- DE Steuer`.
 
 | Zeile | Bedeutung | Berechnung |
 |-------|-----------|------------|
 | **7** | Kapitalerträge mit inländischem Steuerabzug | DE-Dividenden mit passender `- DE Steuer`-Buchung |
-| **19** | Ausländische Kapitalerträge (Netto) | Topf 1 + Topf 2 (Summe aller Erträge und Verluste) |
-| **20** | Davon: Aktiengewinne | Brutto-Aktiengewinne (ohne Verluste) |
-| **22** | Verluste ohne Aktien | Verluste aus Optionen, Futures, Anleihen etc. (positiver Betrag) |
-| **23** | Aktienverluste | Verluste aus Aktienveräußerungen (positiver Betrag) |
-| **37/38** | Kapitalertragsteuer / Soli | Aufteilung deutscher Dividendensteuer (25% + 5,5% Soli) |
-| **41** | Anrechenbare Quellensteuer | Quellensteuer außerhalb der Fonds + anrechenbare Fonds-Quellensteuer aus KAP-INV |
+| **{kap_zeile[19]}** | Ausländische Kapitalerträge (Netto) | Topf 1 + Topf 2 (Summe aller Erträge und Verluste) |
+| **{kap_zeile[20]}** | Davon: Aktiengewinne | Brutto-Aktiengewinne (ohne Verluste) |
+| **{kap_zeile[22]}** | Verluste ohne Aktien | Verluste aus Optionen, Futures, Anleihen etc. (positiver Betrag) |
+| **{kap_zeile[23]}** | Aktienverluste | Verluste aus Aktienveräußerungen (positiver Betrag) |
+| **{kap_zeile[37]}/{kap_zeile[38]}** | Kapitalertragsteuer / Soli | Aufteilung deutscher Dividendensteuer (25% + 5,5% Soli) |
+| **{kap_zeile[41]}** | Anrechenbare Quellensteuer | Quellensteuer außerhalb der Fonds + anrechenbare Fonds-Quellensteuer aus KAP-INV |
 
 ---
 
@@ -4892,7 +5028,7 @@ Da Interactive Brokers ein **ausländischer Broker ohne inländischen Steuerabzu
 - **§20 EStG** - Einkünfte aus Kapitalvermögen
 - **BMF-Schreiben vom 14.05.2025** - "Einzelfragen zur Abgeltungsteuer" (IV C 1 - S 2252/00075/016/070)
 - **Jahressteuergesetz 2024** - Abschaffung des €20.000-Caps für Termingeschäfteverluste (§20 Abs. 6 Satz 5 EStG), rückwirkend für alle offenen Fälle
-- **Anlage KAP** - Zeilen 9/14 (Termingeschäfte) existieren nur in der Sektion mit inländischem Steuerabzug und sind für IBKR nicht relevant
+{futures_lines}
 """)
 
 def _render_processing_method():
@@ -4906,10 +5042,10 @@ Die IBKR Flex Query XML wird in einzelne CSV-Dateien zerlegt. Jede XML-Sektion e
 
 | XML-Sektion | Inhalt | Filter |
 |---|---|---|
-| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid` und `openCloseIndicator`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts) |
+| `<Trades>` | Alle Trades. Felder: `assetCategory`, `fifoPnlRealized`, `fxRateToBase`, `reportDate`, `buySell`, `transactionType`; Pflicht sind `symbol`, `conid`, `transactionID`, `tradePrice` und bei Optionen `underlyingSymbol`, `underlyingConid`, `openCloseIndicator` und `cost`, sonst bricht die Verarbeitung mit einer Fehlermeldung ab | `EXECUTION` → trades.csv, `CLOSED_LOT` → closed_lots.csv (Tageskurs-Korrektur, Zuordnung von Andienungen zu Verkäufen und Eindeckungen, Beleg für Vorjahres-Shorts); aus Vorjahres-XMLs → prior_closed_lots.csv, nur für die Kaufsteuer (TTAX) und als Beleg, welcher Optionsverkauf geschlossen wurde. Fehlen die Trades, obwohl laut Statement of Funds oder Performance-Übersicht gehandelt wurde, erscheint ein kritischer Prüffall |
 | `<StmtFunds>` | Dividenden, Zinsen, Steuern, Gebühren. Felder: `activityCode`, `amount`, `fxRateToBase`, `reportDate`, `transactionID` | Vollständig übernommen; die Berechnung zählt jede Buchung einmal (Schritt 2). Fehlt die Sektion, fehlen diese Beträge im Ergebnis, und es erscheint ein kritischer Prüffall |
 | `<CashReport>` | Jahressummen der Kontobewegungen. Felder: `dividends`, `paymentInLieu`, `brokerInterest`, `bondInterest`, `withholdingTax`, `transactionTax`, `cfdCharges` | Nur wenn `<StmtFunds>` fehlt oder leer ist: Die Summenzeile in Basiswährung belegt im Prüffall, welche Beträge fehlen (Transaktionssteuer ohne den Teil, der schon in den Trades steht). Kein Steuerwert |
-| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>` |
+| `<FIFOPerformanceSummaryInBase>` | Aggregierter PnL pro Instrument. Felder: `assetCategory`, `isin`, `conid`, `realizedSTProfit`, `realizedLTProfit`, `realizedSTLoss`, `realizedLTLoss`, `totalRealizedPnl` | Fallback für Ergebnisse ohne Trade-Zeile (z.B. fällige Anleihen); T-Bill-Fälligkeiten kommen aus `<CorporateActions>`. Die Gesamtzeile ist der Ausgangspunkt der Überleitung zu Zeile {kap_zeile[19]} (Export) |
 | `<FxTransactions>` | FX-Gewinne/-Verluste. Felder: `fxCurrency`, `realizedPL`, `reportDate` | Nur `levelOfDetail=TRANSACTION`; rechnet IBKR dort in US-Dollar, nur Währungsprüfung, kein Steuerwert |
 | `<CorporateActions>` | Kapitalmaßnahmen. Felder: `type`, `actionDescription`, `conid`, `quantity`, `dateTime`, `actionID` | Alle Zeilen → corporate_actions.csv. Aktiensplits (Typ FS/RS/FI bzw. Text „SPLIT x FOR y“) dienen der Umrechnung von Andienungen auf Stückzahlen nach dem Split; fehlt die Sektion, erscheint bei Aktien-Andienungen ein Prüffall-Hinweis. T-Bill-Fälligkeiten (Typ TM) liefern je Kauf-Tranche Kaufzeitpunkt, Anschaffungskosten und Ergebnis; daraus wird die Rückzahlung gebucht |
 | `<ConversionRates>` | IBKR-Tageskurse je Währung (Flex Query: General Configuration, „Include Currency Rates?“) | Kursquelle der Tageskurs-Methode, auch für andere hochgeladene Konten derselben Basiswährung; bei USD-Basis Ergänzung der USD/EUR-Kurse |
@@ -4961,7 +5097,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 | `STK` | `COMMON` / `REIT` / `ADR` | Aktienveräußerung (§20 Abs. 2 Nr. 1) | **Topf 1** |
 | `STK` | `ETF` (InvStG-Fonds) | Investmentfonds (InvStG §2) | **KAP-INV** (optional) |
 | `STK` | `ETF` (no\\_invstg, z.B. VXX/FNGU-ETNs, swapbasierte Rohstoff-ETCs wie BRNT/AIGI, oder manuell als Kein Investmentfonds zugeordnet) | Schuldverschreibung, kein Investmentfonds i.S.d. InvStG (§20 Abs. 2 S. 1 Nr. 7 EStG); bei Rohstoff-ETCs ohne physische Deckung oder ohne Lieferanspruch nach BMF-Schreiben vom 14.05.2025 Rn. 48 und 57 | **Topf 2** |
-| `STK` | `ETF` (katalogisierte Personengesellschaft, derzeit USO/UNG) | §1 Abs. 3 Nr. 2 InvStG (kein InvStG); pragmatisch nach realisierten IBKR-Werten (§20 EStG); QSt nicht automatisch in Z. 41 | **Topf 2** (mit K-1/K-3-Prüfhinweis) |
+| `STK` | `ETF` (katalogisierte Personengesellschaft, derzeit USO/UNG) | §1 Abs. 3 Nr. 2 InvStG (kein InvStG); pragmatisch nach realisierten IBKR-Werten (§20 EStG); QSt nicht automatisch in Z. {kap_zeile[41]} | **Topf 2** (mit K-1/K-3-Prüfhinweis) |
 | `OPT` | | Termingeschäft, Option (§20 Abs. 2 Nr. 3) | Topf 2 |
 | `FUT` | | Termingeschäft, Future (§20 Abs. 2 Nr. 3) | Topf 2 |
 | `FOP` / `FSFOP` | | Termingeschäft, Future-Option (§20 Abs. 2 Nr. 3) | Topf 2 |
@@ -4973,7 +5109,7 @@ Tageskurs-Methode: PnL (EUR) = Erlös × FX_Verkaufstag − AK × FX_Kauftag
 
 Kategorien außerhalb dieser Tabelle werden nicht stillschweigend verworfen: Taucht eine unbekannte `assetCategory` mit einem Ergebnis auf, meldet das Tool sie als Prüffall.
 
-**InvStG-Klassifizierung (optional):** ETFs mit `subCategory="ETF"` werden gegen die belegte Produkttabelle geprüft. Maßgeblich ist §1 Abs. 2 InvStG i.V.m. dem Investmentvermögensbegriff des §1 Abs. 1 KAGB; das geltende Recht verlangt keine Risikomischung. Passive Single-Asset-/Grantor-Trusts wie GLD oder IBIT und registrierte Closed-End-Funds werden deshalb nach der hier vertretenen Auffassung als Investmentfonds behandelt; die Einordnung ist nicht höchstrichterlich geklärt (Gegenauffassung: transparente Behandlung als anteiliges Wirtschaftsgut nach §23 EStG). Ohne verbindlich belegte Kapitalbeteiligungsquote gilt 0% Teilfreistellung; eine fortlaufende Quote über 50% führt zum Aktienfonds mit 30%, über 25% zum Mischfonds mit 15% (§2 Abs. 6, 7 InvStG). Produkte ohne bestätigte Fondsart bleiben aus den KAP-INV-Formularzeilen ausgeschlossen, bis die Fondsart im Bereich Anlage KAP-INV ausdrücklich bestätigt wird; bis dahin erscheinen sie dort als Prüffall. Führt IBKR ein Produkt als ETF, das kein Investmentfonds ist (ETC oder ETN als Schuldverschreibung ohne physische Deckung oder ohne Lieferanspruch), lässt es sich im Bereich Prüffälle manuell als Kein Investmentfonds zuordnen; es wird dann wie die katalogisierten ETNs in Anlage KAP, Topf 2 berechnet (Ergebnis in Z. 19, darin enthaltene Verluste zusätzlich in Z. 22, keine Teilfreistellung; eine etwaige Quellensteuer läuft wie bei Aktien in den Pool für Z. 41) und als Prüffall ausgewiesen. Für US-Personengesellschaften (LP) ist diese Zuordnung nicht gedacht. Der Schalter InvStG-Klassifizierung ist dafür nicht geeignet: Ausgeschaltet rechnet er die Gewinne und Verluste aller Fondsprodukte wie Aktien (Z. 20/23). Katalogisierte Limited Partnerships (derzeit USO und UNG) sind dagegen nach §1 Abs. 3 Nr. 2 InvStG vom InvStG ausgeschlossen. Damit die Berechnung nicht blockiert, werden ihre realisierten IBKR-Werte (PnL, Tageskurs, Ausschüttungen) pragmatisch in Anlage KAP (Topf 2) einbezogen und separat mit einem K-1/K-3-Prüfhinweis sowie dem exakten Verlustanteil (Z. 22) ausgewiesen (analog BMF-Schreiben zur Abgeltungsteuer Rz. 2–3 für das Steuerabzugsverfahren). Beobachtete US-Quellensteuer auf diese Produkte wird wegen §32d Abs. 5 EStG / möglicher US-PTP-Einbehalte (§1446 IRC) bewusst nicht automatisch auf Zeile 41 angerechnet. Nicht katalogisierte börsennotierte Limited Partnerships (IBKR `subCategory="LTD PART"`) werden derzeit nicht automatisch als Personengesellschaft erkannt. Optionen auf ETFs bleiben in Topf 2.
+**InvStG-Klassifizierung (optional):** ETFs mit `subCategory="ETF"` werden gegen die belegte Produkttabelle geprüft. Maßgeblich ist §1 Abs. 2 InvStG i.V.m. dem Investmentvermögensbegriff des §1 Abs. 1 KAGB; das geltende Recht verlangt keine Risikomischung. Passive Single-Asset-/Grantor-Trusts wie GLD oder IBIT und registrierte Closed-End-Funds werden deshalb nach der hier vertretenen Auffassung als Investmentfonds behandelt; die Einordnung ist nicht höchstrichterlich geklärt (Gegenauffassung: transparente Behandlung als anteiliges Wirtschaftsgut nach §23 EStG). Ohne verbindlich belegte Kapitalbeteiligungsquote gilt 0% Teilfreistellung; eine fortlaufende Quote über 50% führt zum Aktienfonds mit 30%, über 25% zum Mischfonds mit 15% (§2 Abs. 6, 7 InvStG). Produkte ohne bestätigte Fondsart bleiben aus den KAP-INV-Formularzeilen ausgeschlossen, bis die Fondsart im Bereich Anlage KAP-INV ausdrücklich bestätigt wird; bis dahin erscheinen sie dort als Prüffall. Führt IBKR ein Produkt als ETF, das kein Investmentfonds ist (ETC oder ETN als Schuldverschreibung ohne physische Deckung oder ohne Lieferanspruch), lässt es sich im Bereich Prüffälle manuell als Kein Investmentfonds zuordnen; es wird dann wie die katalogisierten ETNs in Anlage KAP, Topf 2 berechnet (Ergebnis in Z. {kap_zeile[19]}, darin enthaltene Verluste zusätzlich in Z. {kap_zeile[22]}, keine Teilfreistellung; eine etwaige Quellensteuer läuft wie bei Aktien in den Pool für Z. {kap_zeile[41]}) und als Prüffall ausgewiesen. Für US-Personengesellschaften (LP) ist diese Zuordnung nicht gedacht. Der Schalter InvStG-Klassifizierung ist dafür nicht geeignet: Ausgeschaltet rechnet er die Gewinne und Verluste aller Fondsprodukte wie Aktien (Z. {kap_zeile[20]}/{kap_zeile[23]}). Katalogisierte Limited Partnerships (derzeit USO und UNG) sind dagegen nach §1 Abs. 3 Nr. 2 InvStG vom InvStG ausgeschlossen. Damit die Berechnung nicht blockiert, werden ihre realisierten IBKR-Werte (PnL, Tageskurs, Ausschüttungen) pragmatisch in Anlage KAP (Topf 2) einbezogen und separat mit einem K-1/K-3-Prüfhinweis sowie dem exakten Verlustanteil (Z. {kap_zeile[22]}) ausgewiesen (analog BMF-Schreiben zur Abgeltungsteuer Rz. 2–3 für das Steuerabzugsverfahren). Beobachtete US-Quellensteuer auf diese Produkte wird wegen §32d Abs. 5 EStG / möglicher US-PTP-Einbehalte (§1446 IRC) bewusst nicht automatisch auf Zeile {kap_zeile[41]} angerechnet. Nicht katalogisierte börsennotierte Limited Partnerships (IBKR `subCategory="LTD PART"`) werden derzeit nicht automatisch als Personengesellschaft erkannt. Optionen auf ETFs bleiben in Topf 2.
 
 **Jahresfilter:** Es wird `reportDate` verwendet, nicht `dateTime`. Grund: Trades am Jahresende (z.B. `dateTime=2024-12-29`, Settlement `reportDate=2025-01-02`) gehören steuerlich zum Settlement-Jahr (Zuflussprinzip §11 EStG).
 
@@ -4992,8 +5128,8 @@ Bei Optionsassignments bündelt IBKR die Prämie in den Aktien-PnL. Das BMF verl
 
 **Original-Verkauf finden:**
 - Ob eine Ausführung eröffnet oder schließt, liest das Tool aus IBKRs Kennzeichen `openCloseIndicator` (`O` eröffnet, `C` schließt). Ein Rückkauf oder Long-Verkauf zum Einstand bleibt so eine Schließung, auch wenn das Ergebnis 0 ist. Bei `C;O` schließt eine Ausführung die bestehende Position und eröffnet den Rest in Gegenrichtung; als Optionsverkauf zählt nur der eröffnete Teil. Die geschlossene Menge steht in den Closed Lots der Ausführung, ersatzweise ergibt sie sich aus IBKRs `cost` und `fifoPnlRealized`. Ist die Aufteilung nicht belegbar, zählt die Ausführung als reine Schließung und es erscheint ein Prüffall.
-- Vorrangig über IBKRs Kontraktnummer (`conid`), die auch eine Umbenennung oder einen Split der Optionsserie übersteht. Ohne `conid` über `strike`, `expiry`, `putCall`.
-- Es können mehrere Teilfüllungen sein; verbraucht wird nach FIFO, älteste zuerst.
+- Zugeordnet wird über IBKRs Kontraktnummer (`conid`), die auch eine Umbenennung oder einen Split der Optionsserie übersteht.
+- Welcher Verkauf ausgebucht wird, steht im Closed Lot der Schließung. Fehlt dieser Beleg, gilt der älteste offene Verkauf. Es können mehrere Teilfüllungen sein.
 
 **Prämien-Berechnung:**
 ```
@@ -5007,13 +5143,13 @@ Jede Teilfüllung wird einzeln umgerechnet. Ein gewichteter Durchschnittskurs w�
 - `stocks_gain -= Prämie` (aus Topf 1 entfernen)
 - `options_gain += Prämie` (in Topf 2 als §20 Abs. 1 Nr. 11)
 
-**Put-Andienung gegen einen offenen Aktien-Short:** Deckt eine Put-Andienung einen Short, bucht IBKR den Rückkauf zu Strike minus Prämie. Das Tool rechnet die Prämie aus dem Ergebnis der Eindeckung heraus, sodass zum Strike zurückgekauft wird (BMF Rn. 33, für die Eindeckung eines Leerverkaufs Rn. 196). Den Betrag liest es aus dem geschlossenen Lot ab, das über die Transaktionsnummer auf die Andienung verweist. Ist der Optionsverkauf weder als Trade noch über ein geschlossenes Options-Lot belegt, bleibt die Prämie im Ergebnis der Eindeckung, weil sie dann in Topf 2 fehlt; fehlt er ganz, erscheint dazu ein Prüffall.
+**Put-Andienung gegen einen offenen Aktien-Short:** Deckt eine Put-Andienung einen Short, bucht IBKR den Rückkauf zu Strike minus Prämie. Das Tool rechnet die Prämie aus dem Ergebnis der Eindeckung heraus, sodass zum Strike zurückgekauft wird (BMF Rn. 33, für die Eindeckung eines Leerverkaufs Rn. 196). Den Betrag liest es aus dem geschlossenen Lot ab, das über die Transaktionsnummer auf die Andienung verweist. Ist der Optionsverkauf weder als Trade noch über ein geschlossenes Options-Lot belegt, bleibt die Prämie im Ergebnis der Eindeckung, weil sie dann in Topf 2 fehlt; dazu erscheint ein Prüffall, auch wenn der Verkauf nur für einen Teil der Kontrakte fehlt.
 
 **Future-Optionen (FOP/FSFOP):** Die Gegenkorrektur läuft nicht über Aktien-Lots, sondern über den gelieferten Future: FUT-BookTrade mit identischem Zeitstempel, `conid`, Menge und Multiplikator, Lieferpreis = Strike. Beim späteren Close wird das CLOSED_LOT gegen die Strike-Basis geprüft; nur bei exakter Übereinstimmung (Toleranz 0,05 in Kontraktwährung) wird der Future-PnL um die Netto-Prämie bereinigt und die Kostenbasis auf Strike plus Andienungsgebühr gesetzt. Jede Abweichung wird als Prüffall gemeldet, nicht korrigiert.
 
-**Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Der Original-SELL kommt aus den Vorjahres-XMLs (beim Start oder über "Daten ändern" in der Sidebar hochladen). Fehlt er dort, belegt ihn die Closed-Lot-Zeile der Schließung: Sie nennt Eröffnungstag, Menge und Nettoprämie. Das gilt für Andienung, Rückkauf und Verfall. Nur der Wechselkurs des Verkaufstags kann dann fehlen; angesetzt wird der Tageskurs des Exports, für USD ersatzweise der EZB-Referenzkurs, sonst der zeitlich nächste verfügbare Kurs. Die Tageskurs-Korrektur rechnet mit demselben Kurs, sodass er sich in Zeile 19 aufhebt, solange Tageskurs-Methode und Zuflussprinzip eingeschaltet sind. Ein Prüffall nennt Anzahl und Summe dieser Prämien, weil das Tool nicht prüfen kann, ob sie in der Erklärung des Verkaufsjahres stehen. Belegt weder ein XML noch ein Closed Lot den Original-Verkauf einer Andienung im Steuerjahr, erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde. Wird ein Short aus einem Vorjahr im Steuerjahr glattgestellt, verfällt er oder wird er bar ausgeglichen, enthält IBKRs Ergebnis die Prämie noch einmal; das Tool zieht sie zum Kurs des Verkaufstags ab, sodass im Steuerjahr nur der Rückkaufpreis oder der Barausgleich zählt. Ohne Tageskurs-Methode bleibt bei Fremdwährungsoptionen zusätzlich die Kursdifferenz der Prämie zwischen Verkaufstag und dem Kurs, mit dem IBKR die Schließung bucht, im Ergebnis. Beides steuert der Schalter „Zuflussprinzip“ in der Sidebar. Ausgeschaltet bleiben die Vorjahres-Prämien angedienter und glattgestellter Shorts im Steuerjahr. Das ist eine Vergleichsrechnung für den Fall, dass diese Prämien in der Erklärung des Verkaufsjahres nicht angesetzt wurden, und kein Wahlrecht bei der Zuordnung: Nach BMF Rn. 25 und 33 ist die Prämie bei Vereinnahmung zu erfassen, also im Verkaufsjahr (§ 11 Abs. 1 EStG). Fehlen sie dort, kann eine Pflicht bestehen, jene Erklärung zu berichtigen (§ 153 Abs. 1 AO); wurden sie dort angesetzt, wären sie ausgeschaltet doppelt erfasst. Prämien von Shorts, die im Steuerjahr verkauft wurden, zählen in beiden Stellungen im Steuerjahr; übertragene Shorts werden unabhängig vom Schalter korrigiert. Ebenfalls unabhängig vom Schalter bleibt die Strike-Basis von Aktien und Fondsanteilen aus Andienungen früherer Jahre: Ausgeschaltet fehlt eine Prämie, die auch im Jahr des Optionsverkaufs nicht angesetzt wurde; der Hinweis „Zuflussprinzip ausgeschaltet“ nennt die Anzahl der betroffenen Positionen.
+**Cross-Year:** Wenn die Option in einem Vorjahr verkauft wurde und im Steuerjahr assigned wird, gehört die Prämie ins Vorjahr (Zuflussprinzip). Der Original-SELL kommt aus den Vorjahres-XMLs (beim Start oder über "Daten ändern" in der Sidebar hochladen). Fehlt er dort, belegt ihn die Closed-Lot-Zeile der Schließung: Sie nennt Eröffnungstag, Menge und Nettoprämie. Das gilt für Andienung, Rückkauf und Verfall. Nur der Wechselkurs des Verkaufstags kann dann fehlen; angesetzt wird der Tageskurs des Exports, für USD ersatzweise der EZB-Referenzkurs, sonst der zeitlich nächste verfügbare Kurs. Die Tageskurs-Korrektur rechnet mit demselben Kurs, sodass er sich in Zeile {kap_zeile[19]} aufhebt, solange Tageskurs-Methode und Zuflussprinzip eingeschaltet sind. Ein Prüffall nennt Anzahl und Summe dieser Prämien, weil das Tool nicht prüfen kann, ob sie in der Erklärung des Verkaufsjahres stehen. Ist der Original-Verkauf einer Andienung im Steuerjahr ganz oder teilweise weder durch ein XML noch durch ein Closed Lot belegt, erscheint eine Stillhalter-Warnung mit den betroffenen Serien; die fehlende Prämie bleibt dann unkorrigiert im Aktien-Ergebnis. Fehlt der Original-Verkauf bei einer noch älteren Put-Andienung ganz oder teilweise, wird nur dann ein separater Prüffall angezeigt, wenn das daraus entstandene Aktien-Lot tatsächlich im Steuerjahr veräußert wurde. Wird ein Short aus einem Vorjahr im Steuerjahr glattgestellt, verfällt er oder wird er bar ausgeglichen, enthält IBKRs Ergebnis die Prämie noch einmal; das Tool zieht sie zum Kurs des Verkaufstags ab, sodass im Steuerjahr nur der Rückkaufpreis oder der Barausgleich zählt. Ohne Tageskurs-Methode bleibt bei Fremdwährungsoptionen zusätzlich die Kursdifferenz der Prämie zwischen Verkaufstag und dem Kurs, mit dem IBKR die Schließung bucht, im Ergebnis. Beides steuert der Schalter „Zuflussprinzip“ in der Sidebar. Ausgeschaltet bleiben die Vorjahres-Prämien angedienter und glattgestellter Shorts im Steuerjahr. Das ist eine Vergleichsrechnung für den Fall, dass diese Prämien in der Erklärung des Verkaufsjahres nicht angesetzt wurden, und kein Wahlrecht bei der Zuordnung: Nach BMF Rn. 25 und 33 ist die Prämie bei Vereinnahmung zu erfassen, also im Verkaufsjahr (§ 11 Abs. 1 EStG). Fehlen sie dort, kann eine Pflicht bestehen, jene Erklärung zu berichtigen (§ 153 Abs. 1 AO); wurden sie dort angesetzt, wären sie ausgeschaltet doppelt erfasst. Prämien von Shorts, die im Steuerjahr verkauft wurden, zählen in beiden Stellungen im Steuerjahr; übertragene Shorts werden unabhängig vom Schalter korrigiert. Ebenfalls unabhängig vom Schalter bleibt die Strike-Basis von Aktien und Fondsanteilen aus Andienungen früherer Jahre: Ausgeschaltet fehlt eine Prämie, die auch im Jahr des Optionsverkaufs nicht angesetzt wurde; der Hinweis „Zuflussprinzip ausgeschaltet“ nennt die Anzahl der betroffenen Positionen.
 
-**Optionsüberträge zwischen Konten:** Wird eine Option per Depotübertrag von einem Konto in ein anderes verschoben (Sektion `<Transfers>` der Flex Query), führt IBKR die Kostenbasis fort. Bei einem übertragenen Short ist die Prämie beim abgebenden Konto im Verkaufsjahr zugeflossen; ein Rückkauf oder Verfall im empfangenden Konto enthält sie im IBKR-Ergebnis noch einmal. Das Tool zieht die fortgeführte Kostenbasis deshalb wie bei einer Future-Option-Andienung direkt vom Ergebnis der schließenden Ausführung ab und rechnet die Prämie auch aus der Tageskurs-Korrektur heraus. Im empfangenden Konto zählt so nur der Rückkaufpreis zum Kurs des Rückkauftags, als Verlust in Zeile 22. Die Kostenbasis stammt aus der Closed-Lot-Zeile der Schließung, die IBKR mit Eröffnungstag und Kosten des abgebenden Kontos fortführt, ersatzweise aus den Kostenangaben des Übertrags; belegt keine der beiden sie, bricht die Berechnung ab. Passt keine Closed-Lot-Zeile zum Übertrag, zieht das Tool die Kostenbasis laut Übertrag ab, rechnet die Prämie aber nicht aus der Tageskurs-Korrektur dieser Glattstellung heraus; das erscheint als Prüffall. Eine Andienung eines übertragenen Shorts wird nicht korrigiert, sondern als Prüffall gemeldet. Dasselbe gilt für Aktien und Fondsanteile, die im abgebenden Konto aus einer Put-Andienung stammen, übertragen und dann im empfangenden Konto verkauft wurden: Ihre fortgeführte Kostenbasis ist um die Prämie gemindert, die beim abgebenden Konto als Stillhalterprämie zählt, und das Veräußerungsergebnis enthält sie noch einmal. Der Prüffall nennt die Prämie (Strike minus Kostenbasis), soweit sie sich eindeutig bestimmen lässt; erkannt wird das nur, wenn der Export des abgebenden Kontos mit der Andienung hochgeladen ist. Ist das abgebende Konto nicht hochgeladen und wurde der Short im Steuerjahr eröffnet, fehlen dessen Prämien in der Berechnung; auch das erscheint als Prüffall. Das Tool geht davon aus, dass beide Konten derselben steuerpflichtigen Person gehören. Übertragene Long-Optionen gehen mit ihren ursprünglichen Kaufkosten in den Vergleich der Steuervorschau.
+**Optionsüberträge zwischen Konten:** Wird eine Option per Depotübertrag von einem Konto in ein anderes verschoben (Sektion `<Transfers>` der Flex Query), führt IBKR die Kostenbasis fort. Bei einem übertragenen Short ist die Prämie beim abgebenden Konto im Verkaufsjahr zugeflossen; ein Rückkauf oder Verfall im empfangenden Konto enthält sie im IBKR-Ergebnis noch einmal. Das Tool zieht die fortgeführte Kostenbasis deshalb wie bei einer Future-Option-Andienung direkt vom Ergebnis der schließenden Ausführung ab und rechnet die Prämie auch aus der Tageskurs-Korrektur heraus. Im empfangenden Konto zählt so nur der Rückkaufpreis zum Kurs des Rückkauftags, als Verlust in Zeile {kap_zeile[22]}. Die Kostenbasis stammt aus der Closed-Lot-Zeile der Schließung, die IBKR mit Eröffnungstag und Kosten des abgebenden Kontos fortführt, ersatzweise aus den Kostenangaben des Übertrags; belegt keine der beiden sie, bricht die Berechnung ab. Passt keine Closed-Lot-Zeile zum Übertrag, zieht das Tool die Kostenbasis laut Übertrag ab, rechnet die Prämie aber nicht aus der Tageskurs-Korrektur dieser Glattstellung heraus; das erscheint als Prüffall. Eine Andienung eines übertragenen Shorts wird nicht korrigiert, sondern als Prüffall gemeldet. Dasselbe gilt für Aktien und Fondsanteile, die im abgebenden Konto aus einer Put-Andienung stammen, übertragen und dann im empfangenden Konto verkauft wurden: Ihre fortgeführte Kostenbasis ist um die Prämie gemindert, die beim abgebenden Konto als Stillhalterprämie zählt, und das Veräußerungsergebnis enthält sie noch einmal. Der Prüffall nennt die Prämie (Strike minus Kostenbasis), soweit sie sich eindeutig bestimmen lässt; erkannt wird das nur, wenn der Export des abgebenden Kontos mit der Andienung hochgeladen ist. Ist das abgebende Konto nicht hochgeladen und wurde der Short im Steuerjahr eröffnet, fehlen dessen Prämien in der Berechnung; auch das erscheint als Prüffall. Das Tool geht davon aus, dass beide Konten derselben steuerpflichtigen Person gehören. Übertragene Long-Optionen gehen mit ihren ursprünglichen Kaufkosten in den Vergleich der Steuervorschau.
 
 **Andienungen früherer Jahre:** Wenn Aktien aus Put-Assignments früherer Jahre im Steuerjahr verkauft werden, wird IBKR's PnL korrigiert. Die Prämie zählt im Jahr des Optionsverkaufs und darf die Anschaffungskosten nicht mindern (BMF Rn. 33). Dasselbe gilt, wenn ein Call ohne Aktienbestand angedient wurde und der dabei entstandene Short erst im Steuerjahr eingedeckt wird: IBKR rechnet die Prämie in den Eröffnungserlös ein, sie zählt beim Veräußerungsgewinn aber nicht mit (BMF Rn. 26). Beim Call genügt das XML des Andienungsjahres: Das Tool liest die Prämie aus IBKRs Kostenbasis des Shorts ab. Beim Put muss auch der Optionsverkauf geladen sein. Das Matching läuft über FIFO-Lots; Schreibweisen desselben Basiswerts (Handelsplatz-Suffix, Ticker-Wechsel im Jahresverlauf) werden dabei über die Kontraktnummer oder ISIN zusammengeführt. Die Korrektur geht an die Schließung, die über die Transaktionsnummer zum Lot gehört, ersatzweise an eine Schließung am selben Tag und nur für Reste nach FIFO an weitere. Fehlt das XML des Andienungsjahres, wird nichts korrigiert. Wurde die Position um 16:20 Uhr New Yorker Zeit eröffnet, wie bei IBKR Andienungen und Ausübungen, erscheint dann ein Prüffall; Andienungen mit anderer Buchungszeit erkennt er nicht.
 
@@ -5034,9 +5170,9 @@ Aus `statement_of_funds.csv` werden Cash-Positionen nach `activityCode` zugeordn
 | `INTP` | Stückzinsen (beim Kauf gezahlt) | Negative Einnahmen, Topf 2 (BMF Rn. 51) |
 | `DINT` | Debit Interest (Sollzinsen, Leihgebühren, CFD-Finanzierung) | **Nicht** in Topf 2. Werbungskosten, nach §20 Abs. 9 EStG durch den Sparer-Pauschbetrag abgegolten; nur nachrichtlich |
 | `CFD` | CFD-Zinsen und -Gebühren | Habenzinsen in Topf 2, Finanzierungskosten wie `DINT` nur nachrichtlich |
-| `FRTAX` / `WHT` | Quellensteuer (Withholding Tax) | Zeile 41 (anrechenbar). Ausnahmen: deutsche Kapitalertragsteuer auf DE-Wertpapieren geht nach Zeile 37/38; liegt sie auf einem DE-Fonds, wird sie als Prüffall gemeldet, da §32d Abs. 5 EStG nur ausländische Steuern erfasst und die Formularzuordnung nicht automatisierbar ist. Korrekturen für Ausschüttungen früherer Jahre gehören zur Anrechnung jenes Jahres und erscheinen als Prüffall |
+| `FRTAX` / `WHT` | Quellensteuer (Withholding Tax) | Zeile {kap_zeile[41]} (anrechenbar). Ausnahmen: deutsche Kapitalertragsteuer auf DE-Wertpapieren geht nach Zeile {kap_zeile[37]}/{kap_zeile[38]}; liegt sie auf einem DE-Fonds, wird sie als Prüffall gemeldet, da §32d Abs. 5 EStG nur ausländische Steuern erfasst und die Formularzuordnung nicht automatisierbar ist. Korrekturen für Ausschüttungen früherer Jahre gehören zur Anrechnung jenes Jahres und erscheinen als Prüffall. Quellensteuer auf IBKR-Guthabenzinsen ist nicht anrechenbar (DBA-Satz 0 %) und erscheint als Prüffall |
 | `OFEE` / `STAX` | Gebühren, Umsatzsteuer | Nicht abziehbar (§20 Abs. 9), nur nachrichtlich |
-| `TTAX` | Transaktionssteuer | Nach §20 Abs. 4 EStG ergebniswirksam. IBKR bucht Finanztransaktionssteuern (French Daily Trade Charge Tax 0,3 %, seit 1. April 2025 0,4 %; Spanish Daily Trade Charge Tax 0,2 %) als Tagesaggregat pro Wertpapier. Die Stückzahl der Buchung (Feld `tradeQuantity`, ersatzweise Ende des Buchungstexts) ist die Summe der Kauf-Fills des Tages, bei Käufen und Verkäufen am selben Tag der Nettoerwerb (Käufe abzüglich Verkäufe); der Betrag wird nach Transaktionswert auf die Kauf-Fills verteilt. Verkaufssteuer mindert den Schluss-Trade sofort, Kaufsteuer wird über das geschlossene Lot anteilig bis zum Verkauf getragen; mehrere Schluss-Fills zur selben Sekunde teilen sich ein Lot mengenproportional. Bereits in `Trade.taxes` enthaltene Beträge werden nicht doppelt abgezogen. Prüffall bleiben Buchungen ohne konsistente Zuordnung (Stückzahl passt nicht, gemischte Richtungen, Verkauf ohne CLOSED_LOT-Beleg, Export ohne CLOSED_LOT-Zeilen), Steuern auf Stillhalter-Eröffnungen (Zufluss im Eröffnungsjahr, §11 EStG) sowie Instrumente mit eigenem Rechenweg (Anlage SO). Jede Buchung steht mit Status und Grund im Bereich Rechenwege |
+| `TTAX` | Transaktionssteuer | Nach §20 Abs. 4 EStG ergebniswirksam. IBKR bucht Finanztransaktionssteuern (French Daily Trade Charge Tax 0,3 %, seit 1. April 2025 0,4 %; Spanish Daily Trade Charge Tax 0,2 %) als Tagesaggregat pro Wertpapier. Die Stückzahl der Buchung (Feld `tradeQuantity`, ersatzweise Ende des Buchungstexts) ist die Summe der Kauf-Fills des Tages, bei Käufen und Verkäufen am selben Tag der Nettoerwerb (Käufe abzüglich Verkäufe); der Betrag wird nach Transaktionswert auf die Kauf-Fills verteilt. Verkaufssteuer mindert den Schluss-Trade sofort, Kaufsteuer wird über das geschlossene Lot anteilig bis zum Verkauf getragen; mehrere Schluss-Fills zur selben Sekunde teilen sich ein Lot mengenproportional. Liegt der Kauf in einem Vorjahr, kommt die Buchung aus dem Vorjahres-XML und zählt nur mit dem Anteil der im Steuerjahr verkauften Stücke; ohne dieses XML fehlt sie. Lässt sie sich nicht zuordnen und wird das Wertpapier im Steuerjahr verkauft, ist sie ein Prüffall. Bereits in `Trade.taxes` enthaltene Beträge werden nicht doppelt abgezogen. Prüffall bleiben Buchungen ohne konsistente Zuordnung (Stückzahl passt nicht, gemischte Richtungen, Verkauf ohne CLOSED_LOT-Beleg, Export ohne CLOSED_LOT-Zeilen), Steuern auf Stillhalter-Eröffnungen (Zufluss im Eröffnungsjahr, §11 EStG) sowie Instrumente mit eigenem Rechenweg (Anlage SO). Jede Buchung des Steuerjahres und jede berücksichtigte oder ungeklärte Buchung eines Vorjahres steht mit Status und Grund im Bereich Rechenwege |
 | `BUY` / `SELL` / `ADJ` / `ASSIGN` / `EXE` | Trade- und Settlement-Buchungen | Übersprungen; das realisierte Ergebnis kommt aus den Trade-Daten |
 | `DEP` / `WITH` | Ein- und Auszahlungen | Übersprungen; kein eigener Kapitalertrag |
 | `FOREX` | Devisenumsatz | Übersprungen; das Ergebnis kommt aus der separaten FX-Rechnung |
@@ -5046,7 +5182,7 @@ Buchungscodes außerhalb dieser Tabelle werden nicht stillschweigend übergangen
 
 **Währungsumrechnung (EUR-Basis):** `amount` ist bereits in EUR (BaseCurrency-Ansicht). Keine weitere Umrechnung nötig.
 
-**Jahresfilter:** `reportDate.year == Steuerjahr`. Ausnahme ausländische Quellensteuer: Korrekturen einer Ausschüttung aus einem früheren Jahr gehören zur Anrechnung des Ausschüttungsjahres. Erkannt werden sie über die `actionID`: Gehört keine im Steuerjahr gebuchte Ausschüttung dazu und trägt eine Zeile der Gruppe ein Vorjahresdatum oder erstattet die Gruppe netto, fließen sie nicht in Zeile 41 dieses Jahres und erscheinen als Prüffall. Ohne `actionID` gilt: Vorjahresdatum und keine Dividende mit gleicher ISIN und gleichem Datum im Steuerjahr. Beides setzt voraus, dass die hochgeladenen Exporte das Steuerjahr lückenlos ab dem 1. Januar abdecken (Wochenenden und Neujahr zählen nicht als Lücke). Sonst bleiben die Buchungen im Steuerjahr und erscheinen als Prüffall „Quellensteuer-Korrektur ohne zugehörige Ausschüttung“. Typisch sind die Reklassifizierungen von US-Fonds im Februar.
+**Jahresfilter:** `reportDate.year == Steuerjahr`. Ausnahme ausländische Quellensteuer: Korrekturen einer Ausschüttung aus einem früheren Jahr gehören zur Anrechnung des Ausschüttungsjahres. Erkannt werden sie über die `actionID`: Gehört keine im Steuerjahr gebuchte Ausschüttung dazu und trägt eine Zeile der Gruppe ein Vorjahresdatum oder erstattet die Gruppe netto, fließen sie nicht in Zeile {kap_zeile[41]} dieses Jahres und erscheinen als Prüffall. Ohne `actionID` gilt: Vorjahresdatum und keine Dividende mit gleicher ISIN und gleichem Datum im Steuerjahr. Beides setzt voraus, dass die hochgeladenen Exporte das Steuerjahr lückenlos ab dem 1. Januar abdecken (Wochenenden und Neujahr zählen nicht als Lücke). Sonst bleiben die Buchungen im Steuerjahr und erscheinen als Prüffall „Quellensteuer-Korrektur ohne zugehörige Ausschüttung“. Typisch sind die Reklassifizierungen von US-Fonds im Februar.
 
 ---
 
@@ -5080,7 +5216,7 @@ Fremdwährungsgewinne/-verluste entstehen durch Kursänderungen auf verzinsliche
 
 Von den IBKR-Quellen enthält nur Quelle 1 einzelne Buchungen: Dort filtert das Tool bei aktiver Saldo-Korrektur Schuldtilgungen heraus; Abflüsse bleiben ungekürzt, weil IBKR bei nur teilweise gedeckten Buchungen bereits allein das Ergebnis des gedeckten Teils ausweist. Quelle 2 ist aggregiert und kann diese Prüfung nicht leisten. Bei negativem Währungssaldo und aktiver Korrektur wird der CSV-Wert deshalb nicht verwendet, sondern auf Quelle 3 zurückgefallen. Ist die Korrektur deaktiviert, wird der CSV-Rohwert bewusst unverändert übernommen.
 
-Auch die eigene FIFO trennt Schuldtilgungen je Buchung ab. FX-Gewinne/-Verluste fließen in **Topf 2**. Fehlen bei einem Konto, das IBKR in US-Dollar misst, die Kontobewegungen oder Kurse, bleibt sein FX-Teil offen; Topf 2, Zeile 19 und Zeile 22 sind dann vorläufig.
+Auch die eigene FIFO trennt Schuldtilgungen je Buchung ab. FX-Gewinne/-Verluste fließen in **Topf 2**. Fehlen bei einem Konto, das IBKR in US-Dollar misst, die Kontobewegungen oder Kurse, bleibt sein FX-Teil offen; Topf 2, Zeile {kap_zeile[19]} und Zeile {kap_zeile[22]} sind dann vorläufig.
 
 ---
 
@@ -5094,17 +5230,26 @@ Topf 2 = Dividenden + Zinsen
            (Optionen, Futures, Anleihen, T-Bills und Produkte außerhalb InvStG)
          + Stillhalter-, Zufluss-, FX- und Tageskurs-Anpassungen
 
-Zeile 19 = Topf 1 + Topf 2 (Nettobetrag)
-Zeile 20 = Aktiengewinne (brutto, ohne Verluste)
-Zeile 22 = |Verluste ohne Aktien| (positiver Betrag)
-Zeile 23 = |Aktienverluste| (positiver Betrag)
-Zeile 41 = Quellensteuer außerhalb der Fonds
+Zeile {kap_zeile[19]} = Topf 1 + Topf 2 (Nettobetrag)
+Zeile {kap_zeile[20]} = Aktiengewinne (brutto, ohne Verluste)
+Zeile {kap_zeile[22]} = |Verluste ohne Aktien| (positiver Betrag)
+Zeile {kap_zeile[23]} = |Aktienverluste| (positiver Betrag)
+Zeile {kap_zeile[41]} = Quellensteuer außerhalb der Fonds
            + anrechenbare Fonds-Quellensteuer aus KAP-INV
            (Erstattungsüberschüsse bleiben als negative Korrektur erhalten;
-            Korrekturen für Vorjahres-Ausschüttungen gehören ins Ausschüttungsjahr)
+            Korrekturen für Vorjahres-Ausschüttungen gehören ins Ausschüttungsjahr;
+            Quellensteuer auf Guthabenzinsen ist nicht anrechenbar)
 ```
 
-**Zeile 22 bei Stillhaltergeschäften:** Wird eine verkaufte Option zurückgekauft oder mit Barausgleich ausgeübt, verrechnet das Tool den Rückkaufpreis oder Barausgleich mit der Prämie; in Zeile 22 steht nur ein verbleibender Nettoverlust. Das BMF-Schreiben vom 14.05.2025 trennt beides: Die Prämie ist Einnahme nach §20 Abs. 1 Nr. 11 EStG, die beim Rückkauf gezahlte Prämie ist zum Zeitpunkt der Zahlung negativer Kapitalertrag (Rn. 25, 33), ein Barausgleich ist Verlust aus einem Termingeschäft (Rn. 26, 34). Bei getrenntem Ausweis, wie ihn manche Brokerberichte verwenden, fällt Zeile 22 deshalb höher aus. Zeile 19 ist in beiden Darstellungen gleich. Das Formular legt nicht fest, wie fein Verluste aufzuteilen sind. Nach unserer Auslegung ändert die Darstellung die Steuer nicht, weil die Verlustverrechnungsbeschränkung für Termingeschäfte aufgehoben ist und Zeile 22 nur ausweist, welche Verluste in Zeile 19 enthalten sind.
+**Zeile {kap_zeile[22]} bei Stillhaltergeschäften:** Wird eine verkaufte Option zurückgekauft oder mit Barausgleich ausgeübt, weist IBKR nur das Ergebnis aus, also Prämie minus Zahlung. Das BMF-Schreiben vom 14.05.2025 trennt beides: Die Prämie ist Einnahme nach §20 Abs. 1 Nr. 11 EStG, die beim Rückkauf gezahlte Prämie ist zum Zeitpunkt der Zahlung negativer Kapitalertrag (Rn. 25, 33), ein Barausgleich ist Verlust aus einem Termingeschäft (Rn. 26, 34). Die Zahlung steht deshalb samt Gebühren in voller Höhe in Zeile {kap_zeile[22]}, die Prämie in voller Höhe bei den Gewinnen:
+
+- **Prämie aus einem Vorjahr:** in jedem Steuerjahr. Die Prämie zählt nach dem Zuflussprinzip schon im Verkaufsjahr, hier bleibt nur die Zahlung.
+- **Rückkauf im selben Jahr:** ab dem Steuerjahr 2024. Die seitdem geltende Fassung des §20 Abs. 1 Nr. 11 EStG sieht den Abzug des Rückkaufs von der Prämie nicht mehr vor. Das Formular regelt den Ausweis nicht ausdrücklich, das ist unsere Auslegung. Für frühere Jahre verrechnet das Tool Rückkauf und Prämie.
+- **Barausgleich im selben Jahr:** ab dem Steuerjahr 2025. Der BFH behandelt ihn als eigenen Verlust (VIII R 55/13). Für frühere Jahre verrechnet das Tool ihn mit der Prämie. Von 2021 bis 2024 hatte das Formular für Verluste aus Termingeschäften die eigene Zeile 24. Das Tool bildet sie nicht ab: Einen Barausgleich aus diesen Jahren meldet es als Prüffall, Verluste aus gekauften Optionen und Futures stehen auch für diese Jahre in den Zeilen {kap_zeile[19]} und {kap_zeile[22]}.
+
+Zeile {kap_zeile[19]} ist in beiden Darstellungen gleich. Nach unserer Auslegung ändert sich auch die Steuer nicht, weil die Verlustverrechnungsbeschränkung für Termingeschäfte aufgehoben ist und Zeile {kap_zeile[22]} nur ausweist, welche Verluste in Zeile {kap_zeile[19]} enthalten sind. Die Trade-Details zeigen weiter das Ergebnis je Ausführung. Bei gekauften Optionen zählt ebenfalls das Ergebnis.
+
+**Rückkauf im Folgejahr, Rechtslage bis 2023:** Nach dem BFH-Urteil VIII R 27/21 mindert ein Rückkauf im Folgejahr die Prämie in dem Jahr, in dem sie eingenommen wurde. Das Tool stellt wie die Finanzverwaltung auf das Jahr der Zahlung ab (BMF Rn. 25).
 
 **Anlage KAP-INV (wenn InvStG aktiviert):**
 
@@ -5122,7 +5267,7 @@ Kontrollwert = (ETF-G/V bzw. erhaltene ETF-Ausschüttung) × (1 − TFS);
 ETF-Quellensteuer wird im Standardmodus wie vor dem DBA-Update proportional
 zur Teilfreistellung gekürzt. Optional kann die ausdrücklich als Beta markierte
 ereignisbezogene DBA-/Erstattungsprüfung aktiviert werden. Der Ergebnisbetrag
-wird in Anlage KAP Zeile 41 ausgewiesen.
+wird in Anlage KAP Zeile {kap_zeile[41]} ausgewiesen.
 Veräußerungswerte sind bis zur Berücksichtigung bereits angesetzter
 Vorabpauschalen ausdrücklich noch nicht final.
 ```
@@ -5282,15 +5427,21 @@ def _build_excel(trade_details, trades_by_topf, export_context):
         ("Topf 2", "Zinsen netto", f['interest'], ""),
         ("Topf 2", "Sonstige Gewinne", f['options_gain'], partial_note),
         ("Topf 2", "Sonstige Verluste", f['options_loss'], partial_note),
+        *([("Topf 2", calculate_tax_report.SHORT_CLOSE_LABEL, f['short_close_gross'],
+            "In Gewinnen und Verlusten enthalten, netto 0: Zahlungen für "
+            "Rückkauf und Barausgleich stehen voll bei den Verlusten, Prämien "
+            "voll bei den Gewinnen; die Trade-Details zeigen je Schließung "
+            "nur die Differenz")]
+          if f['short_close_gross'] > 0.005 else []),
         ("Topf 2", "Saldo Sonstiges", f['topf_2'], partial_note),
         ("Anlage KAP", "Zeile 7 - inländischer Steuerabzug", f['zeile_7'], ""),
-        ("Anlage KAP", "Zeile 19 - ausländische Kapitalerträge netto", f['zeile_19'], partial_note),
-        ("Anlage KAP", "Zeile 20 - Aktiengewinne", f['zeile_20'], ""),
-        ("Anlage KAP", "Zeile 22 - Verluste ohne Aktien", f['zeile_22'], partial_note or "positiver Eintrag"),
-        ("Anlage KAP", "Zeile 23 - Aktienverluste", f['zeile_23'], "positiver Eintrag"),
-        ("Anlage KAP", "Zeile 37 - Kapitalertragsteuer", f['zeile_37'], ""),
-        ("Anlage KAP", "Zeile 38 - Solidaritätszuschlag", f['zeile_38'], ""),
-        ("Anlage KAP", "Zeile 41 - ausl. Quellensteuer", f['quellensteuer'], ""),
+        ("Anlage KAP", f"Zeile {kap_zeile[19]} - ausländische Kapitalerträge netto", f['zeile_19'], partial_note),
+        ("Anlage KAP", f"Zeile {kap_zeile[20]} - Aktiengewinne", f['zeile_20'], ""),
+        ("Anlage KAP", f"Zeile {kap_zeile[22]} - Verluste ohne Aktien", f['zeile_22'], partial_note or "positiver Eintrag"),
+        ("Anlage KAP", f"Zeile {kap_zeile[23]} - Aktienverluste", f['zeile_23'], "positiver Eintrag"),
+        ("Anlage KAP", f"Zeile {kap_zeile[37]} - Kapitalertragsteuer", f['zeile_37'], ""),
+        ("Anlage KAP", f"Zeile {kap_zeile[38]} - Solidaritätszuschlag", f['zeile_38'], ""),
+        ("Anlage KAP", f"Zeile {kap_zeile[41]} - ausl. Quellensteuer", f['quellensteuer'], ""),
     ]
     if has_etf:
         for line in kap_inv_form_export.get('lines', []):
@@ -5325,7 +5476,7 @@ def _build_excel(trade_details, trades_by_topf, export_context):
             ))
         summary_rows.append((
             "Anlage KAP-INV",
-            "Fonds-QSt: enthalten in Anlage KAP Zeile 41",
+            f"Fonds-QSt: enthalten in Anlage KAP Zeile {kap_zeile[41]}",
             f['etf_wht'],
             "keine eigene KAP-INV-Zeile",
         ))
@@ -5353,9 +5504,9 @@ def _build_excel(trade_details, trades_by_topf, export_context):
             f"{info.get('ticker', isin)} ({isin}) · in Topf 2 enthalten",
             info.get('included_total', 0),
             f"Pragmatisch in Topf 2 (§20 EStG; {tk_note}); "
-            f"davon Verlust (Z. 22) {fmt_de(info.get('zeile_22_loss', 0))} EUR; "
+            f"davon Verlust (Z. {kap_zeile[22]}) {fmt_de(info.get('zeile_22_loss', 0))} EUR; "
             "§1 Abs. 3 Nr. 2 InvStG – ggf. K-1/K-3 prüfen; "
-            f"QSt beobachtet (nicht in Z. 41) {fmt_de(info.get('wht_reported', 0))} EUR",
+            f"QSt beobachtet (nicht in Z. {kap_zeile[41]}) {fmt_de(info.get('wht_reported', 0))} EUR",
         ))
     if has_so:
         summary_rows.extend([
@@ -5394,7 +5545,7 @@ def _build_excel(trade_details, trades_by_topf, export_context):
                 elif val < -0.005:
                     cell.fill = loss_fill
                     cell.font = loss_font
-        if label.startswith("Saldo ") or label.startswith("Zeile 19") or label.startswith("Erträge "):
+        if label.startswith("Saldo ") or label.startswith(f"Zeile {kap_zeile[19]}") or label.startswith("Erträge "):
             for ci in range(1, len(summary_cols) + 1):
                 ws.cell(row=row_num, column=ci).font = sub_font
                 ws.cell(row=row_num, column=ci).fill = sub_fill
@@ -5416,7 +5567,7 @@ def _build_excel(trade_details, trades_by_topf, export_context):
          if f.get('fx_incomplete') else "inkl. Dividenden, Zinsen, FX, Stillhalter"),
         ("Topf 2", "Trade-Details", trade_topf2_reconciled, "Trades und Korrekturen"),
         ("Topf 2", "Nicht-Trade-Anteil", f['topf_2'] - trade_topf2_reconciled, "Cash-Erträge/Korrekturen, z.B. Dividenden und Zinsen"),
-        ("Anlage KAP", "Zeile 19 minus Topf 1 minus Topf 2", f['zeile_19'] - (f['topf_1'] + f['topf_2']), "sollte 0 sein"),
+        ("Anlage KAP", f"Zeile {kap_zeile[19]} minus Topf 1 minus Topf 2", f['zeile_19'] - (f['topf_1'] + f['topf_2']), "sollte 0 sein"),
     ]
     for ci, cn in enumerate(summary_cols, 1):
         cell = ws.cell(row=row_num, column=ci, value=cn)
@@ -5439,7 +5590,7 @@ def _build_excel(trade_details, trades_by_topf, export_context):
             cell.border = thin_border
             if ci == 3 and isinstance(val, (int, float)):
                 cell.number_format = num_fmt_eur
-        if label in ("Differenz", "Nicht-Trade-Anteil", "Zeile 19 minus Topf 1 minus Topf 2"):
+        if label in ("Differenz", "Nicht-Trade-Anteil", f"Zeile {kap_zeile[19]} minus Topf 1 minus Topf 2"):
             for ci in range(1, len(summary_cols) + 1):
                 ws.cell(row=row_num, column=ci).font = sub_font
                 ws.cell(row=row_num, column=ci).fill = sub_fill
@@ -5701,7 +5852,7 @@ def _build_text_report():
         for item in ttax_details:
             line = (
                 f"  {str(item.get('date', ''))[:10]} {str(item.get('symbol', '')):<20} "
-                f"{fmt_de(float(item.get('amount_eur') or 0)):>10} EUR  "
+                f"{calculate_tax_report.transaction_tax_amount_text(item):>14}  "
                 f"{calculate_tax_report.get_transaction_tax_status_label(item.get('status'))}")
             if int(item.get('fills') or 1) > 1:
                 line += f" (auf {int(item.get('fills'))} Teilausführungen verteilt)"
@@ -5721,7 +5872,7 @@ def _build_text_report():
             "\nQUELLENSTEUER-KORREKTUREN FÜR FRÜHERE AUSSCHÜTTUNGEN\n"
             f"  {len(prior_wht_items)} Buchung(en), netto "
             f"{fmt_de(prior_wht_net)} EUR (positiv = Erstattung). Nicht in "
-            "Zeile 41 dieses Jahres: sie gehören zur Anrechnung im Jahr der "
+            f"Zeile {kap_zeile[41]} dieses Jahres: sie gehören zur Anrechnung im Jahr der "
             "Ausschüttung.\n")
         for item in prior_wht_items:
             prior_wht_export += (
@@ -5744,7 +5895,7 @@ def _build_text_report():
         ]
         if credited_other and uncredited_lp:
             credit_note = (
-                f"{len(credited_other)} Buchung(en) in Zeile 41 dieses Jahres "
+                f"{len(credited_other)} Buchung(en) in Zeile {kap_zeile[41]} dieses Jahres "
                 f"verrechnet; {len(uncredited_lp)} Buchung(en) auf "
                 "US-Personengesellschaften wegen §32d Abs. 5 EStG nicht "
                 "automatisch angerechnet"
@@ -5752,10 +5903,10 @@ def _build_text_report():
         elif uncredited_lp:
             credit_note = (
                 "US-Personengesellschaften: wegen §32d Abs. 5 EStG nicht "
-                "automatisch auf Zeile 41 angerechnet"
+                f"automatisch auf Zeile {kap_zeile[41]} angerechnet"
             )
         else:
-            credit_note = "In Zeile 41 dieses Jahres verrechnet"
+            credit_note = f"In Zeile {kap_zeile[41]} dieses Jahres verrechnet"
         prior_wht_export += (
             "\nQUELLENSTEUER-KORREKTUREN OHNE ZUGEHÖRIGE AUSSCHÜTTUNG "
             "(PRÜFFALL)\n"
@@ -5766,7 +5917,7 @@ def _build_text_report():
             "unbekannt), deshalb auch nicht, in welchem Jahr die zugehörige "
             "Ausschüttung gebucht wurde.\n")
         for item in unresolved_wht_items:
-            tag = ('US-LP (nicht in Z. 41) '
+            tag = (f'US-LP (nicht in Z. {kap_zeile[41]}) '
                    if item.get('uncredited_partnership')
                    else ('Fonds ' if item.get('fund') else ''))
             prior_wht_export += (
@@ -5774,6 +5925,16 @@ def _build_text_report():
                 f"{str(item.get('symbol') or item.get('isin') or ''):<12} "
                 f"{tag}"
                 f"{fmt_de(float(item.get('amount_eur') or 0)):>10} EUR\n")
+
+    if audit['interest_withholding']:
+        prior_wht_export += (
+            f"\nQUELLENSTEUER AUF GUTHABENZINSEN (NICHT IN ZEILE {kap_zeile[41]})\n"
+            "  Nach DBA nicht anrechenbar (§32d Abs. 5 EStG); Erstattung im "
+            "Quellenstaat. Positiv = Rückbuchung.\n")
+        for item in audit['interest_withholding']:
+            prior_wht_export += (
+                f"  {item['reportDate']} {item['description'][:50]:<50} "
+                f"{fmt_de(item['amount_eur']):>10} EUR\n")
 
     inv_export = ""
     kap_inv_entries_export = ""
@@ -5808,11 +5969,11 @@ def _build_text_report():
             )
         inv_export += (
             f"  Fonds-QSt anrechenbar: {fmt_de(etf_wht):>12} EUR  "
-            "→ bereits in Anlage KAP Zeile 41 enthalten\n"
+            f"→ bereits in Anlage KAP Zeile {kap_zeile[41]} enthalten\n"
         )
         kap_inv_entries_export += (
             f"  Fonds-QSt: {fmt_de(etf_wht):>12} EUR  "
-            "→ Anlage KAP Zeile 41, keine KAP-INV-Zeile\n"
+            f"→ Anlage KAP Zeile {kap_zeile[41]}, keine KAP-INV-Zeile\n"
         )
         for warning in kap_inv_form.get('warnings', []):
             inv_export += f"  ACHTUNG: {warning}\n"
@@ -5857,6 +6018,12 @@ def _build_text_report():
             f"N {fmt_de(topf2_breakdown['net']):>10} EUR\n"
             "  Anpassungszeilen sind mit Vorzeichen in G/V addierbar.\n"
         )
+        if final['short_close_gross'] > 0.005:
+            topf2_detail_export += (
+                f"  {calculate_tax_report.SHORT_CLOSE_LABEL}: Zahlungen für Rückkauf und "
+                "Barausgleich stehen voll bei V,\n  Prämien voll bei G; die "
+                "Zeilen darüber enthalten je Schließung nur die Differenz.\n"
+            )
 
     special_products_export = ""
     if no_invstg_summary:
@@ -5884,16 +6051,16 @@ def _build_text_report():
         if de_kest_variante_b:
             de_kest_export = (
                 "\nHINWEIS DEUTSCHE DIVIDENDEN (Variante B aktiv)\n"
-                f"  Bruttodividende {fmt_de(zeile_7)} EUR wurde nach Zeile 19 verschoben.\n"
-                f"  DE-KESt+Soli {fmt_de(z_kest_total)} EUR wurde nach Zeile 41 verschoben.\n"
-                "  Variante A (Z. 7/37/38) ist tax-legally präziser und im GUI umschaltbar.\n"
+                f"  Bruttodividende {fmt_de(zeile_7)} EUR wurde nach Zeile {kap_zeile[19]} verschoben.\n"
+                f"  DE-KESt+Soli {fmt_de(z_kest_total)} EUR wurde nach Zeile {kap_zeile[41]} verschoben.\n"
+                f"  Variante A (Z. 7/{kap_zeile[37]}/{kap_zeile[38]}) ist tax-legally präziser und im GUI umschaltbar.\n"
             )
         else:
             de_kest_export = (
                 "\nHINWEIS DEUTSCHE DIVIDENDEN (Variante A aktiv)\n"
-                "  Falls das Steuerprogramm Z. 7/37/38 nicht freischaltet, alternativ:\n"
-                f"    Zeile 19: +{fmt_de(zeile_7)} EUR  (Bruttodividende)\n"
-                f"    Zeile 41: +{fmt_de(z_kest_total)} EUR  (DE-KESt+Soli als anrechenbare Steuer)\n"
+                f"  Falls das Steuerprogramm Z. 7/{kap_zeile[37]}/{kap_zeile[38]} nicht freischaltet, alternativ:\n"
+                f"    Zeile {kap_zeile[19]}: +{fmt_de(zeile_7)} EUR  (Bruttodividende)\n"
+                f"    Zeile {kap_zeile[41]}: +{fmt_de(z_kest_total)} EUR  (DE-KESt+Soli als anrechenbare Steuer)\n"
                 "  Variante B ist eine technische Ersatzdarstellung und kein amtlich belegter\n"
                 "  Ersatz fuer die Steuerbescheinigung; vor Abgabe fachlich abstimmen.\n"
             )
@@ -5923,7 +6090,7 @@ def _build_text_report():
             "  (derzeit USO/UNG) fallen nach §1 Abs. 3 Nr. 2 InvStG nicht unter das InvStG; streng\n"
             "  nach deutschem Recht kann eine Jahresallokation (Schedule K-1/K-3, z.B. ueber\n"
             "  taxpackagesupport.com) mit Ueberleitungsrechnung erforderlich sein. Beobachtete\n"
-            "  US-Quellensteuer wird wegen §32d Abs. 5 EStG nicht automatisch auf Zeile 41 angerechnet.\n"
+            f"  US-Quellensteuer wird wegen §32d Abs. 5 EStG nicht automatisch auf Zeile {kap_zeile[41]} angerechnet.\n"
         )
         for isin, info in sorted(partnership_summary.items()):
             tk_str = (
@@ -5933,13 +6100,13 @@ def _build_text_report():
             )
             partnership_export += (
                 f"  {info['ticker']:8s} {isin}  "
-                f"Summe in Topf 2 (Z. 19) {fmt_de(info['included_total'])} EUR, "
-                f"davon Verlust (Z. 22) {fmt_de(info['zeile_22_loss'])} EUR "
+                f"Summe in Topf 2 (Z. {kap_zeile[19]}) {fmt_de(info['included_total'])} EUR, "
+                f"davon Verlust (Z. {kap_zeile[22]}) {fmt_de(info['zeile_22_loss'])} EUR "
                 f"(Handelsergebnis bereinigt {fmt_de(info['trade_pnl'])} EUR, "
                 f"Tageskurs {tk_str}, "
                 f"Ausschuettungen {fmt_de(info['distributions'])} EUR, "
                 f"sonstige Cashwerte {fmt_de(info['other_cash'])} EUR), "
-                f"QSt beobachtet (nicht in Z. 41) {fmt_de(info['wht_reported'])} EUR\n"
+                f"QSt beobachtet (nicht in Z. {kap_zeile[41]}) {fmt_de(info['wht_reported'])} EUR\n"
             )
 
     # Alle Prüffälle der Oberfläche; der FX-Prüfhinweis steht schon oben.
@@ -5947,6 +6114,12 @@ def _build_text_report():
         f"\nPRÜFFALL: {n['title']}\n  {n['body']}\n"
         for n in prueffall_notices if n['id'] != 'fx_currency_unresolved'
     )
+    entry_notes_export = ''
+    if vm['entry_notes']:
+        entry_notes_export = '\nBEIM EINTRAGEN IN ELSTER\n' + ''.join(
+            f"  {title}:\n" + textwrap.fill(
+                body, 76, initial_indent='    ', subsequent_indent='    ') + '\n'
+            for title, body in vm['entry_notes'])
     title = 'Steuerbericht'
     if preview:
         title = '\n'.join([
@@ -5981,13 +6154,13 @@ TOPF 2: SONSTIGES (inkl. Termingeschäfte){fx_partial_suffix}
 {topf2_detail_export}{special_products_export}{fx_export}{sh_export}{ttax_export}{prior_wht_export}{inv_export}
 ═══════════════════════════════════════════════════
 ANLAGE KAP {"ZWISCHENSTAND" if preview else "EINTRAGUNGEN"}{zufluss_off_header}
-{"" if abs(final['zeile_7']) <= 0.01 else f"  Zeile 7 (inländischer Steuerabzug): {fmt_de(final['zeile_7']):>7} EUR" + chr(10) + f"  Zeile 37 (Kapitalertragsteuer): {fmt_de(final['zeile_37']):>10} EUR" + chr(10) + f"  Zeile 38 (Solidaritätszuschlag): {fmt_de(final['zeile_38']):>9} EUR" + chr(10)}
-  Zeile 19 (Netto):      {fmt_de(final['zeile_19']):>14} EUR{fx_partial_suffix}
-  Zeile 20 (Aktiengewinne): {fmt_de(final['zeile_20']):>11} EUR
-  Zeile 22 (Verluste o. Aktien): {fmt_de(final['zeile_22']):>8} EUR{fx_partial_suffix}
-  Zeile 23 (Aktienverluste): {fmt_de(final['zeile_23']):>11} EUR
-  Zeile 41 (ausl. Quellensteuer): {fmt_de(final['quellensteuer']):>8} EUR
-{de_kest_export}{kap_inv_entries_export}{"" if not has_so_data else chr(10) + "ANLAGE SO (§23 EStG): PRIVATE VERÄUSSERUNGSGESCHÄFTE" + chr(10) + f"  Physische Gold-ETCs (BFH VIII R 35/14, VIII R 4/15)" + chr(10) + f"  Steuerpflichtig (≤ 1J): {fmt_de(so_taxable):>12} EUR  → Anlage SO" + chr(10) + f"  Steuerfrei (> 1J):      {fmt_de(so_free):>12} EUR" + chr(10)}═══════════════════════════════════════════════════
+{"" if abs(final['zeile_7']) <= 0.01 else f"  Zeile 7 (inländischer Steuerabzug): {fmt_de(final['zeile_7']):>7} EUR" + chr(10) + f"  Zeile {kap_zeile[37]} (Kapitalertragsteuer): {fmt_de(final['zeile_37']):>10} EUR" + chr(10) + f"  Zeile {kap_zeile[38]} (Solidaritätszuschlag): {fmt_de(final['zeile_38']):>9} EUR" + chr(10)}
+  Zeile {kap_zeile[19]} (Netto):      {fmt_de(final['zeile_19']):>14} EUR{fx_partial_suffix}
+  Zeile {kap_zeile[20]} (Aktiengewinne): {fmt_de(final['zeile_20']):>11} EUR
+  Zeile {kap_zeile[22]} (Verluste o. Aktien): {fmt_de(final['zeile_22']):>8} EUR{fx_partial_suffix}
+  Zeile {kap_zeile[23]} (Aktienverluste): {fmt_de(final['zeile_23']):>11} EUR
+  Zeile {kap_zeile[41]} (ausl. Quellensteuer): {fmt_de(final['quellensteuer']):>8} EUR
+{de_kest_export}{kap_inv_entries_export}{"" if not has_so_data else chr(10) + "ANLAGE SO (§23 EStG): PRIVATE VERÄUSSERUNGSGESCHÄFTE" + chr(10) + f"  Physische Gold-ETCs (BFH VIII R 35/14, VIII R 4/15)" + chr(10) + f"  Steuerpflichtig (≤ 1J): {fmt_de(so_taxable):>12} EUR  → Anlage SO" + chr(10) + f"  Steuerfrei (> 1J):      {fmt_de(so_free):>12} EUR" + chr(10)}{entry_notes_export}═══════════════════════════════════════════════════
 """
     return report_text
 
@@ -6078,9 +6251,26 @@ def _build_export_trade_details():
     return trade_details
 
 
+def _statement_bridges():
+    """(Konto, Überleitung, Zeile 19, Zusammensetzung und Buchungen) je Konto.
+
+    Mit den Schaltern der Gesamtsicht, damit die Konten zusammen deren
+    Zeile 19 ergeben.
+    """
+    bridges = []
+    for report, name in zip(reports, account_names):
+        account_final = ui_model.build_final_values(report, toggles)
+        bridges.append((
+            ', '.join(report['audit']['account_ids']) or name,
+            statement_bridge.build_bridge(report, account_final, toggles),
+            account_final['zeile_19'],
+            statement_bridge.build_details(report, account_final, toggles)))
+    return bridges
+
+
 def _build_exports():
-    """XLSX + TXT genau einmal pro view_key erzeugen (lazy, nur im aktiven
-    Export-Renderer). Nach jeder Fondsbestätigung oder Toggle-Änderung
+    """XLSX, TXT und Überleitung genau einmal pro view_key erzeugen (lazy,
+    nur im aktiven Export-Renderer). Nach jeder Fondsbestätigung oder Toggle-Änderung
     ändert sich der view_key; ein alter Export wird nie ausgeliefert."""
     cache = st.session_state.get('export_cache')
     if cache and cache.get('view_key') == vm['view_key']:
@@ -6125,8 +6315,21 @@ def _build_exports():
         xlsx_error = ("Excel-Export nicht verfügbar: openpyxl installieren "
                       "(pip install openpyxl).")
 
+    bridges = _statement_bridges()
+    remarks = [export_context['zufluss_off_note']] if export_context[
+        'zufluss_off_note'] else []
+    if preview:
+        remarks = [preview['status'], *preview['periods'], *remarks]
     cache = {
         'view_key': vm['view_key'],
+        # None, wenn kein Konto eine Gesamtsumme des Kontoauszugs hat.
+        'statement_bridge': statement_bridge.build_page(
+            bridges, final['zeile_19'], steuerjahr, created_at,
+            [n['title'] for n in prueffall_notices], remarks,
+        ) if any(bridge for _, bridge, *_ in bridges) else None,
+        'bridge_rests': [
+            (account, bridge['rest']) for account, bridge, *_ in bridges
+            if bridge and not statement_bridge.is_explained(bridge['rest'])],
         'xlsx': xlsx_data,
         'xlsx_error': xlsx_error,
         'txt': _build_text_report(),
@@ -6144,6 +6347,29 @@ def _build_exports():
     }
     st.session_state['export_cache'] = cache
     return cache
+
+
+def _open_in_browser_button(label, document):
+    """Schaltfläche, die ``document`` ohne Speichern in einem Tab öffnet.
+
+    Streamlit kann nur herunterladen. Der Link zeigt deshalb auf eine
+    Kopie im Speicher des Browsers, sie gilt, solange die App offen ist.
+    Der Rahmen erbt das CSS der App nicht, deshalb kommen die Farben hier
+    direkt aus der Palette.
+    """
+    palette = DESIGN_PALETTES[_design_shown]
+    # <\/ hält ein </script> in der Seite davon ab, dieses Skript zu beenden.
+    content = json.dumps(document).replace('</', '<\\/')
+    components.html(
+        '<style>body{margin:0}a{display:block;box-sizing:border-box;'
+        f'padding:11px;border:1px solid {palette["accent"]};border-radius:8px;'
+        f'text-align:center;text-decoration:none;color:{palette["accent"]};'
+        'font:14px/20px "Source Sans Pro",system-ui,sans-serif}'
+        f'a:hover{{background:{palette["accent-dim"]}}}</style>'
+        f'<a id="open" target="_blank">{html.escape(label)}</a><script>'
+        'document.getElementById("open").href=URL.createObjectURL('
+        f'new Blob([{content}],{{type:"text/html;charset=utf-8"}}))</script>',
+        height=46)
 
 
 def render_export():
@@ -6230,6 +6456,39 @@ def render_export():
     with st.expander("Report als Text anzeigen (zum Kopieren)"):
         st.code(exports['txt'], language=None)
 
+    section_title("Überleitung vom Kontoauszug")
+    if exports['statement_bridge']:
+        _open_in_browser_button(
+            ('Vorläufige Überleitung im Browser öffnen' if provisional
+             else 'Überleitung im Browser öffnen'), exports['statement_bridge'])
+        st.download_button(
+            label=('Vorläufige Überleitung als HTML herunterladen' if provisional
+                   else 'Überleitung als HTML herunterladen'),
+            data=exports['statement_bridge'],
+            file_name=filename + '_ueberleitung.html',
+            mime="text/html",
+            use_container_width=True,
+        )
+        st.caption(
+            "Vom realisierten Ergebnis des IBKR-Kontoauszugs Posten für Posten "
+            f"zu Zeile {kap_zeile[19]}, dazu ihre Zusammensetzung und die einzelnen Dividenden, "
+            "Zinsen und Quellensteuern, zum Lesen und Drucken."
+        )
+    elif d.get('base_currency') != 'EUR':
+        st.caption("Die Überleitung gibt es nur für Konten mit Basiswährung EUR.")
+    else:
+        st.caption(
+            "Für die Überleitung fehlt im Export die Gesamtsumme des "
+            "Kontoauszugs. Sie ist enthalten, wenn in der Flex Query alle "
+            "Sektionen und Felder ausgewählt sind, und wird in jedem Export des "
+            "Steuerjahres gebraucht."
+        )
+    for account, rest in exports['bridge_rests']:
+        st.warning(
+            f"Konto {account}: {fmt_de(rest)} EUR Unterschied zum Kontoauszug "
+            "gehören zu keinem Posten der Überleitung. Die Seite nennt sie "
+            "„Übrige Unterschiede“. Bitte vor der Abgabe klären.")
+
 
 # ── Dispatch: genau ein aktiver Renderer ─────────────────────────────────────
 
@@ -6261,7 +6520,7 @@ if final['fx_incomplete']:
         'class': 'prueffall', 'severity': 'kritisch',
         'title': 'Vorläufige Teilberechnung – FX ungeklärt',
         'body': ('Die übrigen Bereiche wurden berechnet. Die FX-Sektion betroffener '
-                 'Konten fehlt in Topf 2, Zeile 19 und Zeile 22. Diese Werte sind '
+                 f'Konten fehlt in Topf 2, Zeile {kap_zeile[19]} und Zeile {kap_zeile[22]}. Diese Werte sind '
                  'vorläufig und vor der Steuerabgabe zu ergänzen – nicht ermittelt '
                  'bedeutet nicht null. Details und nächste Schritte stehen in der '
                  'FX-Sektion unter Anlage KAP sowie in den Prüffällen und Exporten.'),

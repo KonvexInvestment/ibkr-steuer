@@ -170,7 +170,7 @@ class PriorOpeningsFromLots(unittest.TestCase):
                                          (False, True), (False, False)):
             body = notice(report, 'prior_openings_from_lots', zufluss_on=zufluss_on,
                           tageskurs_on=tageskurs_on)['body']
-            self.assertEqual('Das wirkt auf Zeile 19' in body,
+            self.assertEqual('Das wirkt auf Zeile 16' in body,
                              zufluss_on != tageskurs_on, body)
             other = final(compute(statement(
                 buyback() + buyback_lot(opened=opened), rates={
@@ -393,7 +393,7 @@ class PriorOpeningsFromLots(unittest.TestCase):
             for tageskurs_on in (True, False):
                 body = notice(report, 'prior_openings_from_lots', zufluss_on=zufluss_on,
                               tageskurs_on=tageskurs_on)['body']
-                self.assertEqual('Das wirkt auf Zeile 19' in body, not zufluss_on)
+                self.assertEqual('Das wirkt auf Zeile 16' in body, not zufluss_on)
 
     def test_fx_ledger_ignores_the_opening(self):
         # Ohne FxTransactions nimmt die FIFO-Näherung Kurse aus den Trades.

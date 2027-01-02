@@ -14,6 +14,7 @@ from collections import defaultdict
 from openpyxl import load_workbook
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import calculate_tax_report  # noqa: E402
 import ui_model  # noqa: E402
 
 
@@ -32,7 +33,7 @@ def load_summary_renderer():
         if isinstance(node, ast.FunctionDef) and node.name in wanted
     ]
     assert {node.name for node in nodes} == wanted
-    namespace = {"html": html}
+    namespace = {"html": html, "calculate_tax_report": calculate_tax_report}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), APP_PATH, "exec"),
          namespace)
     return namespace["build_tax_result_summary_html"]
@@ -59,6 +60,7 @@ def load_excel_builder():
             nodes.append(node)
     namespace = {
         "steuerjahr": 2025,
+        "kap_zeile": calculate_tax_report.kap_zeilen(2025),
         "defaultdict": defaultdict,
     }
     exec(compile(ast.Module(body=nodes, type_ignores=[]), APP_PATH, "exec"),
@@ -174,7 +176,8 @@ def test_excel_contains_partnership_details_and_summary():
     final = {
         'stocks_gain': 0.0, 'stocks_loss': 0.0, 'topf_1': 0.0,
         'dividends': 20.0, 'interest': 5.0, 'options_gain': 104.0,
-        'options_loss': 0.0, 'topf_2': 129.0, 'zeile_7': 0.0,
+        'options_loss': 0.0, 'short_close_gross': 0.0, 'topf_2': 129.0,
+        'zeile_7': 0.0,
         'zeile_19': 129.0, 'zeile_20': 0.0, 'zeile_22': 0.0,
         'zeile_23': 0.0, 'zeile_37': 0.0, 'zeile_38': 0.0,
         'quellensteuer': 3.0, 'etf_wht': 0.0,

@@ -3,8 +3,8 @@
 Cross-Year-Same-Series-FIFO-Konflikt: Wenn dieselbe Option-Series sowohl im
 Vorjahr als auch im Steuerjahr angedient wurde, hat der Same-Year-Block frueher
 faelschlich die aeltesten Sells konsumiert (die im Vorjahres-Lauf bereits
-versteuert waren). Pre-consume im _current_year_series_state-Build verschiebt
-den FIFO-Startpunkt auf die juengeren Sells.
+versteuert waren). Die gemeinsame Zuordnung aller Andienungen
+(_collect_assignment_fifo_matches) gibt der frueheren Andienung ihre Sells zuerst.
 
 Mixed-Year-Konsum: Wenn eine Steuerjahr-Andienung Sells aus mehreren Jahren
 konsumiert, muss nur der Vorjahresanteil als cross-year gelten.
@@ -21,9 +21,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from calculate_tax_report import (
     _build_stillhalter_details_for_assignment,
     _claim_long_put_exercise_short_shares,
-    _consume_open_sells_fifo,
+    _collect_assignment_fifo_matches,
+    _consume_assignment_fifo_matches,
     _correction_matches_row,
-    _get_open_option_sells,
     _long_put_exercise_short_openings,
     calculate_tax,
 )
@@ -203,11 +203,9 @@ def test_mixed_year_assignment_splits_cross_year_premium():
         make_assignment("2024-04-15", 7),
     ]
     assignment = trades[-1]
-    state = _get_open_option_sells(
-        trades, "OPT", "100", "2024-12-20", "P", 7, underlying="TEST"
-    )
-    premium_raw, commission_raw, _fx, premium_eur, sells_consumed, consumed = _consume_open_sells_fifo(
-        state, a_qty=7, mult=100, base_currency="EUR"
+    matches = _collect_assignment_fifo_matches(trades, 2024)[id(assignment)]
+    premium_raw, commission_raw, _fx, premium_eur, sells_consumed, consumed = _consume_assignment_fifo_matches(
+        matches, 100, base_currency="EUR"
     )
     assert consumed == 7
 
@@ -1336,6 +1334,68 @@ def test_two_same_day_put_assignments_use_separate_lots():
 
     print("  TC25 Zwei Same-Day-Put-Andienungen nutzen separate Lots: OK")
     print("    Sale1 199 -> 0, Sale2 399 -> 200, dropped leer")
+
+
+def _multi_strike_assignment(sold_strikes):
+    """Drei Puts (50, 40, 44) am selben Tag angedient; je Strike ein Lot.
+
+    Optionen und Lieferungen liegen nicht in Lot-Reihenfolge vor. Prämien
+    netto: 300, 100, 200. Verkauf der gewählten Lots zu 30 je Aktie.
+    """
+    trades, closed_lots = [], []
+    premiums = {"40": 1.01, "44": 2.01, "50": 3.01}
+    day = "2025-06-20"
+    for strike, price in premiums.items():
+        sell = make_sell("2025-06-02", 1, price, strike=strike, expiry=day,
+                         underlying="MST")
+        assignment = make_assignment(day, 1, strike=strike, expiry=day,
+                                     underlying="MST")
+        sell["tradeID"] = f"mst_sell_{strike}"
+        assignment["tradeID"] = f"mst_assign_{strike}"
+        assignment["underlyingConid"] = "777"
+        trades += [sell, assignment]
+    for strike in ("50", "40", "44"):
+        cost = float(strike) * 100 - (premiums[strike] * 100 - 1)
+        delivery = _call_stk_row("MST", f"mst_buy_{strike}", "BUY", "O", 100,
+                                 day, 0, tt="BookTrade", cost=cost)
+        delivery.update(conid="777", transactionID=f"D{strike}",
+                        tradePrice=strike, dateTime=f"{day} 16:20:00")
+        trades.append(delivery)
+        if strike not in sold_strikes:
+            continue
+        sale = _call_stk_row("MST", f"mst_sale_{strike}", "SELL", "C", -100,
+                             "2025-11-10", 3000 - cost, cost=cost)
+        sale.update(conid="777", transactionID=f"S{strike}")
+        trades.append(sale)
+        closed_lots.append({
+            "assetCategory": "STK", "currency": "EUR", "conid": "777",
+            "reportDate": "2025-11-10", "dateTime": sale["dateTime"],
+            "openDateTime": f"{day} 16:20:00", "quantity": "100",
+            "buySell": "SELL", "cost": str(cost),
+            "fifoPnlRealized": str(3000 - cost), "fxRateToBase": "1.0",
+            "symbol": "MST", "underlyingSymbol": "MST",
+            "transactionID": f"D{strike}", "closingTransactionID": f"S{strike}"})
+    return calculate_for_trades(trades, tax_year=2025, closed_lots=closed_lots)
+
+
+def test_same_day_put_assignments_with_different_strikes_match_their_lots():
+    """TC25b: Lots verschiedener Strikes desselben Tages nicht vertauschen.
+
+    Vorher claimte der Put zu 40 das Lot zu 50 (Basis über dem Strike, keine
+    Korrektur) und seine Prämie blieb zusätzlich im Aktienergebnis.
+    """
+    report = _multi_strike_assignment({"50", "40", "44"})
+    assert report["audit"]["stillhalter_corrections_dropped"] == []
+    # Anschaffungskosten = Strikes: 3 × 3.000 − (5.000 + 4.000 + 4.400)
+    assert_close(report["stocks_net_eur"], 9000 - 13400, label="TC25b Aktien")
+    assert_close(report["options_gain_eur"], 100 + 200 + 300,
+                 label="TC25b Prämien")
+
+    # Nur das Lot zu 40 verkauft: allein dessen Prämie wird herausgerechnet.
+    report = _multi_strike_assignment({"40"})
+    assert report["audit"]["stillhalter_corrections_dropped"] == []
+    assert_close(report["stocks_net_eur"], 3000 - 4000, label="TC25b Teilverkauf")
+    print("  TC25b Same-Day-Puts mit verschiedenen Strikes: OK")
 
 
 def test_call_short_cover_without_closed_lots_falls_back_to_trades():

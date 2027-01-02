@@ -31,9 +31,9 @@ import tax_preview
 # Bump when the snapshot payload layout OR the computed values for the same
 # input change; stale session_state snapshots from an older code version are
 # then recomputed instead of rendered.
-SCHEMA_VERSION = 39  # Fondsart der Defiance-Daily-Target-ETFs.
+SCHEMA_VERSION = 47  # Fondsart der Defiance-Daily-Target-ETFs.
 # Bump when the view-model/export layout changes (part of the view key).
-VIEW_SCHEMA_VERSION = 18  # Anzeigen ohne Wirkung auf Werte entfallen.
+VIEW_SCHEMA_VERSION = 25  # Hinweise zum Eintragen: Pauschbetrag bei Zeile 5.
 
 # Owned here (imported module, exactly one instance in sys.modules) because
 # Streamlit creates a fresh __main__ per script run; a lock global in app.py
@@ -120,6 +120,7 @@ def update_upload_dataset(existing=None, *, xml_entries=_UPLOAD_UNCHANGED,
     if xml_entries is _UPLOAD_UNCHANGED:
         files = [dict(entry) for entry in current.get('files', [])]
         dropped = list(current.get('dropped_duplicates', []))
+        extends = list(current.get('extends_dataset_ids', []))
         dataset_id = current.get('dataset_id')
         raw_upload_id = current.get('raw_upload_id')
         if dataset_id is None:
@@ -149,6 +150,7 @@ def update_upload_dataset(existing=None, *, xml_entries=_UPLOAD_UNCHANGED,
                 seen.add(key)
                 files.append(entry)
         dropped = list(validated['dropped_duplicates'])
+        extends = []
         dataset_id = build_dataset_id(files)
         raw_upload_id = build_raw_upload_id(raw_entries)
 
@@ -163,6 +165,7 @@ def update_upload_dataset(existing=None, *, xml_entries=_UPLOAD_UNCHANGED,
         'dropped_duplicates': dropped,
         'dataset_id': dataset_id,
         'raw_upload_id': raw_upload_id,
+        'extends_dataset_ids': extends,
         'csv': csv_value,
     }
 
@@ -175,6 +178,10 @@ def append_xml_uploads(existing, xml_entries):
     complete replacement.  Entries already present by kind/digest are ignored
     here so a still-mounted sidebar selection is not reported as a new
     duplicate on every subsequent addition.
+
+    ``extends_dataset_ids`` names the datasets before the addition, so that
+    the user's inputs can move on to the new one (``carry_over_inputs``). It is
+    a list because several uploads may arrive before the page is built again.
     """
     current = existing or {}
     current_files = [dict(entry) for entry in current.get('files', [])]
@@ -185,9 +192,27 @@ def append_xml_uploads(existing, xml_entries):
         dict(entry) for entry in (xml_entries or [])
         if (entry.get('kind'), entry.get('digest')) not in current_keys
     ]
-    return update_upload_dataset(
-        current, xml_entries=current_files + additions,
-    )
+    if not additions:
+        return dict(current)
+    return {
+        **update_upload_dataset(
+            current, xml_entries=current_files + additions,
+        ),
+        'extends_dataset_ids': [
+            *current.get('extends_dataset_ids', []), current.get('dataset_id')],
+    }
+
+
+def carry_over_inputs(domain):
+    """Copy of the user's inputs for a dataset which got another XML.
+
+    The chosen groups and legs of the Steuervorschau are positions in lists
+    built from the old files; in the new ones they may mean other options.
+    """
+    carried = copy.deepcopy(domain)
+    for field in ('groups', 'legs'):
+        carried.get('preview', {}).pop(field, None)
+    return carried
 
 
 # ── Compute cache protocol ───────────────────────────────────────────────────
@@ -241,19 +266,26 @@ def snapshot_is_current(snapshot, requested_key):
 # ── Toggle inventory ─────────────────────────────────────────────────────────
 # All six tax-relevant options. 'compute' toggles are part of the input_key
 # (they change calculate_tax()); 'view' toggles only change the view key.
+# 'setting' is the name in the settings file; renaming it breaks files of users.
 TOGGLE_INVENTORY = (
-    {'key': 'zufluss', 'label': 'Zuflussprinzip', 'scope': 'view',
+    {'key': 'zufluss', 'setting': 'zuflussprinzip',
+     'label': 'Zuflussprinzip', 'scope': 'view',
      'default': True,
      'visible_when': 'cross_year_details or prior_zufluss_details'},
-    {'key': 'invstg', 'label': 'InvStG/KAP-INV', 'scope': 'view',
+    {'key': 'invstg', 'setting': 'invstg_klassifizierung',
+     'label': 'InvStG/KAP-INV', 'scope': 'view',
      'default': True, 'visible_when': 'etf_data'},
-    {'key': 'tageskurs', 'label': 'Tageskurs-Methode', 'scope': 'view',
+    {'key': 'tageskurs', 'setting': 'tageskurs_methode',
+     'label': 'Tageskurs-Methode', 'scope': 'view',
      'default': True, 'visible_when': 'abs(fx_correction_total) > 0.01'},
-    {'key': 'fx_margin', 'label': 'FX-Saldo-Korrektur', 'scope': 'compute',
+    {'key': 'fx_margin', 'setting': 'fx_saldo_korrektur',
+     'label': 'FX-Saldo-Korrektur', 'scope': 'compute',
      'default': True, 'visible_when': 'fx_results'},
-    {'key': 'dba_beta', 'label': 'DBA-QSt-Beta', 'scope': 'compute',
+    {'key': 'dba_beta', 'setting': 'dba_quellensteuer_beta',
+     'label': 'DBA-QSt-Beta', 'scope': 'compute',
      'default': False, 'visible_when': 'always (Expander)'},
-    {'key': 'variante_b', 'label': 'DE-KESt Variante B', 'scope': 'view',
+    {'key': 'variante_b', 'setting': 'de_kest_variante_b',
+     'label': 'DE-KESt Variante B', 'scope': 'view',
      'default': False, 'visible_when': 'abs(zeile_7_pre_override) > 0.01'},
 )
 
@@ -499,6 +531,15 @@ def build_final_values(report, toggles):
 
     topf_1 = stocks_gain + stocks_loss
     topf_2 = dividends + interest + options_gain + options_loss
+
+    # Rückkauf und Barausgleich verkaufter Optionen stehen getrennt von der
+    # Prämie in Zeile 22 (calculate_tax_report._short_closings). Erst nach dem
+    # Saldo: Das Netto bleibt auch in der letzten Stelle gleich.
+    short_close_gross = sum(
+        closing['gross_tageskurs_eur' if tageskurs_on else 'gross_eur']
+        for closing in audit['short_closings'])
+    options_gain += short_close_gross
+    options_loss -= short_close_gross
     return {
         'stocks_gain': stocks_gain,
         'stocks_loss': stocks_loss,
@@ -522,6 +563,7 @@ def build_final_values(report, toggles):
         'tageskurs_kapinv_corr_raw': kapinv_corr_raw,
         'tageskurs_kapinv_corr': kapinv_corr,
         'zufluss_shift': zufluss_shift,
+        'short_close_gross': short_close_gross,
         # Bei ausgeschaltetem Zuflussprinzip im Steuerjahr verbleibende
         # Vorjahres-Prämien (Andienungen und Glattstellungen), für Exporte.
         'zufluss_prior_premium_kept': (
@@ -639,7 +681,34 @@ def _zufluss_off_notice(report, ctx):
     )
 
 
-def _prior_openings_notice(openings, ctx):
+def _cash_settlement_notice(report, ctx, kap_zeile):
+    """Prüffall: Barausgleich in einem Jahr, dessen Vordruck für Verluste aus
+    Termingeschäften eine eigene, nicht abgebildete Zeile hatte."""
+    year = report['tax_year']
+    settlements = [c for c in report['audit']['short_closings']
+                   if c['kind'] == 'barausgleich']
+    if not settlements or not (  # Verluste ab 2021: § 20 Abs. 6 S. 5 EStG a. F.
+            2021 <= year < calculate_tax_report.SHORT_CLOSE_GROSS_FROM['barausgleich']):
+        return None
+    field = ('payment_tageskurs_eur' if ctx.get('tageskurs_on', True)
+             else 'payment_eur')
+    symbols = ', '.join(f"{c['symbol']} ({c['date']})" for c in settlements)
+    return _notice(
+        'cash_settlement_old_form', 'prueffall', 'normal',
+        'Barausgleich: eigene Zeile im Vordruck 2021 bis 2024',
+        f"Bei {len(settlements)} Schließung(en) verkaufter Optionen wurde ein "
+        f"Barausgleich gezahlt: {symbols}, zusammen "
+        f"{fmt_de(sum(c[field] for c in settlements))} EUR. Der Vordruck "
+        f"{year} hatte für Verluste aus Termingeschäften die eigene Zeile 24, "
+        f"getrennt von Zeile {kap_zeile[19]}. Die App bildet diese Zeile nicht "
+        f"ab und zieht den Barausgleich in Zeile {kap_zeile[19]} ab. Dasselbe "
+        "gilt für Verluste aus gekauften Optionen und Futures. Bitte die "
+        "Aufteilung für dieses Steuerjahr prüfen.",
+        'kap', len(settlements), settlements,
+    )
+
+
+def _prior_openings_notice(openings, ctx, kap_zeile):
     """Prüffall: Vorjahres-Shorts nur über die Closed Lots belegt.
 
     Zuordnung und Prämie in Handelswährung sind belegt. Offen bleibt, ob die
@@ -686,9 +755,9 @@ def _prior_openings_notice(openings, ctx):
             + (date(days[0]) if len(days) == 1
                else f"{date(days[0])} bis {date(days[-1])}")
             + "), der EUR-Betrag ihrer Prämien ist also geschätzt. "
-            + ("Das wirkt auf Zeile 19." if any(map(affects_line_19, guessed)) else
-               "Auf Zeile 19 wirkt dieser Kurs bei den gewählten Einstellungen "
-               "nicht" + (", auf Zeile 22 kann er sich leicht auswirken."
+            + (f"Das wirkt auf Zeile {kap_zeile[19]}." if any(map(affects_line_19, guessed)) else
+               f"Auf Zeile {kap_zeile[19]} wirkt dieser Kurs bei den gewählten Einstellungen "
+               "nicht" + (f", auf Zeile {kap_zeile[22]} kann er sich leicht auswirken."
                           if zufluss_on else ".")))
     elif any(o['fx_source'] == 'ecb' for o in openings):
         body += (" USD-Prämien sind zum EZB-Referenzkurs des Verkaufstags "
@@ -825,7 +894,7 @@ def _option_transfer_notices(report, audit):
     return notices
 
 
-def _transferred_assignment_notice(audit):
+def _transferred_assignment_notice(audit, kap_zeile):
     """Prüffall: verkaufte Aktien aus der Put-Andienung eines anderen Kontos.
 
     Nur gemeldet, nicht korrigiert (calculate_tax_report.
@@ -866,7 +935,8 @@ def _transferred_assignment_notice(audit):
         "die Andienung mit dem Verkauf abgleichen und das Ergebnis "
         "gegebenenfalls um die Prämie in EUR mindern: mit Tageskurs-Methode zum "
         "Kurs des Andienungstags, sonst zum Kurs des Verkaufs. Bei Aktien "
-        "betrifft das Zeile 19 und Zeile 20 oder 23, bei Fonds die "
+        f"betrifft das Zeile {kap_zeile[19]} und Zeile {kap_zeile[20]} oder "
+        f"{kap_zeile[23]}, bei Fonds die "
         "Veräußerungswerte der Anlage KAP-INV vor Teilfreistellung.",
         'prueffaelle', len(sales), sales,
     )
@@ -877,10 +947,12 @@ def fx_review_note(report):
     issues = report.get('fx_unresolved') or []
     if not issues:
         return ''
+    kap_zeile = calculate_tax_report.kap_zeilen(report.get('tax_year'))
     parts = [
         "Vorläufige Teilberechnung – FX ungeklärt. Die übrigen Bereiche wurden "
         "berechnet. Die gesamte FX-Sektion der unten genannten Konten ist "
-        "nicht in den Summen enthalten. Topf 2, Zeile 19 und Zeile 22 sind "
+        f"nicht in den Summen enthalten. Topf 2, Zeile {kap_zeile[19]} und "
+        f"Zeile {kap_zeile[22]} sind "
         "deshalb vorläufig: Vor Übernahme in die Steuererklärung muss das "
         "fehlende FX-Ergebnis gesondert ermittelt und berücksichtigt werden. "
         "Nicht ermittelt bedeutet nicht null. Es kann ein Gewinn oder Verlust "
@@ -1030,7 +1102,7 @@ _FUNDS_GAP_LABELS = (
 )
 
 
-def _funds_section_notice(gaps):
+def _funds_section_notice(gaps, kap_zeile):
     """Prüffall: Exporte ohne Statement of Funds, mit den Summen als Beleg."""
     date = calculate_tax_report.format_german_date
     exports = []
@@ -1052,9 +1124,12 @@ def _funds_section_notice(gaps):
         "Dem Export fehlen die Kontobewegungen (Sektion Statement of Funds). "
         "Nur dort stehen Dividenden, Zinsen, Quellensteuer und "
         "Transaktionssteuern einzeln, deshalb sind sie im Ergebnis nicht "
-        "enthalten. Unvollständig sind die Zeilen 19 und 41, bei Fonds die "
-        "Anlage KAP-INV und bei deutschen Dividenden die Zeilen 7, 37 und 38"
-        + (", durch fehlende Transaktionssteuern auch die Zeilen 20, 22 und 23"
+        f"enthalten. Unvollständig sind die Zeilen {kap_zeile[19]} und "
+        f"{kap_zeile[41]}, bei Fonds die "
+        "Anlage KAP-INV und bei deutschen Dividenden die Zeilen 7, "
+        f"{kap_zeile[37]} und {kap_zeile[38]}"
+        + (", durch fehlende Transaktionssteuern auch die Zeilen "
+           f"{kap_zeile[20]}, {kap_zeile[22]} und {kap_zeile[23]}"
            if trade_lines else "")
         + f". Betroffen: {'; '.join(exports)}. Diese Angaben dienen nur als "
         "Beleg und sind nicht verrechnet. Lösung: in der Flex Query die "
@@ -1066,6 +1141,43 @@ def _funds_section_notice(gaps):
                   'kap', len(gaps), [dict(gap) for gap in gaps]),
         # Fehlende Ausschüttungen betreffen auch die Fondsseite.
         'also_targets': ('kap_inv',),
+    }
+
+
+def _trades_section_notice(gaps):
+    """Prüffall: Exporte ohne Trades, mit dem Beleg, dass gehandelt wurde."""
+    date = calculate_tax_report.format_german_date
+    exports = []
+    for gap in gaps:
+        evidence = []
+        if gap['bookings']:
+            evidence.append(
+                f"{gap['bookings']} "
+                f"{'Handelsbuchung' if gap['bookings'] == 1 else 'Handelsbuchungen'} "
+                "im Statement of Funds")
+        if gap['instruments']:
+            evidence.append(
+                f"{gap['instruments']} "
+                f"{'Instrument' if gap['instruments'] == 1 else 'Instrumente'} "
+                "mit realisiertem Ergebnis in der Performance-Übersicht")
+        exports.append(
+            f"Konto {gap['account_id'] or '?'}, {date(gap['from_date'])} bis "
+            f"{date(gap['to_date'])}: {' und '.join(evidence)}")
+    body = (
+        "Der Export enthält keine ausgeführten Trades, obwohl im Zeitraum "
+        "gehandelt wurde. Stillhalterprämien und Ergebnisse aus Aktien, "
+        "Fonds, Anleihen, Optionen und anderen Derivaten können deshalb "
+        "fehlen. Was die App ersatzweise aus der Performance-Übersicht "
+        "nimmt, ist unvollständig und kann falsch sein. Die Anlagen KAP, "
+        "KAP-INV und SO sind nicht belastbar. Betroffen: "
+        f"{'; '.join(exports)}. Lösung: in der Flex Query die Sektion Trades "
+        "mit allen Feldern und bei Levels of Detail Executions und Closed "
+        "Lots aktivieren und neu exportieren.")
+    return {
+        **_notice('trades_section_missing', 'prueffall', 'kritisch',
+                  'Trades fehlen im Export', body,
+                  'kap', len(gaps), [dict(gap) for gap in gaps]),
+        'also_targets': ('kap_inv', 'anlage_so'),
     }
 
 
@@ -1092,6 +1204,7 @@ def collect_notices(report, context=None):
     """
     ctx = context or {}
     audit = report.get('audit', {}) or {}
+    kap_zeile = calculate_tax_report.kap_zeilen(report.get('tax_year'))
     notices = []
     fx_note = fx_review_note(report)
     if fx_note:
@@ -1102,7 +1215,13 @@ def collect_notices(report, context=None):
         ))
     notices.extend(_fx_ledger_notices(audit.get('fx_ledger') or []))
     if audit.get('funds_gaps'):
-        notices.append(_funds_section_notice(audit['funds_gaps']))
+        notices.append(_funds_section_notice(audit['funds_gaps'], kap_zeile))
+
+    old_form = _cash_settlement_notice(report, ctx, kap_zeile)
+    if old_form:
+        notices.append(old_form)
+    if audit.get('trades_gaps'):
+        notices.append(_trades_section_notice(audit['trades_gaps']))
 
     unmatched = audit.get('stillhalter_unmatched', []) or []
     cy_unmatched = [u for u in unmatched if u.get('type') != 'cross_year']
@@ -1116,7 +1235,7 @@ def collect_notices(report, context=None):
             'stillhalter_unmatched', 'prueffall', 'kritisch',
             'Stillhalterprämie nicht zuordenbar',
             f"Für {len(cy_unmatched)} Andienung(en) fehlt der ursprüngliche "
-            f"Optionsverkauf: {syms}. Die steuerliche Trennung der Prämie vom "
+            f"Optionsverkauf ganz oder teilweise: {syms}. Die steuerliche Trennung der Prämie vom "
             "Ergebnis des gelieferten Basiswerts ist damit nicht belegbar. "
             "Lösung: bei Trades auch die Closed Lots exportieren oder das "
             "Vorjahres-XML mit dem Optionsverkauf zusätzlich hochladen.",
@@ -1131,7 +1250,7 @@ def collect_notices(report, context=None):
             'Vorjahres-Lot ohne Optionsverkauf',
             f"Für {len(prior_unmatched)} frühere Put-Andienung(en), deren "
             f"Aktien-Lot im Steuerjahr veräußert wurde, fehlt der "
-            f"ursprüngliche Optionsverkauf: {syms}. Ohne den Original-Trade "
+            f"ursprüngliche Optionsverkauf ganz oder teilweise: {syms}. Ohne den Original-Trade "
             "kann die damalige Prämie nicht aus dem Aktienergebnis "
             "herausgerechnet werden. Lösung: ältere XML-Historie hochladen.",
             'prueffaelle', len(prior_unmatched), prior_unmatched,
@@ -1157,7 +1276,7 @@ def collect_notices(report, context=None):
 
     if audit.get('prior_openings_from_lots'):
         notices.append(_prior_openings_notice(
-            audit['prior_openings_from_lots'], ctx))
+            audit['prior_openings_from_lots'], ctx, kap_zeile))
 
     zufluss_off = _zufluss_off_notice(report, ctx)
     if zufluss_off:
@@ -1165,7 +1284,7 @@ def collect_notices(report, context=None):
 
     notices.extend(_option_transfer_notices(report, audit))
 
-    transferred_assignments = _transferred_assignment_notice(audit)
+    transferred_assignments = _transferred_assignment_notice(audit, kap_zeile)
     if transferred_assignments:
         notices.append(transferred_assignments)
 
@@ -1184,8 +1303,10 @@ def collect_notices(report, context=None):
             "Closed Lots noch aus den Beträgen der Ausführung belegen; das "
             "Tool behandelt den Verkauf als reine Schließung. War der Short "
             "zum Jahresende noch offen, fehlt seine Prämie deshalb im Zufluss "
-            "des Verkaufsjahres (Zeile 19). Bitte die Ausführung in der IBKR-Abrechnung prüfen "
-            "und die Prämie gegebenenfalls nachtragen.",
+            # Ohne Nummer: Das Verkaufsjahr kann vor dem Steuerjahr liegen.
+            "des Verkaufsjahres (ausländische Kapitalerträge der Anlage KAP). "
+            "Bitte die Ausführung in der IBKR-Abrechnung prüfen und die Prämie "
+            "gegebenenfalls nachtragen.",
             'prueffaelle', len(close_open), close_open,
         ))
 
@@ -1240,7 +1361,7 @@ def collect_notices(report, context=None):
                 "Fondsverkäufen zuordnen: Die Prämie bleibt im "
                 "Veräußerungsergebnis enthalten und wird zusätzlich als "
                 "Stillhalterprämie versteuert. Betroffen sind bis zu "
-                f"{fmt_de(put_nosell)} EUR Prämie; Zeilen 19 bis 23 "
+                f"{fmt_de(put_nosell)} EUR Prämie; Zeilen {kap_zeile[19]} bis {kap_zeile[23]} "
                 "und KAP-INV sind nicht belastbar."
             )
         body += (
@@ -1269,7 +1390,8 @@ def collect_notices(report, context=None):
             "Ausführung zuordnen: Der Export enthält keine Transaction ID, "
             "und mehrere Ausführungen derselben Sekunde schließen dasselbe "
             "Wertpapier. Die Tageskurs-Korrektur stimmt im Saldo, ihre "
-            "Aufteilung auf Gewinne und Verluste (Zeilen 20, 22 und 23) "
+            f"Aufteilung auf Gewinne und Verluste (Zeilen {kap_zeile[20]}, "
+            f"{kap_zeile[22]} und {kap_zeile[23]}) "
             "kann abweichen. Lösung: in der Flex Query unter Trades das Feld "
             "Transaction ID auswählen und neu exportieren.",
             'prueffaelle', unlinked_lots, [dict(lot_coverage)],
@@ -1425,7 +1547,7 @@ def collect_notices(report, context=None):
             f"Wertpapier und Ausschüttungsjahr: {listed}). Angerechnet wird "
             "die Quellensteuer je Kapitalertrag; die Korrekturen gehören "
             "deshalb zur Anrechnung im Jahr der Ausschüttung und sind nicht "
-            "in Zeile 41 dieses Jahres enthalten. Eine Erstattung mindert "
+            f"in Zeile {kap_zeile[41]} dieses Jahres enthalten. Eine Erstattung mindert "
             "die dort angerechnete Quellensteuer, bei Fonds nach "
             "Teilfreistellung. Die Beträge sind zum Kurs am Buchungstag "
             "umgerechnet. Ob der Bescheid jenes Jahres geändert werden muss, "
@@ -1433,6 +1555,27 @@ def collect_notices(report, context=None):
             "können Ausschüttungen dieses Jahres später noch korrigiert "
             "werden.",
             'prueffaelle', len(prior_wht), prior_wht,
+        ))
+
+    interest_wht = audit['interest_withholding']
+    if interest_wht:
+        # IBKR storniert Einbehalte teils ("CANCEL WITHHOLDING ON ...").
+        withheld = -sum(i['amount_eur'] for i in interest_wht
+                        if i['amount_eur'] < 0)
+        cancelled = sum(i['amount_eur'] for i in interest_wht
+                        if i['amount_eur'] > 0)
+        cancelled_text = (f" (zurückgebucht: {fmt_de(cancelled)} EUR)"
+                          if cancelled else '')
+        notices.append(_notice(
+            'interest_withholding', 'prueffall', 'normal',
+            'Quellensteuer auf Guthabenzinsen nicht anrechenbar',
+            f"IBKR hat auf Guthabenzinsen {fmt_de(withheld)} EUR Quellensteuer "
+            f"einbehalten{cancelled_text}. IBKR Ireland behält 20 % ein, nach Art. 11 "
+            "DBA-Irland darf aber nur Deutschland diese Zinsen besteuern. "
+            f"Die Steuer ist deshalb nicht in Zeile {kap_zeile[41]} enthalten (§ 32d Abs. 5 "
+            "EStG). Sie lässt sich nur in Irland erstatten oder dort vorab "
+            "vermeiden (Befreiungsantrag für Gebietsfremde).",
+            'prueffaelle', len(interest_wht), interest_wht,
         ))
 
     # Korrektur einer Ausschuettung, die nicht im Export steht, bei Abdeckung
@@ -1482,22 +1625,22 @@ def collect_notices(report, context=None):
             )
             credit_sentence = (
                 f"{len(credited_items)} Buchung(en) (netto {fmt_de(credited_net, signed=True)} EUR) "
-                "sind in Zeile 41 dieses Jahres verrechnet, bei Fonds im "
+                f"sind in Zeile {kap_zeile[41]} dieses Jahres verrechnet, bei Fonds im "
                 "Standardmodus nach Teilfreistellung. "
                 f"{len(uncredited_lp_items)} Buchung(en) auf "
                 f"US-Personengesellschaften (netto {fmt_de(uncredited_net, signed=True)} EUR) "
-                "wurden wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile 41 "
+                f"wurden wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile {kap_zeile[41]} "
                 "angerechnet."
             )
         elif uncredited_lp_items:
             credit_sentence = (
                 "Die Buchungen betreffen US-Personengesellschaften und wurden "
-                "wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile 41 "
+                f"wegen § 32d Abs. 5 EStG nicht automatisch auf Zeile {kap_zeile[41]} "
                 "angerechnet."
             )
         else:
             credit_sentence = (
-                "Die Buchungen sind in Zeile 41 dieses Jahres verrechnet, bei "
+                f"Die Buchungen sind in Zeile {kap_zeile[41]} dieses Jahres verrechnet, bei "
                 "Fonds im Standardmodus nach Teilfreistellung."
             )
         notices.append(_notice(
@@ -1539,7 +1682,7 @@ def collect_notices(report, context=None):
             "Im Steuerjahr wurde mehr ausländische Quellensteuer erstattet "
             f"als einbehalten ({'; '.join(parts)}). Der Überhang mindert "
             "die Anrechnung anderer Erträge"
-            + (f"; Zeile 41 wäre mit {fmt_de(line_41)} EUR negativ und so "
+            + (f"; Zeile {kap_zeile[41]} wäre mit {fmt_de(line_41)} EUR negativ und so "
                "nicht eintragbar" if line_41 < -0.005 else '')
             + ". Vermutlich gehört die Erstattung zu einer Ausschüttung, "
             "die nicht in diesem Export enthalten ist: aus einem früheren "
@@ -1568,6 +1711,27 @@ def collect_notices(report, context=None):
                 for reason, count in sorted(
                     ttax_reasons.items(), key=lambda kv: (-kv[1], kv[0]))
             ) + ". Einzelbuchungen im Bereich Rechenwege."
+            prior = [item for item in transaction_tax['details']
+                     if item.get('prior_year')
+                     and item.get('status') == 'unmatched']
+            if prior:
+                reason_text += (
+                    f" {len(prior)} TTAX-Buchung(en) aus einem Vorjahr: "
+                    "Kaufsteuer eines im Steuerjahr verkauften Wertpapiers. "
+                    "Sie mindert den Gewinn nur, soweit die verkauften Stücke "
+                    "aus dem besteuerten Kauf stammen.")
+            if any(item['reason'] == 'closed_lot_abdeckung_unvollstaendig'
+                   for item in prior):
+                reason_text += (
+                    " Stammen verkaufte Stücke aus einem Jahr, dessen Export "
+                    "fehlt, diese XML mit hochladen.")
+            unconverted = [
+                calculate_tax_report.transaction_tax_amount_text(item)
+                for item in prior if item.get('unconverted_currency')]
+            if unconverted:
+                reason_text += (
+                    " Ohne Wechselkurs und deshalb nicht im Saldo: "
+                    f"{'; '.join(unconverted)}.")
         notices.append(_notice(
             'unhandled_activity_codes', 'prueffall', 'normal',
             'Cash-Buchungen ohne automatische Zuordnung',
@@ -1632,7 +1796,7 @@ def collect_notices(report, context=None):
         )
         wht_hint = (
             " Beobachtete US-Quellensteuer wurde wegen § 32d Abs. 5 EStG / "
-            "US-PTP-Einbehalt nicht automatisch auf Zeile 41 angerechnet "
+            f"US-PTP-Einbehalt nicht automatisch auf Zeile {kap_zeile[41]} angerechnet "
             "(bitte manuell prüfen)."
             if has_wht else ""
         )
@@ -1645,7 +1809,7 @@ def collect_notices(report, context=None):
             "rechnet die realisierten IBKR-Werte vollständig ein. Streng nach "
             "deutschem Recht kann eine Jahresallokation (Schedule K-1/K-3, "
             "z. B. über taxpackagesupport.com) erforderlich sein. "
-            "Einzelbeträge inkl. Verlustanteil (Z. 22) stehen im Bereich "
+            f"Einzelbeträge inkl. Verlustanteil (Z. {kap_zeile[22]}) stehen im Bereich "
             f"Prüffälle sowie im Export.{wht_hint}",
             'prueffaelle', len(partnership), sorted(partnership.items()),
         ))
@@ -1672,7 +1836,8 @@ def collect_notices(report, context=None):
             "Produktkatalog. Sie passt für ETCs und ETNs, die als "
             "Schuldverschreibung ausgegeben sind und nicht physisch gedeckt "
             "sind oder keinen Lieferanspruch verbriefen: Ergebnis in Zeile "
-            "19, darin enthaltene Verluste zusätzlich in Zeile 22, keine "
+            f"{kap_zeile[19]}, darin enthaltene Verluste zusätzlich in Zeile "
+            f"{kap_zeile[22]}, keine "
             "Teilfreistellung. Bitte anhand der Emissionsbedingungen prüfen. "
             "Nicht gedacht für Fonds (Anlage KAP-INV), für US-"
             "Personengesellschaften (LP) und für ETCs, deren Emittent das "
@@ -1784,7 +1949,8 @@ def collect_notices(report, context=None):
         # Die Näherung rechnet aus den Kontobewegungen; ohne sie gibt es
         # kein Währungsergebnis.
         fx_effect = (
-            "FX-Gewinne/-Verluste fehlen ganz in den Zeilen 19 und 22, weil "
+            f"FX-Gewinne/-Verluste fehlen ganz in den Zeilen {kap_zeile[19]} "
+            f"und {kap_zeile[22]}, weil "
             "auch die Kontobewegungen für eine Näherung fehlen."
             if fx_source == 'none' and audit.get('funds_gaps')
             else "FX-Gewinne/-Verluste werden nur approximiert.")
@@ -1957,6 +2123,64 @@ def notice_counts(notices):
     }
 
 
+# ── Hinweise zum Eintragen ───────────────────────────────────────────────────
+
+# Was die ELSTER-Hilfe mit „Stillhalterprämien und Termingeschäfte“ meint.
+DERIVATIVE_LABELS = frozenset(
+    {'Stillhalterprämien'} | {calculate_tax_report.TOPF2_CAT_LABELS[category]
+                              for category in ('OPT', 'FUT', 'CFD')})
+
+
+def build_entry_notes(report, final):
+    """Was beim Übertragen in ELSTER zu beachten ist, als (Titel, Text).
+
+    Belege: Vordruck 2025 (Felder mit und ohne Cent), ELSTER-Hilfe 2025 und
+    2026 zur Anlage KAP (Sparer-Pauschbetrag, Zeilen 4 bis 6, Zeilen 21, 24 und
+    25 im Jahr 2026), ELSTER-Forum (Fehlermeldung ohne Antrag zu Zeile 7).
+    """
+    year = report.get('tax_year')
+    z = calculate_tax_report.kap_zeilen(year)
+    has_line_7 = abs(final['zeile_7']) > 0.01
+    tax_lines = (f"den Zeilen {z[37]}, {z[38]} und {z[41]}" if has_line_7
+                 else f"Zeile {z[41]}")
+    notes = [('Volle Euro', (
+        "Erträge, Gewinne und Verluste in allen Anlagen ohne Cent eintragen, "
+        f"Steuerbeträge in {tax_lines} mit Cent. Runden ist zu eigenen Gunsten "
+        "üblich: Erträge und Gewinne abrunden, Verluste in "
+        f"Zeile {z[22]} und {z[23]} aufrunden. Ein Minus wird dabei größer, "
+        "aus -100,40 wird -101."
+    ))]
+    if has_line_7:
+        notes.append(('Zeile 7 braucht einen Antrag', (
+            "Ohne Haken in Zeile 4, 5 oder 6 meldet ELSTER einen Fehler. "
+            "Kirchensteuerpflichtige haken Zeile 6 an, weil keine "
+            "Kirchensteuer einbehalten wurde. Sonst kommen Zeile 5 "
+            "(Überprüfung des Steuereinbehalts) oder Zeile 4 "
+            "(Günstigerprüfung für sämtliche Kapitalerträge, bei "
+            "Zusammenveranlagung für beide) in Frage. Mit Zeile 5 sind "
+            f"Zeile {z[16]} und {z[17]} beide auszufüllen, notfalls mit 0."
+        )))
+    notes.append(('Sparer-Pauschbetrag angeben, auch wenn er 0 ist', (
+        "Gemeint ist der Teil, den andere Banken über Freistellungsaufträge "
+        f"schon genutzt haben. Er gehört in Zeile {z[17]}, wenn deren Erträge "
+        f"nicht in dieser Anlage KAP stehen, sonst in Zeile {z[16]}. Ohne "
+        f"Freistellungsauftrag steht in Zeile {z[17]} eine 0. Mit "
+        "Günstigerprüfung (Zeile 4) müssen auch die Erträge der anderen Banken "
+        f"in die Anlage KAP. Zeile {z[17]} bleibt dann leer, und der Betrag "
+        f"oder die 0 gehört in Zeile {z[16]}."
+    )))
+    if year == 2026 and DERIVATIVE_LABELS & set(report['topf2_by_category']):
+        notes.append(('Optionen, Futures und CFDs nicht in Zeile 21, 24 oder 25', (
+            "Die ELSTER-Hilfe 2026 nennt diese Zeilen noch für "
+            "Stillhalterprämien, Termingeschäfte und wertlos ausgebuchte "
+            "Wertpapiere. Im Formular 2026 stehen dort Prozess- und "
+            "Verzugszinsen sowie Erträge aus Darlehen an nahestehende "
+            f"Personen. Prämien, Gewinne und Verluste sind in Zeile {z[19]} "
+            f"enthalten, die Verluste zusätzlich in Zeile {z[22]}."
+        )))
+    return notes
+
+
 # ── View model assembly ──────────────────────────────────────────────────────
 
 def build_view_model(d, domain, context=None):
@@ -2031,6 +2255,8 @@ def build_view_model(d, domain, context=None):
     return {
         'final': final,
         'preview': preview,
+        # Ein Teiljahr wird nicht eingetragen.
+        'entry_notes': [] if preview else build_entry_notes(d, final),
         'toggles': toggles,
         'toggle_availability': availability,
         'kap_inv_form': kap_inv_form,

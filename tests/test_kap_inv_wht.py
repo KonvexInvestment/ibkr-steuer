@@ -346,6 +346,45 @@ def test_prior_year_corrections_of_stocks_leave_current_year_tax_intact():
     assert sorted(i["amount_eur"] for i in rd["audit"]["prior_year_withholding"]) == [-12, 30]
 
 
+def test_withholding_on_broker_credit_interest_is_not_creditable():
+    # IBKR Ireland behält 20 % ein; der DBA-Satz für Zinsen ist 0 %. Der
+    # Einbehalt auf die Dividende bleibt anrechenbar.
+    common = {"currency": "EUR", "reportDate": "2025-08-06", "date": "2025-08-06"}
+    rd = calculate_for_funds([
+        {**common, "activityCode": "CINT", "amount": "100",
+         "activityDescription": "EUR Credit Interest for Jul-2025"},
+        {**common, "activityCode": "FRTAX", "amount": "-20",
+         "activityDescription": "Withholding @ 20% on Credit Interest for Jul-2025"},
+        {**common, "activityCode": "DIV", "amount": "100",
+         "isin": "US0378331005", "symbol": "AAPL"},
+        {**common, "activityCode": "FRTAX", "amount": "-15",
+         "isin": "US0378331005", "symbol": "AAPL"},
+    ])
+    assert rd["interest_eur"] == 100
+    assert rd["zeile_41_withholding_tax_eur"] == 15
+    assert [i["amount_eur"] for i in rd["audit"]["interest_withholding"]] == [-20]
+
+
+def test_cancelled_withholding_on_credit_interest_leaves_line_41_alone():
+    # IBKR bucht Stornos als "CANCEL WITHHOLDING ON Credit Interest". Auch
+    # sie gehoeren nicht in Zeile 41; die 871(m)-Steuer ohne ISIN bleibt dort.
+    common = {"currency": "EUR", "reportDate": "2025-08-14", "date": "2025-08-14",
+              "activityCode": "FRTAX"}
+    rd = calculate_for_funds([
+        {**common, "amount": "-20",
+         "activityDescription": "Withholding @ 20% on Credit Interest for Jul-2025"},
+        {**common, "amount": "20",
+         "activityDescription": "CANCEL WITHHOLDING ON Credit Interest for Jul-2025"},
+        {**common, "amount": "-5",
+         "activityDescription": "XYZ REFERENCING DIVIDEND ON XYZ - US TAX 871(m)"},
+    ])
+    assert rd["zeile_41_withholding_tax_eur"] == 5
+    assert [i["amount_eur"] for i in rd["audit"]["interest_withholding"]] == [-20, 20]
+    from ui_model import collect_notices
+    notice = next(n for n in collect_notices(rd) if n["id"] == "interest_withholding")
+    assert "20,00 EUR Quellensteuer einbehalten (zurückgebucht: 20,00 EUR)" in notice["body"]
+
+
 def test_year_boundary_withholding_stays_with_its_dividend():
     # Dividende vom 31.12. mit Buchung am 02.01.: Dividende und Steuer
     # gehoeren beide ins Buchungsjahr (Zuflussprinzip), nichts wird verschoben.
